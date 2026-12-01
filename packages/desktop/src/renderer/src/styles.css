@@ -979,6 +979,11 @@ span.chat-translate .spinner { width: 12px; height: 12px; }
 .quick-model .chat-picker { max-width: 360px; }
 .settings-note { margin: 0; padding: 4px 0 14px; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
 .settings-note.warning { color: var(--warning); }
+.settings-note.danger { color: var(--danger); }
+
+/* Where new worktrees go: the path on a line of its own, under what the row says of it. */
+.worktree-root-path { display: block; margin-top: 2px; color: var(--text); overflow-wrap: anywhere; }
+.worktree-root-actions { display: inline-flex; gap: 8px; }
 
 /* What the user put away: a word beside its title, and where its input was, the way back. */
 .archived-tag { flex-shrink: 0; padding: 0 6px; border-radius: 999px; background: var(--fill-2); color: var(--text-muted); font-size: 12px; font-weight: 400; }

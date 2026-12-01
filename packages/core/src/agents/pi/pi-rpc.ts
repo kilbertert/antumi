@@ -529,7 +529,7 @@ export class PiRpc implements ChatDriver {
         return
       case 'get_commands': {
         const commands = Commands.safeParse(response.data).data?.commands ?? []
-        this.state.set({ commands: commands.filter((command) => command.name !== PI_MODE_COMMAND).map((command) => offeredCommand(command.name, command.description, null)) })
+        this.state.set({ commands: commands.filter((command) => command.name !== PI_MODE_COMMAND).map((command) => ({ ...offeredCommand(command.name, command.description, null), ...(command.source === 'skill' ? { kind: 'skill' as const } : {}) })) })
         return
       }
       case 'set_model': {

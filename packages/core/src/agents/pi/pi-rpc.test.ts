@@ -81,7 +81,7 @@ describe('Pi over RPC', () => {
   })
 
   it('lists its commands but Antumi own mode switch', () => {
-    expect(state(opened(OPTIONS))?.commands).toEqual([{ name: 'skill:review', description: 'Review a diff', argumentHint: null }])
+    expect(state(opened(OPTIONS))?.commands).toEqual([{ name: 'skill:review', description: 'Review a diff', argumentHint: null, kind: 'skill' }])
   })
 
   it('shows a turn with a command, two messages sent into it, and what it cost, the same rebuilt from its log', () => {

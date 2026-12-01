@@ -158,7 +158,7 @@ export const UserInputRequest = z.looseObject({
 })
 export type UserInputRequest = z.infer<typeof UserInputRequest>
 
-// session/read's settings: the models the session may switch to, and its thinking levels.
+// A session's settings: the models it may switch to, and its thinking levels.
 export const SessionSettings = z.looseObject({
   model: z.looseObject({
     available: z.array(z.looseObject({
@@ -174,7 +174,9 @@ export const SessionSettings = z.looseObject({
   thoughtLevel: z.looseObject({ current: z.string().optional() }).optional()
 })
 export type SessionSettings = z.infer<typeof SessionSettings>
-export const SessionRead = z.looseObject({
+// What session/resume's answer is read for. Its settings list every model of the catalog; the answer
+// of session/read, of the same shape, only the one the session runs.
+export const ResumedSession = z.looseObject({
   settings: SessionSettings.optional(),
   slashCommands: z.array(z.looseObject({ name: z.string(), description: z.string().optional(), inputHint: z.string().optional() })).catch([]).optional()
 })

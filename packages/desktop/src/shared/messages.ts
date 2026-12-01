@@ -2354,6 +2354,10 @@ export const MESSAGES = {
     "zh": "不执行，看过再按回车",
     "en": "Paste only; press Enter after reviewing"
   },
+  "ChatCommandMenu.loading": {
+    "zh": "正在加载命令和技能…",
+    "en": "Loading commands and skills…"
+  },
   "ChatCommandMenu.myCommands": {
     "zh": "我的命令",
     "en": "My commands"
@@ -11553,6 +11557,13 @@ export const MESSAGES = {
     "zh": "项目有未提交的改动，先提交再派 worktree 委派",
     "en": "The project has uncommitted changes; commit before delegating in a worktree"
   },
+  "labels.worktreeRootNotAbsolute": {"zh": "worktree 存放位置要写绝对路径", "en": "The worktree location must be an absolute path"},
+  "labels.worktreeRootNotDirectory": {"zh": "worktree 存放位置不是文件夹", "en": "The worktree location is not a folder"},
+  "labels.worktreeRootInHome": {"zh": "worktree 不能放在 Antumi 的数据目录里", "en": "Worktrees cannot go inside Antumi’s data folder"},
+  "labels.worktreeRootInGit": {"zh": "worktree 不能放在 Git 仓库里，否则仓库会多出未跟踪的目录", "en": "Worktrees cannot go inside a Git repository, where they would show up as untracked folders"},
+  "labels.worktreeRootUnwritable": {"zh": "无法创建或写入这个文件夹", "en": "This folder cannot be created or written to"},
+  "labels.worktreeRootUnavailable": {"zh": "worktree 存放位置不可用，请确认磁盘已连接，或在设置里换一个位置", "en": "The worktree location is unavailable. Check that its disk is connected, or pick another location in Settings"},
+  "labels.worktreeRootUnsupported": {"zh": "这个 core 不支持更改 worktree 存放位置", "en": "This core cannot change where worktrees go"},
   "labels.delegationWorktreeUnavailable": {
     "zh": "这个 core 不支持 worktree 委派",
     "en": "This core cannot lay out worktrees for delegations"
@@ -13771,6 +13782,12 @@ export const MESSAGES = {
   "WorktreeCleanSettings.description": {"zh": "已归档、已删除的会话和已删除任务的 worktree，到期后自动清理。有未提交的改动、只在那里的提交，或你自己放的被忽略文件时会保留。分支始终保留。", "en": "Worktrees of archived or deleted conversations and of deleted tasks are cleaned up once due. One with uncommitted changes, commits found nowhere else, or ignored files of your own is kept. Branches always stay."},
   "WorktreeCleanSettings.after": {"zh": "清理时间", "en": "Clean up after"},
   "WorktreeCleanSettings.days": {"zh": "{each} 天后", "en": "after {each} {each, plural, one {day} other {days}}"},
+  "WorktreeRootSettings.label": {"zh": "worktree 存放位置", "en": "Worktree location"},
+  "WorktreeRootSettings.description": {"zh": "只影响之后新建的 worktree，已有的留在原处，照常在 worktree 页面管理和自动清理。", "en": "Only worktrees created from now on go here. Existing ones stay where they are and are still managed and cleaned up as before."},
+  "WorktreeRootSettings.default": {"zh": "默认位置", "en": "Default location"},
+  "WorktreeRootSettings.defaultSuffix": {"zh": "（默认）", "en": " (default)"},
+  "WorktreeRootSettings.choose": {"zh": "选择文件夹", "en": "Choose folder"},
+  "WorktreeRootSettings.reset": {"zh": "恢复默认", "en": "Restore default"},
   "PullRequest.create": {"zh": "创建 PR", "en": "Create PR"},
   "PullRequest.view": {"zh": "查看 PR", "en": "View PR"},
   "PullRequest.viewNumber": {"zh": "查看 PR #{number}", "en": "View PR #{number}"},

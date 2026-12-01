@@ -15,7 +15,7 @@ import { referencePathIn } from '../../reference-paths'
 import { Rejection } from '../../rejection'
 import { describeClaudeTool, inputDiffs, inputText } from '../claude/claude-stream'
 import { antumiMode, isZCodeMode, ZCODE_MODES, type ZCodePermissionMode } from './zcode-modes'
-import { CommandAck, DeltaOp, Frame, PermissionRequest, Row, SessionRead, RowChange, RowDelta, SessionState, Snapshot, StateUpdated, StorageState, SubagentRow, TextRow, ToolRow, TopicFrame, TurnHeaderRow, UserInputRequest, UserInputRow, WireFrame, type SessionConfig, type SessionSettings } from './zcode-schema'
+import { CommandAck, DeltaOp, Frame, PermissionRequest, ResumedSession, Row, RowChange, RowDelta, SessionState, Snapshot, StateUpdated, StorageState, SubagentRow, TextRow, ToolRow, TopicFrame, TurnHeaderRow, UserInputRequest, UserInputRow, WireFrame, type SessionConfig, type SessionSettings } from './zcode-schema'
 import { WireAssembler } from './zcode-wire'
 
 // Antumi's id among ZCode's clients, and the connection its subscriptions belong to.
@@ -24,8 +24,7 @@ const CONNECTION_ID = 'antumi'
 const ID = {
   create: 'zcode-create',
   resume: 'zcode-resume',
-  subscribe: 'zcode-subscribe',
-  read: 'zcode-read'
+  subscribe: 'zcode-subscribe'
 } as const
 // ZCode's own tools whose calls show elsewhere: a question as its card, the checklist in the stage's
 // state, the search for a deferred tool not at all.
@@ -173,12 +172,15 @@ export class ZCodeAppServer implements ChatDriver {
     if (this.startError) return frames
     const unsent = (frame: { id: string }) => !this.sentIds.has(frame.id)
     if (!this.sessionId) return [...frames, ...[this.createSession()].filter(unsent)]
-    if (this.catalogOnly) return [...frames, ...[rpc(ID.read, 'session/read', { sessionId: this.sessionId })].filter(unsent)]
-    if (this.options.resume && !this.sentIds.has(ID.resume)) return [...frames, this.resumeSession()]
-    if (this.options.resume && this.requests.has(ID.resume)) return frames
+    // The models a session may switch to come in session/resume's answer alone, session/read naming
+    // only the one it runs. A cold session is resumed to wake it; one just made, in this process, is
+    // resumed again for that list alone, which reads it and changes nothing.
+    const resume = [this.resumeSession()].filter(unsent)
+    if (this.options.resume && (resume.length || this.requests.has(ID.resume))) return [...frames, ...resume]
+    if (this.catalogOnly) return [...frames, ...resume]
     const opening = [
       rpc(ID.subscribe, 'v4/conversation/subscribe', { topic: `conversation/${this.sessionId}`, connectionId: CONNECTION_ID, clientMode: 'desktop-continuous', workspace: this.workspace() }),
-      rpc(ID.read, 'session/read', { sessionId: this.sessionId })
+      ...resume
     ].filter(unsent)
     if (opening.length) return [...frames, ...opening]
     if (!this.snapshotRead || !this.settingsRead) return frames
@@ -321,13 +323,12 @@ export class ZCodeAppServer implements ChatDriver {
     if (!parsed.success) return null
     const { id, method, params } = parsed.data
     if (method === undefined) {
-      const request = id === undefined ? undefined : this.loggedRequest(String(id))
-      // What is read of the bulky answers: none of a resumed session's messages, and of its
-      // settings only the models and commands.
-      if (request === 'session/resume') return { id, result: {} }
-      if (request === 'session/read') {
-        const read = SessionRead.safeParse(parsed.data.result).data
-        return { id, result: { settings: read?.settings ?? {}, slashCommands: read?.slashCommands ?? [] } }
+      // Of session/resume's bulky answer the log keeps what is read of it, the models and the
+      // commands, and none of the session's messages; a refusal is kept as it came.
+      if (id === ID.resume) {
+        if (parsed.data.error !== undefined) return frame
+        const resumed = ResumedSession.safeParse(parsed.data.result).data
+        return { id, result: { settings: resumed?.settings ?? {}, slashCommands: resumed?.slashCommands ?? [] } }
       }
       return frame
     }
@@ -353,12 +354,6 @@ export class ZCodeAppServer implements ChatDriver {
       default:
         return null
     }
-  }
-
-  private loggedRequest(id: string): string | undefined {
-    if (id === ID.resume) return 'session/resume'
-    if (id === ID.read) return 'session/read'
-    return undefined
   }
 
   private next(kind: string): string { return `zcode-${kind}-${++this.serial}` }
@@ -590,12 +585,17 @@ export class ZCodeAppServer implements ChatDriver {
     if (frame.error) {
       const message = frame.error.message ?? '未知错误'
       if (id === ID.resume) {
+        // A session just made is resumed for its models alone: refused, the chat goes on without them.
+        if (!this.options.resume) {
+          this.settingsRead = true
+          if (!this.catalogOnly) this.items.notice('warning', `ZCode 没能列出它的模型：${message}`, at)
+          return
+        }
         if (/not (found|persisted|exist)|no such session|sessionNotFound/i.test(message)) this.lost = true
         this.startError = `ZCode 没能恢复会话：${message}`
         return
       }
       if (id === ID.subscribe) { this.startError = `ZCode 没能打开会话：${message}`; return }
-      if (id === ID.read) { this.settingsRead = true; return }
       if (request.method === 'session/send') { this.failSent(message, at); return }
       if (request.command === 'editUserQuery') { this.edits.set(id, message); this.editing.delete(id) }
       return
@@ -604,11 +604,13 @@ export class ZCodeAppServer implements ChatDriver {
       this.logEpoch = z.looseObject({ ack: z.looseObject({ logEpoch: z.string() }) }).safeParse(frame.result).data?.ack.logEpoch ?? null
       return
     }
-    if (id === ID.read) {
-      const read = SessionRead.safeParse(frame.result).data
-      this.settings = read?.settings ?? null
+    // A stage taken over from an older core's log has them in session/read's answer, which names the
+    // model it runs; its session/resume answer was logged empty.
+    if (id === ID.resume || request.method === 'session/read') {
+      const resumed = ResumedSession.safeParse(frame.result).data
+      this.settings = resumed?.settings ?? null
       this.settingsRead = true
-      this.state.set({ commands: (read?.slashCommands ?? []).map((command) => offeredCommand(command.name, command.description, command.inputHint)) })
+      this.state.set({ commands: (resumed?.slashCommands ?? []).map((command) => offeredCommand(command.name, command.description, command.inputHint)) })
       if (this.catalogOnly) this.state.set({ models: this.offered() })
       return
     }

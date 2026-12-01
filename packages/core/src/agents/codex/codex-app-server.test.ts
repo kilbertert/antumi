@@ -487,7 +487,7 @@ describe('CodexAppServer commands', () => {
     expect(ofKind(driver.items.list(), 'state')[0]?.commands).toEqual([
       { name: 'compact', description: expect.any(String), argumentHint: null, argumentMode: 'none' },
       { name: 'review', description: expect.any(String), argumentHint: '[分支]', argumentMode: 'any' },
-      { name: 'simplify', description: 'Simplify code.', argumentHint: null }
+      { name: 'simplify', description: 'Simplify code.', argumentHint: null, kind: 'skill' }
     ])
   })
 

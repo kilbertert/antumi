@@ -90,6 +90,7 @@ import { TerminalService } from './terminal-service'
 import { ProjectConfigStore } from './project-config'
 import { WorktreeSetup } from './worktree-setup'
 import { WorktreeService } from './worktree-service'
+import { WorktreeRoots } from './worktree-roots'
 import { AwakeConfigStore } from './awake-config'
 import { ComputerAwakeService } from './computer-awake-service'
 import { ChatSettingsStore } from './chat-settings'
@@ -118,6 +119,8 @@ await useSystemProxy()
 const paths = antumiPaths()
 await mkdir(paths.home, { recursive: true, mode: 0o700 })
 await mkdir(paths.worktrees, { recursive: true })
+// Read once chat settings are loaded (worktreeRoots.load below), which say which root is current.
+const worktreeRoots = new WorktreeRoots(paths.worktrees, { picked: () => chatSettings.current().worktreeRoot, file: paths.worktreeRoots, home: paths.home })
 await mkdir(paths.attachments, { recursive: true, mode: 0o700 })
 await mkdir(paths.sessions, { recursive: true, mode: 0o700 })
 await mkdir(paths.browser, { recursive: true, mode: 0o700 })
@@ -287,7 +290,7 @@ const conversations = new ConversationService(
   attachments,
   // Read at each agent start, so turning history or to-dos off holds from the next start.
   (id) => antumiChatMcpServer(paths.home, id, { history: chatSettings.current().readHistory, todos: chatSettings.current().userTodos }),
-  paths.worktrees,
+  worktreeRoots,
   wire
 )
 const sessionImports = new SessionImports(conversationsStore, conversations, paths.home, undefined, undefined, attachments)
@@ -327,7 +330,7 @@ for (const stale of ['ms-playwright', 'profile']) {
 const service = new TaskService(
   store,
   projects,
-  paths.worktrees,
+  worktreeRoots,
   (event) => {
     if (event.type === 'changed') {
       server?.broadcast('tasks.changed', { task: event.task })
@@ -794,8 +797,9 @@ const chatSettings = new ChatSettingsStore(paths.chatSettings, (settings) => {
   void worktreeAutoClean.sweep()
   announcements.settingsChanged()
   server?.broadcast('system.chatSettingsChanged', { settings })
-})
+}, (root) => worktreeRoots.check(root))
 const initialChatSettings = await chatSettings.load(freshInstall)
+await worktreeRoots.load()
 const agentProxy = new AgentProxyService(initialChatSettings.agentProxy)
 let agentProxySettingsKey = JSON.stringify(initialChatSettings.agentProxy)
 await agentProxy.start()
@@ -807,7 +811,7 @@ const projectConfigs = new ProjectConfigStore(paths.projectTrust)
 const worktreeSetup = new WorktreeSetup(projectConfigs, terminals)
 service.setWorktreeSetup(worktreeSetup)
 conversations.setWorktreeSetup(worktreeSetup)
-profiles.setWorkspaces({ root: paths.worktrees, setup: worktreeSetup })
+profiles.setWorkspaces({ root: worktreeRoots, setup: worktreeSetup })
 squadCalls = new SquadCallService(new SquadCallStore(paths.database), service, squads, conversations, profiles, {
   changed: (call) => { server?.broadcast('squadCalls.changed', { call }); conversations.refreshDelegation(call.parentId); delegationDelivery?.tick() },
   disabled: () => chatSettings.current().disabledAgents ?? [],
@@ -827,7 +831,7 @@ const terminalCommands = new TerminalCommandStore(paths.database, (commands) => 
 const bookmarks = new BookmarkStore(paths.database, (list) => server?.broadcast('bookmarks.changed', { bookmarks: list }))
 const chatCommands = new ChatCommandStore(paths.database, (commands) => server?.broadcast('chatCommands.changed', { commands }))
 // Delegated members' conversations are listed too: their worktrees are theirs while the call is open.
-const worktrees = new WorktreeService(paths.worktrees, service, () => server?.broadcast('worktrees.changed', {}), {
+const worktrees = new WorktreeService(worktreeRoots, service, () => server?.broadcast('worktrees.changed', {}), {
   list: () => conversations.list(false, false, true),
   callWorktrees: () => profiles.worktreeCalls(),
   confirmCallClosed: (callId) => profiles.confirmCallClosed(callId),

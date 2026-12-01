@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { CHAT_PERMISSION_MODES, ChatPermissionMode, RESERVED_MCP_SERVER_NAME, takeImageMarkers, type ChatReference, type ChatQueued, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
+import { CHAT_PERMISSION_MODES, ChatPermissionMode, CONTEXT_COMPACTED, RESERVED_MCP_SERVER_NAME, takeImageMarkers, type ChatReference, type ChatQueued, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
 import { ChatItems, clip } from '../../chat-items'
 import { StageState } from '../../chat-stage-state'
 import { ChatQueue } from '../../chat-queue'
@@ -74,6 +74,12 @@ function mergeTurnTokens(previous: AccumulatedTokens | undefined, tokens: z.infe
 // The session's cost so far, in a usage_update: a running total, so a turn's is the difference.
 const SessionCost = z.looseObject({ cost: z.looseObject({ amount: z.number().nonnegative(), currency: z.string() }).nullish() })
 const keyOf = (id: string | number) => `${typeof id}:${id}`
+// OpenCode's word of compacting the session, on a session_info_update.
+const Compaction = z.looseObject({ _meta: z.looseObject({ 'opencode/compaction': z.looseObject({ status: z.string(), messageId: z.string().optional(), error: z.looseObject({ type: z.string().optional(), message: z.string().optional() }).nullish() }) }) })
+type Compaction = z.infer<typeof Compaction>['_meta']['opencode/compaction']
+// A compaction the user stopped, not one that went wrong.
+const COMPACTION_CANCELLED: ReadonlySet<string> = new Set(['aborted', 'compaction.interrupted'])
+const COMPACTING = '正在压缩上下文'
 const AUTH_REQUIRED = -32000
 
 // The files a request would write, as ACP names them: its diffs, its locations, its input's path.
@@ -184,6 +190,8 @@ export class AcpDriver implements ChatDriver {
   private modern = new Set<string>()
   private serial = 0
   private turns = 0
+  // The start note went with a prompt: told from the logged prompt, which leaves the note out.
+  private noted = false
   private stopping = false
   private turn: { id: string; ref: string; began: number; text: string; block: string | null; blocks: number; usage?: AccumulatedTokens; interrupted?: boolean; error?: string | null; separateText?: boolean } | null = null
   private lastTurnState: ChatTurnState | null = null
@@ -350,7 +358,7 @@ export class AcpDriver implements ChatDriver {
     if (!this.canSteer()) throw new Rejection('chat-no-steer', '没有可以追加消息的回合')
     if (images.length && !this.images) throw new Rejection('chat-images-unsupported', `此 ${this.name} CLI 不支持图片输入`)
     const { method, key, meta } = this.steerBy
-    const literal = this.dialect.literalSlashPrompt && (literalSlashPrompt ?? isLiteralSlashPrompt(text, references))
+    const literal = this.literal(text, references, literalSlashPrompt)
     const metadata = literal ? { ...meta, [ACP_LITERAL_PROMPT]: true } : meta
     const id = this.id(`steer-${this.steers + 1}`)
     const params = (prompt: unknown[]) => ({ sessionId: this.session, [key]: prompt, ...(metadata ? { _meta: metadata } : {}) })
@@ -368,11 +376,12 @@ export class AcpDriver implements ChatDriver {
     if (images.length && !this.images) throw new Rejection('chat-images-unsupported', `此 ${this.name} CLI 不支持图片输入`)
     const base = { sessionId: this.session, prompt: [{ type: 'text', text }] }
     const logged = rpc(this.id(`prompt-${this.turns + 1}`), 'session/prompt', base)
+    const literal = this.literal(text, references, literalSlashPrompt)
     // ACP has no system prompt, so the start note goes ahead of the process's first prompt, and
-    // only on the wire: the chat, its search and its handoffs show the message alone.
-    const start = this.turns === 0 ? [startNote({ instructions: this.options.instructions, knowledgeBase: this.options.knowledgeBase, todos: Boolean(this.options.mcp) && this.options.todos !== false }), this.dialect.startNote?.(this.options)].filter(Boolean).join('\n\n') : null
+    // only on the wire: the chat, its search and its handoffs show the message alone. A command
+    // goes as it is, the note waiting for the next message that is none.
+    const start = !this.noted && !this.command(text, literal) ? [startNote({ instructions: this.options.instructions, knowledgeBase: this.options.knowledgeBase, todos: Boolean(this.options.mcp) && this.options.todos !== false }), this.dialect.startNote?.(this.options)].filter(Boolean).join('\n\n') : null
     const note = start ? `${start}\n\n` : ''
-    const literal = this.dialect.literalSlashPrompt && (literalSlashPrompt ?? isLiteralSlashPrompt(text, references))
     const wire = rpc(this.id(`prompt-${this.turns + 1}`), 'session/prompt', {
       ...base,
       prompt: [{ type: 'text', text: `${note}${text}` }, ...images.map((image) => ({ type: 'image', mimeType: image.mime, data: Buffer.from(image.read()).toString('base64') }))],
@@ -380,6 +389,16 @@ export class AcpDriver implements ChatDriver {
     })
     this.assertWireSize(wire)
     return { wire, logged }
+  }
+
+  private literal(text: string, references: readonly ChatReference[] | undefined, literalSlashPrompt: boolean | undefined): boolean {
+    return Boolean(this.dialect.literalSlashPrompt && (literalSlashPrompt ?? isLiteralSlashPrompt(text, references)))
+  }
+
+  // A message the agent may read as its own command (OpenCode's /compact): it reads one only where
+  // the text starts with the slash.
+  private command(text: string, literal: boolean): boolean {
+    return !literal && text.trim().startsWith('/')
   }
 
   private assertWireSize(wire: unknown): void {
@@ -514,7 +533,7 @@ export class AcpDriver implements ChatDriver {
     const update = parsed.data.method === 'session/update' ? z.looseObject({ sessionId: z.string(), update: Update }).safeParse(parsed.data.params).data : undefined
     // Drop replayed turn history during session/load (before session setup completes) so logs and replays never duplicate messages or tools,
     // while keeping post-setup idle control chunks such as Gemini's [MODE_UPDATE].
-    if (update && !this.setup && ['user_message_chunk', 'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update'].includes(update.update.sessionUpdate)) return null
+    if (update && !this.setup && ['user_message_chunk', 'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'session_info_update'].includes(update.update.sessionUpdate)) return null
     if (update && update.sessionId !== this.session && this.subagents.has(update.sessionId) && !['agent_message_chunk', 'tool_call', 'subagent_spawned'].includes(update.update.sessionUpdate)) return null
     const kept = id === undefined ? this.kept.get(JSON.stringify(frame)) : undefined
     this.kept.delete(JSON.stringify(frame))
@@ -540,7 +559,7 @@ export class AcpDriver implements ChatDriver {
     }
   }
 
-  private sent(frame: Frame, { at, ref, images = [], strict = false, references, deliveryAttempt }: Extract<ChatRecord, { dir: 'out' }>): void {
+  private sent(frame: Frame, { at, ref, images = [], strict = false, references, deliveryAttempt, literalSlashPrompt }: Extract<ChatRecord, { dir: 'out' }>): void {
     if (frame.method) {
       if (frame.id !== undefined) {
         this.requests.set(keyOf(frame.id), { method: frame.method, params: frame.params })
@@ -564,6 +583,7 @@ export class AcpDriver implements ChatDriver {
         const prompt = Prompt.safeParse(frame.params)
         if (!prompt.success) return
         const text = prompt.data.prompt.map((part) => part.text ?? '').join('')
+        if (!this.command(text, this.literal(text, references, literalSlashPrompt))) this.noted = true
         const eventRef = ref ?? `${this.dialect.idPrefix}:${++this.turns}`
         if (ref) this.turns++
         this.queue.sent(ref)
@@ -977,6 +997,12 @@ export class AcpDriver implements ChatDriver {
     if (update.sessionUpdate === 'available_commands_update') {
       this.state.set({ commands: (update.availableCommands ?? []).map((command) => ({ name: command.name, description: command.description, argumentHint: command.input?.hint ?? null, kind: command.kind === 'skill' ? 'skill' : 'command' })) }); return
     }
+    // Compactions past are replayed too, before the session is set up.
+    if (update.sessionUpdate === 'session_info_update') {
+      const compaction = Compaction.safeParse(update).data?._meta['opencode/compaction']
+      if (compaction && this.setup) this.compacted(compaction, at)
+      return
+    }
     // session/load can replay the entire provider history before its response.
     if (!this.turn) return
     const parent = this.dialect.subagentOf?.(update)
@@ -1011,6 +1037,17 @@ export class AcpDriver implements ChatDriver {
       const subagent = this.subagents.get(SubagentState.safeParse(update).data?.subagentSessionId ?? '')
       if (subagent) this.report(subagent, at)
     } else if (update.sessionUpdate === 'plan') this.state.setTodos((update.entries ?? []).map((entry) => ({ content: entry.content, status: entry.status === 'completed' ? 'completed' : entry.status === 'in_progress' ? 'in_progress' : 'pending', activeForm: null })), this.turn.ref, at)
+  }
+
+  private compacted(compaction: Compaction, at: number): void {
+    if (compaction.status === 'started') { this.state.set({ activity: COMPACTING }); return }
+    if (this.state.current.activity === COMPACTING) this.state.set({ activity: null })
+    const id = compaction.messageId
+    if (compaction.status === 'completed') this.items.notice('info', CONTEXT_COMPACTED, at, id ? { id: `compact:${id}` } : {})
+    else if (compaction.status === 'failed' && !COMPACTION_CANCELLED.has(compaction.error?.type ?? '')) {
+      const reason = compaction.error?.message?.trim()
+      this.items.notice('warning', reason ? `上下文压缩失败：${reason}` : '上下文压缩失败', at, id ? { id: `compact-failed:${id}` } : {})
+    }
   }
 
   private tool(update: z.infer<typeof Update>, frame: Frame | null, at: number): void {

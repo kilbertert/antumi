@@ -12,7 +12,7 @@ export function codexCommands(skills: readonly CodexSkill[]): ChatCommand[] {
   // A skill with the same name can still take arguments that the built-in refuses.
   return [
     ...builtIn.map((command): ChatCommand => skills.some((skill) => skill.name === command.name) ? { ...command, argumentMode: 'any' } : command),
-    ...skills.filter((skill) => !taken.has(skill.name)).map((skill) => offeredCommand(skill.name, skill.description, null))
+    ...skills.filter((skill) => !taken.has(skill.name)).map((skill) => ({ ...offeredCommand(skill.name, skill.description, null), kind: 'skill' as const }))
   ]
 }
 

@@ -22,6 +22,7 @@ import { TaskStore } from './task-store'
 import { ScheduleService } from './schedule-service'
 import { ProjectConfigStore } from './project-config'
 import { WorktreeSetup } from './worktree-setup'
+import { WorktreeRoots } from './worktree-roots'
 
 // A message to a Claude chat agent: its text, after any images as blocks of their own.
 const UserMessage = z.object({
@@ -1018,6 +1019,64 @@ describe('TaskService', () => {
     expect(existsSync(checkout)).toBe(false)
     expect(existsSync(running.repos[0]!.worktreePath!)).toBe(true)
     expect(git(repo, 'worktree', 'list')).not.toContain('.planning')
+  })
+
+  describe('with a worktree root the user picked', () => {
+    let picked: string | null
+    let elsewhere: string
+    beforeEach(() => {
+      picked = null
+      elsewhere = path.join(dir, 'elsewhere')
+      mkdirSync(elsewhere)
+      const roots = new WorktreeRoots(path.join(dir, 'worktrees'), { picked: () => picked })
+      service = new TaskService(store, projects, roots, (event) => events.push(event), attachments, conversations, runs)
+    })
+
+    it('lays new tasks out there, while one that has worktrees keeps adding them where it started', async () => {
+      const api = initRepo('api')
+      const web = initRepo('web')
+      const before = await service.start(readyTask('Before', [api]).id)
+      await handIn(before.id)
+      picked = elsewhere
+      service.update({ id: before.id, repos: [api, web] })
+      const resumed = await service.resumeChat(before.id)
+      expect(resumed.repos.map((repo) => repo.worktreePath)).toEqual(['api', 'web'].map((name) => path.join(dir, 'worktrees', before.id.slice(0, 8), name)))
+      const after = await service.start(readyTask('After', [api]).id)
+      expect(after.repos[0]?.worktreePath).toBe(path.join(elsewhere, after.id.slice(0, 8), 'api'))
+    })
+
+    it('refuses to lay a task out under a root that is not there, making nothing', async () => {
+      picked = path.join(dir, 'unmounted', 'worktrees')
+      const task = readyTask('Nowhere', [initRepo('app')])
+      await expect(service.start(task.id)).rejects.toMatchObject({ reason: 'worktree-root-unavailable' })
+      expect(existsSync(path.join(dir, 'unmounted'))).toBe(false)
+      expect(service.get(task.id).repos[0]?.worktreePath).toBeNull()
+    })
+
+    it('goes on in the root its planning checkout is in, and removes checkouts from any root', async () => {
+      // On a branch of its own, so planning reads the start in a checkout rather than in place.
+      const repo = path.join(dir, 'app')
+      execFileSync('git', ['clone', '-q', initRepo('origin'), repo])
+      git(repo, 'checkout', '-q', '-b', 'feature/mine')
+      git(repo, 'commit', '-q', '--allow-empty', '-m', 'mine')
+      const dependency = service.create({ title: 'First' })
+      const plans = [readyTask('Runs', [repo]), readyTask('Cancelled', [repo])].map((task) => service.update({ id: task.id, dependsOn: [dependency.id] }))
+      const checkouts: string[] = []
+      for (const task of plans) {
+        await service.start(task.id)
+        checkouts.push(path.join(dir, 'worktrees', task.id.slice(0, 8), '.planning', 'app'))
+        await settle()
+      }
+      expect(checkouts.map(existsSync)).toEqual([true, true])
+      picked = elsewhere
+
+      await service.cancel(plans[1]!.id, undefined)
+      expect(existsSync(path.dirname(path.dirname(checkouts[1]!)))).toBe(false)
+      store.update(dependency.id, { status: 'done' })
+      const running = await service.start(plans[0]!.id)
+      expect(existsSync(checkouts[0]!)).toBe(false)
+      expect(running.repos[0]?.worktreePath).toBe(path.join(dir, 'worktrees', plans[0]!.id.slice(0, 8), 'app'))
+    })
   })
 
   it('rejects dependency loops, including on itself', () => {

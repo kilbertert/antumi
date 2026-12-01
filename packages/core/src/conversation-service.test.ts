@@ -31,6 +31,9 @@ import { CredentialStore } from './credential-store'
 import { ModelProviderStore } from './model-providers'
 import type { ModelProviderInput } from '@antumi/protocol'
 import { AgentProfile, ALLOW_SITE_ALWAYS } from '@antumi/protocol'
+import * as chatCatalog from './chat-catalog'
+import { codex } from './agents/codex/codex-adapter'
+import { launchDir } from './stage-launch'
 
 // The store an image a message names is looked up in; made on the way in.
 function attachmentsAt(root: string): AttachmentStore {
@@ -123,11 +126,72 @@ describe('ConversationService', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     projects.close()
     favorites.close()
     store.close()
     tasks.close()
     rmSync(root, { recursive: true, force: true })
+  })
+
+  it('discovers commands without a project, conversation, stage or daemon process', async () => {
+    const commands = [{ name: 'review', description: '', argumentHint: null, kind: 'skill' as const }]
+    const probe = vi.spyOn(chatCatalog, 'probeChatCommands').mockResolvedValue(commands)
+    expect(await service.chatCommands('codex', [])).toEqual(commands)
+    expect(probe.mock.calls[0]?.[2]).toBe(path.join(root, 'sessions'))
+    expect(service.list()).toEqual([])
+    expect(daemon.spawns).toEqual([])
+  })
+
+  it('discovers a profile’s skills and commands in its selected projects and account', async () => {
+    const extra = path.join(root, 'extra')
+    mkdirSync(extra)
+    const profile = AgentProfile.parse({ id: randomUUID(), name: 'Reviewer', agent: 'codex', capability: 'readOnly', skills: [], mcpServers: [], archivedAt: null, createdAt: 1, updatedAt: 1 })
+    const skills = vi.fn(async () => ({ dir: path.join(root, 'skills') }))
+    const mcp = vi.fn(() => [])
+    const account = vi.fn(async () => ({ id: 'default', env: { CODEX_HOME: path.join(root, 'account') } }))
+    service.setSkillsProvider(skills)
+    service.setUserMcpProvider(mcp)
+    service.setAccounts({ launch: account, activeOf: () => 'default', exists: () => true })
+    const command = vi.spyOn(codex, 'command')
+    const probe = vi.spyOn(chatCatalog, 'probeChatCommands').mockResolvedValue([])
+    expect(await service.chatCommands('codex', [root, extra], { profile, account: 'default' })).toEqual([])
+    expect(skills).toHaveBeenCalledWith('codex', [])
+    expect(mcp).toHaveBeenCalledWith('codex', true, [])
+    expect(account).toHaveBeenCalledWith('codex', 'default')
+    expect(command).toHaveBeenCalledWith(expect.objectContaining({ extraProjects: [realpathSync(extra)], skills: { dir: path.join(root, 'skills') }, account: { id: 'default', env: { CODEX_HOME: path.join(root, 'account') } }, nativeMemory: 'off' }))
+    expect(probe.mock.calls[0]?.[2]).toBe(realpathSync(root))
+    expect(service.list()).toEqual([])
+    expect(daemon.spawns).toEqual([])
+  })
+
+  it('reads an environment’s commands once for a while, and none from an agent that would open a session to list them', async () => {
+    const commands = [{ name: 'review', description: '', argumentHint: null, kind: 'skill' as const }]
+    const probe = vi.spyOn(chatCatalog, 'probeChatCommands').mockResolvedValue(commands)
+    expect(await service.chatCommands('codex', [root])).toEqual(commands)
+    expect(await service.chatCommands('codex', [root])).toEqual(commands)
+    expect(probe).toHaveBeenCalledTimes(1)
+    await service.chatCommands('codex', [root], { account: 'second' })
+    expect(probe).toHaveBeenCalledTimes(2)
+    expect(await service.chatCommands('opencode', [root])).toBeNull()
+    expect(probe).toHaveBeenCalledTimes(2)
+  })
+
+  it('cleans a probe’s launch files on failure and leaves a deferred worktree uncreated', async () => {
+    const cwd = path.join(root, 'not-created-worktree')
+    let files = ''
+    if (!codex.launch) throw new Error('expected Codex launch support')
+    vi.spyOn(codex.launch, 'prepare').mockImplementation(async (stage) => {
+      files = launchDir(stage)
+      mkdirSync(files, { recursive: true })
+      writeFileSync(path.join(files, 'temporary'), 'probe')
+      return { env: { COMMAND_PROBE: 'yes' } }
+    })
+    vi.spyOn(chatCatalog, 'probeChatCommands').mockRejectedValue(new Error('probe failed'))
+    await expect(service.chatCommands('codex', [root], { cwd })).rejects.toThrow('probe failed')
+    expect(existsSync(files)).toBe(false)
+    expect(existsSync(cwd)).toBe(false)
+    expect(service.list()).toEqual([])
   })
 
   it('publishes context changes to the list without waiting for activity to change', async () => {

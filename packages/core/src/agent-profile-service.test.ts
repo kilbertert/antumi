@@ -37,7 +37,8 @@ describe('reusable agent roles and delegated work', () => {
   let ready: ReadyAgent[]
   let disabled: AgentKind[]
   let usage: AgentUsage[]
-  const waitFor = async (check: () => boolean) => { await expect.poll(check, { timeout: 5000 }).toBe(true) }
+  // Windows worktree preparation starts several Git processes under the suite's 30-second budget.
+  const waitFor = async (check: () => boolean) => { await expect.poll(check, { timeout: process.platform === 'win32' ? 15_000 : 5000 }).toBe(true) }
   const complete = (sessionId: string, text = 'verified the change', failed = false) => {
     daemon.emit(sessionId, { type: 'assistant', uuid: `a-${sessionId}-${daemon.writes.length}`, message: { id: `m-${sessionId}-${daemon.writes.length}`, content: [{ type: 'text', text }] }, parent_tool_use_id: null })
     daemon.emit(sessionId, { type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, result: text, terminal_reason: failed ? 'error' : 'completed', duration_ms: 5 })

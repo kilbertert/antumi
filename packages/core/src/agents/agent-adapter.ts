@@ -164,6 +164,9 @@ export interface AgentAdapter {
   catalog?(cwd: string, account?: { id: string; home?: string; env?: Record<string, string> }): Promise<ChatCatalog | null>
   // A chat stage lists reasoning levels only for the model it currently runs, not the whole catalog.
   readonly partialStageCatalog?: boolean
+  // Its chat protocol lists commands and skills before any session or thread is opened, so a chat
+  // not yet started can offer them; one that opens a session to list them would leave one behind.
+  readonly discoversCommands?: boolean
   // How the environment check finds it; without it, its kind on PATH, asked for --version.
   detect?(pathEnv: string, platform: NodeJS.Platform): Promise<AgentDetection>
   // null: it could not tell.

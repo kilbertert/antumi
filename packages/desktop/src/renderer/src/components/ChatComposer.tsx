@@ -8,7 +8,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { chatReferencesIn, chatReferencesFor, hasLeadingChatReference, commandOf, type ChatReference, agentDescriptor, canReuseConversation, type ChatImage, type ChatItem, type ChatQueued, type Conversation, type SavedChatCommand } from '@antumi/protocol'
 import { perform, useChatImagesSupported, useChatOptionsSupported, useCore, useFileMentionsSupported, usePastedTextSupported, useScheduleImagesSupported, useSchedulesSupported } from '../core-store'
 import { useComposerFiles } from '../composer-files'
-import { agentEntries, antumiEntries, expandPrompt, isAgentCommand, takesArguments } from '../chat-commands'
+import { agentEntries, antumiEntries, commandQuery, expandPrompt, isAgentCommand, takesArguments } from '../chat-commands'
+import { useAgentCommands } from '../agent-command-catalog'
 import { composeMessage, parseQuotes, readQuotes, removeQuote, replaceQuotes, setQuoteNote, setQuotes, useQuotes, type ChatQuote } from '../chat-quotes'
 import { takeDraft } from '../chat-drafts'
 import { endMessageEdit, messageEditOf, setMessageEditSubmitting, setRestoreFiles, useMessageEdit, type MessageEdit } from '../message-edits'
@@ -452,9 +453,18 @@ function ComposerBody({ conversation, state, onSendNow, compact = false, input, 
   const canSendNew = reusable && !handingOff && !busy && !starting && !switchingPermission && attached.uploading === 0 && files.pasting === 0 && (text.trim() !== '' || attached.images.length > 0 || quotes.length > 0)
   const chatCommands = useCore((s) => s.chatCommands)
   const builtInCommands = conversation.channel ? undefined : agentDescriptor(conversation.agent).builtInChatCommands
+  const commandDiscoverySupported = useCore((s) => s.rpc?.features.includes('chat-command-discovery') ?? false)
+  const discoverable = commandDiscoverySupported && surface.inspector === 'conversation' && !conversation.taskId && !conversation.discussionId && !conversation.channel
+  const discoveredCommands = useAgentCommands(
+    discoverable ? { id } : null,
+    stopped && !starting && !handingOff && commandQuery(text) !== null,
+    JSON.stringify([conversation.agent, conversation.projectPaths, conversation.workspacePath, conversation.profile, conversation.chatOptions?.account, conversation.modelProvider])
+  )
+  // What the last run offered stays on offer until a read of the agent as it is now comes back.
+  const commands = (stopped && discoverable ? discoveredCommands.commands : null) ?? state?.commands ?? builtInCommands
   const commandEntries = useMemo(
-    () => [...antumiEntries(chatCommands, conversation.projectPaths), ...agentEntries(state?.commands ?? builtInCommands ?? [], builtInCommands)],
-    [chatCommands, conversation.projectPaths, state?.commands, builtInCommands, getLocale()]
+    () => [...antumiEntries(chatCommands, conversation.projectPaths), ...agentEntries(commands ?? [], builtInCommands)],
+    [chatCommands, conversation.projectPaths, commands, builtInCommands, getLocale()]
   )
   // Look at the written offsets: a short label can spell a command once written as a path.
   const writtenMessage = writeMentionedText(value, handingOff ?? conversation.agent)
@@ -465,6 +475,7 @@ function ComposerBody({ conversation, state, onSendNow, compact = false, input, 
     entries: commandEntries,
     agentLabel: agentLabel(conversation.agent),
     input: mentionMenu.inputProps.input,
+    loading: discoveredCommands.loading,
     sendCommand: (command) => void send(false, command)
   })
   const shouldQuote = (message: string, startsWithReference: boolean, entries = commandEntries) =>

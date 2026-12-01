@@ -17,7 +17,7 @@ CLI 里带着 OpenCode 1 的 ACP 服务（启动脚本也专门处理 `codearts 
 
 - 用官方安装脚本安装，可从 设置 → 外部智能体 安装：macOS / Linux 是 `install.sh`，Windows 是 PowerShell 的 `install.ps1`（见[码道 CLI 安装](https://support.huaweicloud.com/usermanual-cli/codeartsagent_cli_0005.html)）。它装在 `~/.codeartsdoer/installers/`，`codearts upgrade` 升级。
 - **需要华为云访问密钥。** 除了交互式 TUI，它的每个子命令（包括 `serve`）启动时都只认环境变量 `CODEARTS_CLI_AK` / `CODEARTS_CLI_SK`（或华为云通用的 `HW_ACCESS_KEY` / `HW_SECRET_KEY`），网页登录不算（[授权](https://support.huaweicloud.com/usermanual-cli/codeartsagent_cli_0026.html)）。变量要让 Antumi 读到：从程序坞启动的 Antumi 读不到 `~/.zshrc` 里的 `export`，macOS 可以用 `launchctl setenv CODEARTS_CLI_AK …` 设置后重启 Antumi，Windows 设为用户环境变量。设置 → 外部智能体按这两个变量显示是否可用。没有时新建会话直接显示它的提示「认证失败，没有设置环境变量 CODEARTS_CLI_AK/CODEARTS_CLI_SK」。
-- **文件夹信任**（`~/.codeartsdoer/cli-data/settings.json` 的 `security.trustedFolders`）：服务只在被信任的目录里启动，否则报「文件夹未被信任」，Antumi 会附上处理办法。信任按前缀生效，信任 Antumi 的 worktree 目录（`~/.antumi/worktrees`）就一并信任其中所有任务的工作区。Antumi 不替用户信任任何目录。
+- **文件夹信任**（`~/.codeartsdoer/cli-data/settings.json` 的 `security.trustedFolders`）：服务只在被信任的目录里启动，否则报「文件夹未被信任」，Antumi 会附上处理办法。信任按前缀生效，信任 Antumi 实际的 worktree 存放位置（默认 `~/.antumi/worktrees`，在设置里改过的就是改后的文件夹，改之前建的仍在原位置）就一并信任其中所有任务的工作区。Antumi 不替用户信任任何目录。
 - 新建页的模型列表要先探测一次：探测在 Antumi 的会话目录里启动服务，那个目录通常没被信任，探测会失败，列表等第一次聊天后再出现。
 
 ## 启动方式

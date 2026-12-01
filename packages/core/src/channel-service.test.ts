@@ -569,7 +569,7 @@ describe('ChannelService', () => {
     expect(delivered.length).toBeGreaterThan(1)
     expect(delivered.map((each) => each.mention)).toEqual(['U1', ...delivered.slice(1).map(() => null)])
     expect(delivered.every((each) => each.place === 'C1' && each.thread === '1.2')).toBe(true)
-    expect(delivered[0]?.text).toContain('app/src/export.ts')
+    expect(delivered[0]?.text).toContain(path.join('app', 'src', 'export.ts'))
     expect(delivered.map((each) => each.text).join('')).not.toMatch(/owner@example\.com|worktrees/)
     expect(reported.filter((id) => id === reportId)).toHaveLength(delivered.length)
     expect(await channels.postReport({ channelId: '66666666-6666-4666-8666-666666666666', reportId, place: 'C1', thread: null, text: 'x', mention: null, task })).toBe(false)

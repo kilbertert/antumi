@@ -22,6 +22,7 @@ import { InstalledAgentsSettings } from './InstalledAgentsSettings'
 import { TitleNamingSettings } from './TitleNamingSettings'
 import { AutoArchiveSettings } from './AutoArchiveSettings'
 import { WorktreeCleanSettings } from './WorktreeCleanSettings'
+import { WorktreeRootSettings } from './WorktreeRootSettings'
 import { PullRequestSettings } from './PullRequestSettings'
 import { agentLabel, agoText } from '../labels'
 import { appVersion, canNotify, canShowIsland, canShowRequestPopup } from '../desktop-bridge'
@@ -440,6 +441,7 @@ function ConversationGeneralSettings() {
       )}
       <TitleNamingSettings />
       <AutoArchiveSettings />
+      <WorktreeRootSettings />
       <WorktreeCleanSettings />
       <PullRequestSettings />
       <TranslationRows />

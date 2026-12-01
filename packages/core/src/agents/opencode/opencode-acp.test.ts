@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { antumiToolName, ChatItem } from '@antumi/protocol'
+import { antumiToolName, ChatItem, CONTEXT_COMPACTED } from '@antumi/protocol'
 import type { ChatStageOptions } from '../../chat-driver'
 import { OpenCodeAcp } from './opencode-acp'
 import { parseChatRecord } from '../../chat-log'
@@ -126,6 +126,49 @@ describe('OpenCode over ACP', () => {
     receive(driver, { id: 'opencode-session', result: { configOptions: config() } })
     expect(driver.ready()).toBe(true)
     expect(driver.providerSessionId()).toBe('ses_1')
+  })
+
+  const compaction = (status: string, messageId: string, extra: object = {}) => ({ sessionUpdate: 'session_info_update', _meta: { 'opencode/compaction': { status, messageId, reason: 'manual', ...extra } } })
+
+  it('shows a compaction going on, then a divider once, and a failure the user did not cause', () => {
+    const driver = opened()
+    driver.apply({ dir: 'out', at: 3, frame: driver.send('/compact').logged })
+    update(driver, compaction('started', 'msg_1'))
+    expect(items(driver, 'state').at(-1)).toMatchObject({ activity: '正在压缩上下文' })
+    update(driver, compaction('completed', 'msg_1'))
+    update(driver, compaction('completed', 'msg_1'))
+    expect(items(driver, 'state').at(-1)).toMatchObject({ activity: null })
+    expect(items(driver, 'notice')).toEqual([expect.objectContaining({ id: 'compact:msg_1', level: 'info', text: CONTEXT_COMPACTED })])
+
+    update(driver, compaction('started', 'msg_2'))
+    update(driver, compaction('failed', 'msg_2', { error: { type: 'aborted', message: 'The operation was aborted.' } }))
+    update(driver, compaction('started', 'msg_3'))
+    update(driver, compaction('failed', 'msg_3', { error: { type: 'compaction.interrupted', message: 'interrupted' } }))
+    expect(items(driver, 'notice')).toHaveLength(1)
+    expect(items(driver, 'state').at(-1)).toMatchObject({ activity: null })
+    update(driver, compaction('started', 'msg_4'))
+    update(driver, compaction('failed', 'msg_4', { error: { type: 'provider', message: 'context window exceeded' } }))
+    expect(items(driver, 'notice').at(-1)).toMatchObject({ level: 'warning', text: expect.stringContaining('context window exceeded') })
+
+    // Whatever else is going on, the turn's end clears it.
+    update(driver, compaction('started', 'msg_5'))
+    receive(driver, { id: 'opencode-prompt-1', result: { stopReason: 'cancelled' } })
+    expect(items(driver, 'state').at(-1)).toMatchObject({ activity: null })
+  })
+
+  it('leaves the compactions a loaded session replays out of the chat and its log', () => {
+    const driver = new OpenCodeAcp('stage', { ...OPTIONS, resume: 'ses_1' })
+    due(driver)
+    receive(driver, { id: 'opencode-init', result: INITIALIZED })
+    due(driver)
+    receive(driver, { id: 'opencode-auth', result: {} })
+    due(driver)
+    const replayed = { method: 'session/update', params: { sessionId: 'ses_1', update: compaction('completed', 'msg_old') } }
+    expect(driver.logged(replayed)).toBeNull()
+    receive(driver, replayed)
+    receive(driver, { id: 'opencode-session', result: { configOptions: config() } })
+    expect(items(driver, 'notice')).toEqual([])
+    expect(driver.logged(replayed)).toEqual(replayed)
   })
 
   // Recorded from OpenCode 2.1.1 (fixtures/opencode-recordings.md).

@@ -41,6 +41,16 @@ export function isAgentCommand(text: string, entries: readonly CommandEntry[]): 
   return input !== null && entries.some((entry) => entry.source === 'agent' && commandMatches(entry, input))
 }
 
+// Drafts only complete names; skills always wait for the user's task before being sent.
+export function commandSelection(entry: CommandEntry, complete: boolean): { text: string; send: boolean } {
+  if (complete || (entry.source === 'antumi' && entry.argumentHint) || (entry.source === 'agent' && entry.kind === 'skill')) {
+    return { text: `/${entry.name} `, send: false }
+  }
+  return entry.source === 'antumi'
+    ? { text: expandPrompt(entry.command.prompt, ''), send: false }
+    : { text: `/${entry.name}`, send: true }
+}
+
 export function takesArguments(command: Pick<SavedChatCommand, 'prompt'>): boolean {
   return command.prompt.includes(CHAT_COMMAND_ARGUMENTS)
 }

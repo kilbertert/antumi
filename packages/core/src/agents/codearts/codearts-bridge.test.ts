@@ -134,7 +134,7 @@ describe('CodeArts bridge', () => {
     }
   })
 
-  it('keeps a quoted root file that shares a command name literal, with a startup note', async () => {
+  it('keeps a quoted root file that shares a command name literal, with a startup note, and runs a command bare', async () => {
     const { bridge, calls, event, sent } = server([], [{ name: 'compact', template: 'Compact: $ARGUMENTS' }])
     const driver = new AcpDriver(codeartsDialect, 'stage', { cwd: '/work', extraDirs: ['/other'], resume: null })
     for (let phase = 0; phase < 2; phase++) {
@@ -149,8 +149,9 @@ describe('CodeArts bridge', () => {
     const references: ChatReference[] = [{ start: 0, end: 8, target: { kind: 'file', path: '/compact', relative: null } }]
     const startup = '此会话还包含以下项目，请按绝对路径访问；命令分别指定各项目的工作目录：\n- /other\n\n'
     for (const entry of [
-      { text: quoted, expected: quoted },
-      { text, references, expected: text },
+      { text: quoted, expected: startup + quoted },
+      { text, references, expected: startup + text },
+      // The note waits for a message that is no command.
       { text, expected: 'Compact: now' }
     ]) {
       const running = bridge.receive(driver.send(entry.text, [], entry.references).wire)
@@ -158,7 +159,7 @@ describe('CodeArts bridge', () => {
       const body = calls.findLast((call) => call.path === '/session/ses_1/prompt_async')?.body
       await event('session.idle', { sessionID: 'ses_1' })
       await running
-      expect(body).toMatchObject({ parts: [{ type: 'text', text: startup + entry.expected }] })
+      expect(body).toMatchObject({ parts: [{ type: 'text', text: entry.expected }] })
     }
   })
 

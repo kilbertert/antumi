@@ -132,6 +132,30 @@ describe('ACP without a dialect of its own', () => {
     expect(JSON.stringify(due(reading))).not.toContain('additionalDirectories')
   })
 
+  it('sends a command as it is, its start note going with the next message, as the log retells', () => {
+    const options = { ...OPTIONS, instructions: '以审稿人的身份回答。' }
+    const wire = (sent: { wire: unknown }) => z.object({ prompt: z.array(z.object({ text: z.string() })) }).parse(Request.parse(sent.wire).params).prompt[0]?.text
+    const turn = (driver: AcpDriver, text: string, n: number) => {
+      const sent = driver.send(text)
+      driver.apply({ dir: 'out', at: 3, frame: sent.logged })
+      receive(driver, { id: `plain-prompt-${n}`, result: { stopReason: 'end_turn' } })
+      return sent
+    }
+    const driver = opened(options)
+    expect(wire(turn(driver, ' /compact', 1))).toBe(' /compact')
+    expect(wire(turn(driver, 'hello', 2))).toBe('以审稿人的身份回答。\n\nhello')
+    expect(wire(turn(driver, 'again', 3))).toBe('again')
+
+    // A stage rebuilt from its log knows what went: the note still owed after the command alone.
+    const rebuilt = opened(options)
+    rebuilt.apply({ dir: 'out', at: 3, frame: rebuilt.send('/compact').logged })
+    receive(rebuilt, { id: 'plain-prompt-1', result: { stopReason: 'end_turn' } })
+    expect(wire(rebuilt.send('hello'))).toBe('以审稿人的身份回答。\n\nhello')
+    rebuilt.apply({ dir: 'out', at: 4, frame: rebuilt.send('hello').logged })
+    receive(rebuilt, { id: 'plain-prompt-2', result: { stopReason: 'end_turn' } })
+    expect(wire(rebuilt.send('again'))).toBe('again')
+  })
+
   it('gives extra folders to an agent that names the capability with an object, as the protocol now does', () => {
     const driver = new AcpDriver(plain, 'stage', { ...OPTIONS, extraDirs: ['/other'] })
     due(driver)

@@ -63,6 +63,10 @@ export const ChatSettings = z.object({
   // days on when they provably hold nothing: no change, no commit only they hold, no ignored file
   // setup would not make again. Branches stay. null is off. Older cores omit it.
   worktreeCleanDays: z.number().int().min(1).max(365).nullable().optional(),
+  // The folder new worktrees are laid out under; null is the default under Antumi's home
+  // (system.hello's worktreesDefault). Ones laid out before a change stay where they are. Nullable
+  // so a client can go back to the default through a partial update. Older cores omit it.
+  worktreeRoot: z.string().trim().min(1).max(4096).nullable().optional(),
   // Whether core asks limitreset.net, hourly, about the resets agents' services announce for
   // everyone (AgentUsage.globalResets). Older cores omit it.
   resetAnnouncements: z.boolean().optional(),
