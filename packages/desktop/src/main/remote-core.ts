@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import type { CoreEndpoint } from '@antumi/protocol'
 import { antumiPaths, readCoreEndpoint, writeCoreEndpoint } from '@antumi/protocol/node'
-import type { RemoteBackendProblem } from '../shared/backend-location'
+import type { RemoteBackend, RemoteBackendProblem } from '../shared/backend-location'
+import type { BackendElsewhere, BackendFiles } from './linux-backend/backend-elsewhere'
 
 // Remote core: the app's window runs here, the agents and their git checkouts run on another
 // machine. The boundary already exists in Antumi (desktop is only a client; core owns tasks,
@@ -305,14 +306,18 @@ export async function remoteEndpointIfUp(config: RemoteCoreConfig): Promise<Core
   return null
 }
 
-// The remote backend as one of AppBackend's sessions (the shape WslSession sets): the ssh forward
-// is its lifetime, and the endpoint it leaves in core.json is the tunnel's. Nothing here falls
-// back to this machine's core — that silent swap is the failure the mode exists to prevent.
-export class RemoteSession {
+// The remote backend as one of AppBackend's sessions (implementing BackendElsewhere): the ssh
+// forward is its lifetime, and the endpoint it leaves in core.json is the tunnel's. Nothing here
+// falls back to this machine's core — that silent swap is the failure the mode exists to prevent.
+export class RemoteSession implements BackendElsewhere {
   private link: RemoteLink | null = null
   private current: CoreEndpoint | null = null
 
   constructor(private readonly config: RemoteCoreConfig) {}
+
+  get where(): RemoteBackend {
+    return { kind: 'remote', host: this.config.sshHost }
+  }
 
   // The tunnel up, or why not — the problem the settings page and the waiting banner show.
   async start(): Promise<RemoteBackendProblem | null> {
@@ -337,17 +342,29 @@ export class RemoteSession {
   setBrowserHost(): void {}
 
   // A path picked on this machine leads nowhere on the far side; null is the honest answer.
-  linuxPath(): string | null {
+  toBackendPath(): string | null {
     return null
   }
 
   // And a remote path opens here only through core, never as a file of this machine's.
-  windowsPath(): string | null {
+  fromBackendPath(): string | null {
     return null
   }
 
-  homeFolder(): string | null {
+  dialogStart(): string | undefined {
+    return undefined
+  }
+
+  files(): BackendFiles | null {
     return null
+  }
+
+  async socksPort(): Promise<number | null> {
+    return null
+  }
+
+  coreVersion(): string | null {
+    return this.current?.version ?? null
   }
 
   stop(): void {

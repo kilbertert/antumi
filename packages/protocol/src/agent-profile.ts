@@ -24,17 +24,18 @@ export const AgentProfileFields = z.object({
   skills: z.array(SkillRef).max(100).nullable().default(null),
   mcpServers: z.array(z.string().min(1).max(200)).max(100).nullable().default(null),
   callableProfiles: z.array(z.string().uuid()).max(100).default([]),
-  // Who it answers. user: the user, in conversations, delegations and teams. channels: colleagues on
-  // a chat platform and nobody else (docs/CHANNELS.md): it then runs locked down, so it has no
-  // skills, MCP servers or callable agents to set, and is not offered for the user's own work.
-  // Only the user sets it: Antumi's MCP tools don't. Older cores and clients leave it out.
-  audience: z.enum(['user', 'channels']).default('user')
+  callableSquads: z.array(z.string().uuid()).max(100).default([]),
+  // Entry points share a role; channel runs always have their own restricted capabilities.
+  audience: z.enum(['user', 'channels', 'both']).default('user')
 })
 export type AgentProfileFields = z.input<typeof AgentProfileFields>
 
 // Whether an agent is set to answer from chat platforms alone.
-export function forChannels(profile: { audience?: 'user' | 'channels' }): boolean {
+export function forChannels(profile: { audience?: 'user' | 'channels' | 'both' }): boolean {
   return profile.audience === 'channels'
+}
+export function allowsChannels(profile: { audience?: 'user' | 'channels' | 'both' }): boolean {
+  return profile.audience === 'channels' || profile.audience === 'both'
 }
 export const AgentProfile = AgentProfileFields.extend({
   id: z.string().uuid(), archivedAt: z.number().nullable(), createdAt: z.number(), updatedAt: z.number()
@@ -60,6 +61,7 @@ export const DelegationTarget = z.object({
 export type DelegationTarget = z.infer<typeof DelegationTarget>
 export const DirectAgentCall = z.object({
   agent: AgentKind,
+  modelProvider: ModelProviderId.nullable().optional(),
   model: z.string().trim().min(1).max(200).optional(),
   effort: z.string().trim().min(1).max(200).optional(),
   capability: z.enum(['readOnly', 'develop']).optional()
@@ -67,10 +69,12 @@ export const DirectAgentCall = z.object({
 export type DirectAgentCall = z.infer<typeof DirectAgentCall>
 
 // Where a developing member works: in the caller's own directories (shared), one such member at a
-// time; or in a worktree of its own on a branch from the caller's commit (worktree), beside the
+// time unless their scopes keep them apart; or in a worktree of its own on a branch from the caller's commit (worktree), beside the
 // caller and others like it, for the caller to merge (feature delegation-worktree).
 export const AgentCallWorkspace = z.enum(['shared', 'worktree'])
 export type AgentCallWorkspace = z.infer<typeof AgentCallWorkspace>
+export const MAX_AGENT_CALL_SCOPE = 20
+export const AgentCallScope = z.array(z.string().trim().min(1).max(4000)).min(1).max(MAX_AGENT_CALL_SCOPE)
 // What git read in the member's worktree when the call ended; null fields it could not read.
 export const AgentCallWorktreeOutcome = z.object({
   // The branch checked out, which should be the call's own; the member may have switched.
@@ -103,6 +107,9 @@ export const AgentCall = z.object({
   // Older cores leave both out: shared, with no worktree.
   workspace: AgentCallWorkspace.default('shared'),
   worktree: AgentCallWorktree.nullable().default(null),
+  // The directories a shared developing member may edit, absolute; null edits all the caller's.
+  // Members whose scopes do not overlap work at once (feature delegation-scope).
+  scope: AgentCallScope.nullable().default(null),
   state: z.enum(['queued', 'starting', 'running', 'awaiting', 'completed', 'failed', 'cancelled']),
   result: z.string().nullable(), error: z.string().nullable(), delivered: z.boolean(),
   // What a queued call waits for: the caller's turn to end, another edit in the same directories to
@@ -115,8 +122,14 @@ export const AgentCall = z.object({
   endedAt: z.number().nullable().default(null),
   resumedFrom: z.object({
     state: z.enum(['failed', 'cancelled']), error: z.string().nullable(), endedAt: z.number().nullable(),
-    turnsSince: z.number().int().nonnegative(), note: z.string().nullable()
+    turnsSince: z.number().int().nonnegative(), note: z.string().nullable(),
+    // The user interrupted it at work to add the note (feature agent-call-redirect); it never ended.
+    // Recorded as cancelled, which is how a core without the feature reads it.
+    redirected: z.boolean().optional()
   }).nullable().default(null),
+  // How many of its attempts were the user redirecting it, which do not count against
+  // MAX_AGENT_CALL_RESUMES. Older cores leave it out, and count them.
+  redirects: z.number().int().nonnegative().optional(),
   createdAt: z.number(), updatedAt: z.number()
 })
 export type AgentCall = z.infer<typeof AgentCall>
@@ -135,11 +148,23 @@ export type AgentCallResumeBlocker = 'open' | 'completed' | 'not-started' | 'lim
 // at work, or done, has nothing to go on with; one whose conversation never started has nowhere to.
 // A call that edits goes on only while the caller may still edit: going on never widens what the
 // user allowed. `caller`: null when the conversation that sent it is gone or archived.
-export function checkResumeAgentCall(call: Pick<AgentCall, 'state' | 'error' | 'attempt' | 'readOnly'>, caller: { readOnly: boolean } | null): AgentCallResumeBlocker | null {
+export function checkResumeAgentCall(call: Pick<AgentCall, 'state' | 'error' | 'attempt' | 'readOnly' | 'redirects'>, caller: { readOnly: boolean } | null): AgentCallResumeBlocker | null {
   if (agentCallOpen(call)) return 'open'
   if (call.state === 'completed') return 'completed'
   if (call.error === AGENT_CALL_NOT_STARTED) return 'not-started'
-  if (call.attempt >= MAX_AGENT_CALL_RESUMES) return 'limit'
+  if (call.attempt - (call.redirects ?? 0) >= MAX_AGENT_CALL_RESUMES) return 'limit'
+  if (!caller) return 'parent-gone'
+  return !call.readOnly && caller.readOnly ? 'read-only' : null
+}
+
+export type AgentCallRedirectBlocker = 'not-running' | 'read-only' | 'parent-gone'
+
+// Whether the user may interrupt a member at work and have it go on, in its own conversation, with
+// what they add: only one whose agent is up (a queued one has nothing to interrupt, an ended one
+// goes on through checkResumeAgentCall), and, as with going on, one that edits only while the
+// caller may still edit.
+export function checkRedirectAgentCall(call: Pick<AgentCall, 'state' | 'readOnly'>, caller: { readOnly: boolean } | null): AgentCallRedirectBlocker | null {
+  if (call.state !== 'running' && call.state !== 'awaiting') return 'not-running'
   if (!caller) return 'parent-gone'
   return !call.readOnly && caller.readOnly ? 'read-only' : null
 }
@@ -154,5 +179,6 @@ export const AgentCallResumeCheck = z.object({
 export type AgentCallResumeCheck = z.infer<typeof AgentCallResumeCheck>
 
 export const AGENT_CALL_TOOLS = {
-  list: 'antumi_agent_list', dispatch: 'antumi_agent_dispatch', status: 'antumi_agent_status', cancel: 'antumi_agent_cancel', resume: 'antumi_agent_resume'
+  list: 'antumi_agent_list', dispatch: 'antumi_agent_dispatch', status: 'antumi_agent_status', cancel: 'antumi_agent_cancel', resume: 'antumi_agent_resume',
+  steer: 'antumi_agent_steer'
 } as const

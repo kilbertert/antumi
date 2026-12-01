@@ -22,13 +22,27 @@ describe('environment check', () => {
   })
   afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) })
   // These agents offer installation even when no companion app is present.
-  const others = (installations: readonly { agent: string }[] = []) => installations.filter((each) => each.agent !== 'antigravity' && each.agent !== 'kimi' && each.agent !== 'gemini' && each.agent !== 'codebuddy' && each.agent !== 'codearts')
+  const others = (installations: readonly { agent: string }[] = []) => installations.filter((each) => each.agent !== 'antigravity' && each.agent !== 'kimi' && each.agent !== 'gemini' && each.agent !== 'codebuddy' && each.agent !== 'codearts' && each.agent !== 'trae')
 
   it('reads the first dotted triple as the version', () => {
     expect(parseVersion('git version 2.39.3 (Apple Git-145)')).toBe('2.39.3')
     expect(parseVersion('2.1.263 (Claude Code)')).toBe('2.1.263')
     expect(parseVersion('codex-cli 0.156.1')).toBe('0.156.1')
     expect(parseVersion('nothing here')).toBeNull()
+  })
+
+  it.skipIf(process.platform === 'win32')('reports the active authentication source and notices a switch back to an account', async () => {
+    fakeTool('codex', 'codex-cli 0.170.0')
+    const legacy = vi.fn(async () => false)
+    const identify = vi.fn<() => Promise<{ signedIn: boolean; authSource: 'account' | 'native-provider' }>>()
+      .mockResolvedValueOnce({ signedIn: true, authSource: 'native-provider' })
+      .mockResolvedValueOnce({ signedIn: true, authSource: 'account' })
+    const changed = vi.fn()
+    const service = new EnvironmentService({ pathEnv: bin, platform: process.platform, applicationDirs: [root], signedIn: { codex: legacy }, authentication: { codex: identify }, changed })
+    expect((await service.check()).checks.find((check) => check.tool === 'codex')).toMatchObject({ signedIn: true, authSource: 'native-provider' })
+    expect((await service.check(true)).checks.find((check) => check.tool === 'codex')).toMatchObject({ signedIn: true, authSource: 'account' })
+    expect(legacy).not.toHaveBeenCalled()
+    expect(changed).toHaveBeenCalledTimes(2)
   })
 
   it.skipIf(process.platform === 'win32')('finds only what the path can run', async () => {
@@ -64,11 +78,12 @@ describe('environment check', () => {
         { tool: 'kimi', status: 'missing', version: null, path: null, signedIn: null },
         { tool: 'gemini', status: 'missing', version: null, path: null, signedIn: null },
         { tool: 'codebuddy', status: 'missing', version: null, path: null, signedIn: null },
-        { tool: 'codearts', status: 'missing', version: null, path: null, signedIn: null }
+        { tool: 'codearts', status: 'missing', version: null, path: null, signedIn: null },
+        { tool: 'trae', status: 'missing', version: null, path: null, signedIn: null }
       ],
       detectedAgents: [{ id: 'claude', name: 'Claude Code', locations: [{ source: 'cli', path: path.join(bin, 'claude') }] }],
       // Antumi downloads Antigravity's server itself, so offers it with no application found.
-      cliInstallations: [expect.objectContaining({ agent: 'antigravity' }), expect.objectContaining({ agent: 'kimi' }), expect.objectContaining({ agent: 'gemini' }), expect.objectContaining({ agent: 'codebuddy' }), expect.objectContaining({ agent: 'codearts' })],
+      cliInstallations: [expect.objectContaining({ agent: 'antigravity' }), expect.objectContaining({ agent: 'kimi' }), expect.objectContaining({ agent: 'gemini' }), expect.objectContaining({ agent: 'codebuddy' }), expect.objectContaining({ agent: 'codearts' }), expect.objectContaining({ agent: 'trae' })],
       searchPath: [bin],
       checkedAt: 1000
     })
@@ -134,6 +149,17 @@ describe('environment check', () => {
         cliCheck: { status: 'responded', version: '1.0.0', reason: null } }
     ])
     expect(others((await service.check()).cliInstallations)).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')('takes the ChatGPT app for Codex and offers its CLI', async () => {
+    const application = path.join(root, 'ChatGPT.app')
+    mkdirSync(path.join(application, 'Contents'), { recursive: true })
+    writeFileSync(path.join(application, 'Contents', 'Info.plist'), 'chatgpt')
+    const service = new EnvironmentService({ pathEnv: bin, platform: 'darwin', applicationDirs: [root], signedIn: {} })
+    expect((await service.check()).detectedAgents).toEqual([
+      { id: 'codex', name: 'Codex', locations: [{ source: 'application', path: application }] }
+    ])
+    expect(others((await service.check()).cliInstallations)).toEqual([{ agent: 'codex', shell: 'bash', command: 'npm install -g @openai/codex' }])
   })
 
   it.each([

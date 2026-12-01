@@ -1,21 +1,24 @@
 import { localized, t, tr } from '../i18n'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { PROJECT_GITHUB_URL } from '@antumi/protocol'
+import { useEffect, useId, useRef, useState } from 'react'
 import { openGuide, setAwakeMode, setSchedulesOpen, setSettingsOpen, setWorktreesOpen, toggleBrowserPanel, toggleGitPanel, toggleFilesPanel, togglePortsPanel, toggleTerminalPanel, useAwakeSupported, useFilesScope, useBrowserSupported, useCore, useSchedulesOpen, useSchedulesSupported, useWorktreesSupported, type ConnectionState } from '../core-store'
 import { ALL_TABS, useBrowserTabs } from '../browser-state'
 import { formatBytes, worktreeRows, worktreeSummary } from '../worktree-groups'
 import { useWorktrees } from '../worktree-store'
 import { useShortcutLabel } from '../keyboard-shortcuts'
 import { usePanelShortcut } from '../panel-shortcuts'
-import { BoltIcon, BookIcon, WorktreeIcon, ChatIcon, CheckIcon, ClockIcon, CoffeeIcon, FilesIcon, GearIcon, GitIcon, GlobeIcon, HelpIcon, MegaphoneIcon, PortsIcon, PulseIcon, TerminalIcon } from './icons'
+import { useCompactToolbar } from '../toolbar-layout'
+import { BoltIcon, BookIcon, BugIcon, WorktreeIcon, ChatIcon, CheckIcon, ClockIcon, CloseIcon, CoffeeIcon, FilesIcon, GearIcon, GitIcon, GlobeIcon, HelpIcon, MegaphoneIcon, PortsIcon, PulseIcon, TerminalIcon } from './icons'
 import { usePorts } from '../port-state'
 import { UsageBar } from './UsageBar'
 import { useFolderChanges } from './ConversationInspector'
 import { openRuns } from '../schedules'
 import { Popover } from './Popover'
-import { UpdateButton } from './UpdateNotice'
+import { UpdatesButton } from './UpdatesButton'
 import { openSetup } from '../setup-controller'
 import { ContextMenu, MenuItem, type MenuPoint } from './ContextMenu'
+import { useOccludesBrowser } from '../browser-occlusion'
+import wechatGroup from '../assets/wechat-group.png'
+import { useSupportIssueUrl } from './ContactAuthor'
 
 type ConnectionIssue = Exclude<ConnectionState, 'connected'>
 
@@ -97,29 +100,67 @@ function HelpButton() {
         <MenuItem icon={<BoltIcon />} label={t('KeyboardShortcuts.title')} onSelect={() => select(() => setSettingsOpen(true, 'keyboard-shortcuts'))} />
         <div className="menu-separator" role="separator" />
         {/* The icon its Settings section shows. */}
-        <MenuItem icon={<ChatIcon />} label={t('SupportSettings.title')} onSelect={() => select(() => setSettingsOpen(true, 'support'))} />
+        <MenuItem icon={<MegaphoneIcon />} label={t('SupportSettings.title')} onSelect={() => select(() => setSettingsOpen(true, 'support'))} />
       </ContextMenu>}
     </>
   )
 }
 
-// Always in sight at the far end, apart from the panels: it leaves the app for GitHub.
+function WechatGroupDialog({ onClose }: { onClose: () => void }) {
+  useOccludesBrowser()
+  const dialog = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
+  const descriptionId = useId()
+  useEffect(() => {
+    const element = dialog.current
+    element?.showModal()
+    return () => element?.close()
+  }, [])
+  return <dialog ref={dialog} className="modal feedback-community-dialog" aria-labelledby={titleId} aria-describedby={descriptionId}
+    onCancel={(event) => { event.preventDefault(); onClose() }}
+    onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
+    <div className="modal-body">
+      <header className="modal-header"><h2 id={titleId}>{t('StatusBar.joinCommunity')}</h2><button type="button" className="icon-button modal-close" aria-label={t('BackdropPicker.close')} onClick={onClose}><CloseIcon /></button></header>
+      <p id={descriptionId} className="feedback-community-description">{t('StatusBar.scanCommunityQr')}</p>
+      <img className="feedback-community-qr" src={wechatGroup} alt={t('StatusBar.communityQr')} />
+    </div>
+  </dialog>
+}
+
+// Always in sight at the far end, with community and issue-reporting paths in one place.
 function FeedbackButton() {
+  const issueUrl = useSupportIssueUrl()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [at, setAt] = useState<MenuPoint | null>(null)
+  const [communityOpen, setCommunityOpen] = useState(false)
+  const closeMenu = () => setAt(null)
   return (
     <>
       <span className="statusbar-divider" aria-hidden="true" />
-      <a
+      <button
+        ref={trigger}
+        type="button"
         className="tool-button statusbar-feedback"
         aria-label={t('StatusBar.feedback')}
-        href={`${PROJECT_GITHUB_URL}/issues/new`}
-        target="_blank"
-        rel="noreferrer"
+        aria-haspopup="menu"
+        aria-expanded={at !== null}
         data-tooltip={t('StatusBar.feedbackTooltip')}
         data-tooltip-side="top-end"
+        onClick={(event) => {
+          const box = event.currentTarget.getBoundingClientRect()
+          setAt(at ? null : { x: box.right, y: box.top })
+        }}
       >
         <MegaphoneIcon />
         <span className="statusbar-label">{t('StatusBar.feedback')}</span>
-      </a>
+      </button>
+      {at && <ContextMenu at={at} align="end" above trigger={trigger.current} label={t('StatusBar.feedback')} onClose={closeMenu}>
+        <MenuItem icon={<ChatIcon />} label={t('StatusBar.joinCommunity')} onSelect={() => { closeMenu(); setCommunityOpen(true) }} />
+        <a className="menu-item feedback-issue-link" role="menuitem" href={issueUrl} target="_blank" rel="noreferrer" onClick={closeMenu}>
+          <span className="menu-item-icon"><BugIcon /></span><span className="menu-item-title">{t('StatusBar.submitGitHubIssue')}</span>
+        </a>
+      </ContextMenu>}
+      {communityOpen && <WechatGroupDialog onClose={() => setCommunityOpen(false)} />}
     </>
   )
 }
@@ -135,7 +176,7 @@ function BrowserButton({ side }: { side?: TooltipSide }) {
   return (
     <button
       type="button"
-      className="tool-button statusbar-browser"
+      className="tool-button utility-panel-button"
       aria-label={t('BrowserSidePanel.browser')}
       aria-pressed={open}
       data-active={count > 0}
@@ -144,8 +185,8 @@ function BrowserButton({ side }: { side?: TooltipSide }) {
       onClick={toggleBrowserPanel}
     >
       <GlobeIcon />
-      {/* The count stands in for the name once there is one, so the bar stays short. */}
-      {count > 0 ? <span className="count">{count}</span> : <span className="statusbar-label">{t('BrowserSidePanel.browser')}</span>}
+      <span className="statusbar-label">{t('BrowserSidePanel.browser')}</span>
+      {count > 0 && <span className="count">{count}</span>}
     </button>
   )
 }
@@ -174,7 +215,7 @@ function FilesButton({ side }: { side?: TooltipSide }) {
   return (
     <button
       type="button"
-      className="tool-button statusbar-files"
+      className="tool-button utility-panel-button statusbar-files"
       aria-label={count > 0 ? t('StatusBar.filesWithUncommitted', { count }) : t('FilesPanel.files')}
       aria-pressed={open}
       data-active={open || count > 0}
@@ -198,7 +239,7 @@ function GitButton({ side }: { side?: TooltipSide }) {
   return (
     <button
       type="button"
-      className="tool-button statusbar-git"
+      className="tool-button utility-panel-button statusbar-git"
       aria-label="Git"
       aria-pressed={open}
       data-active={open}
@@ -220,7 +261,7 @@ function TerminalButton({ side }: { side?: TooltipSide }) {
   return (
     <button
       type="button"
-      className="tool-button statusbar-terminal"
+      className="tool-button utility-panel-button"
       aria-label={t('SettingsPage.terminal')}
       aria-pressed={open}
       data-active={running}
@@ -229,7 +270,8 @@ function TerminalButton({ side }: { side?: TooltipSide }) {
       onClick={() => void toggleTerminalPanel()}
     >
       <TerminalIcon />
-      {count > 0 ? <span className="count">{count}</span> : <span className="statusbar-label">{t('SettingsPage.terminal')}</span>}
+      <span className="statusbar-label">{t('SettingsPage.terminal')}</span>
+      {count > 0 && <span className="count">{count}</span>}
     </button>
   )
 }
@@ -239,7 +281,22 @@ function PortsButton({ side }: { side?: TooltipSide }) {
   const open = useCore((s) => s.portsPanelOpen)
   const count = usePorts((s) => s.list.ports.length)
   if (!supported) return null
-  return <button type="button" className="tool-button statusbar-ports" aria-label={t('PortsPanel.ports')} aria-pressed={open} data-active={count > 0} data-tooltip={open ? t('PortsPanel.hidePorts') : t('StatusBar.manageDevelopmentServicePorts')} data-tooltip-side={side} onClick={togglePortsPanel}><PortsIcon />{count > 0 && <span className="count">{count}</span>}</button>
+  return (
+    <button
+      type="button"
+      className="tool-button utility-panel-button statusbar-ports"
+      aria-label={t('PortsPanel.ports')}
+      aria-pressed={open}
+      data-active={count > 0}
+      data-tooltip={open ? t('PortsPanel.hidePorts') : t('StatusBar.manageDevelopmentServicePorts')}
+      data-tooltip-side={side}
+      onClick={togglePortsPanel}
+    >
+      <PortsIcon />
+      <span className="statusbar-label">{t('PortsPanel.ports')}</span>
+      {count > 0 && <span className="count">{count}</span>}
+    </button>
+  )
 }
 
 // Over the status bar a tooltip opens upward; elsewhere, below.
@@ -360,40 +417,13 @@ function ScheduleButton() {
 }
 
 export function StatusBar({ panelsInTitleBar }: { panelsInTitleBar: boolean }) {
-  const bar = useRef<HTMLElement>(null)
-  useLayoutEffect(() => {
-    const element = bar.current
-    if (!element) return
-    // Measure the full labels, even while compact, so widening can restore them without flicker.
-    const measure = () => {
-      element.removeAttribute('data-compact')
-      element.setAttribute('data-measuring', '')
-      const style = getComputedStyle(element)
-      const children = [...element.children]
-      const needed = children.reduce((width, child) => {
-        const childStyle = getComputedStyle(child)
-        return width + child.getBoundingClientRect().width + (parseFloat(childStyle.marginLeft) || 0) + (parseFloat(childStyle.marginRight) || 0)
-      }, parseFloat(style.columnGap) * Math.max(0, children.length - 1))
-      const available = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-      element.toggleAttribute('data-compact', needed > available + 1)
-      element.removeAttribute('data-measuring')
-    }
-    let frame = 0
-    const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure) }
-    const resize = new ResizeObserver(schedule)
-    resize.observe(element)
-    const content = new MutationObserver(schedule)
-    content.observe(element, { subtree: true, childList: true, characterData: true })
-    void document.fonts.ready.then(schedule)
-    measure()
-    return () => { resize.disconnect(); content.disconnect(); cancelAnimationFrame(frame) }
-  }, [])
+  const bar = useCompactToolbar()
   return (
     <footer ref={bar} className="statusbar">
       <SettingsButton />
       <HelpButton />
       <ConnectionStatus />
-      <UpdateButton />
+      <UpdatesButton />
       <UsageBar />
       <ScheduleButton />
       <WorktreeButton />

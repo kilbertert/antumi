@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,6 +9,7 @@ import { applyLegacyMigrations } from './legacy-database'
 import { ProjectRegistry } from './project-registry'
 import { ConversationStore } from './conversation-store'
 import { AgentRunStore } from './agent-run-store'
+import { AgentMemoryStore } from './agent-memory-store'
 
 describe('TaskStore migrations', () => {
   let dir: string
@@ -46,6 +48,19 @@ describe('TaskStore migrations', () => {
       ])
     )
     store.close()
+  })
+
+  it('saves what another store writes with an update in the same transaction, or neither', () => {
+    const store = new TaskStore(file)
+    const task = store.create('Fix login')
+    const note = (db: DatabaseSync) => { db.prepare("INSERT INTO source_intents(task_id,data) VALUES (?, '{}')").run(task.id) }
+    store.update(task.id, { status: 'running' }, { write: note })
+    expect(() => store.update(task.id, { status: 'review' }, { write: (db) => { note(db); throw new Error('disk full') } })).toThrow('disk full')
+    expect(store.get(task.id)?.status).toBe('running')
+    store.close()
+    const raw = new DatabaseSync(file)
+    expect(raw.prepare('SELECT task_id, next_at FROM source_intents').all()).toEqual([{ task_id: task.id, next_at: 0 }])
+    raw.close()
   })
 
   it('stores repos in order and dependencies alongside', () => {
@@ -305,6 +320,103 @@ describe('TaskStore migrations', () => {
     tasks.close()
   })
 
+  it('gives the agents saved before memory was kept an empty one, on, and leaves them as they were', () => {
+    const raw = new DatabaseSync(file)
+    const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('CREATE TABLE agent_memories'))
+    expect(upgrade).toBeGreaterThan(0)
+    applyLegacyMigrations(raw, MIGRATIONS.slice(0, upgrade))
+    const id = '11111111-1111-4111-8111-111111111111'
+    const profile = JSON.stringify({ id, name: 'Reviewer', agent: 'claude', archivedAt: null, createdAt: 1, updatedAt: 1 })
+    raw.prepare('INSERT INTO agent_profiles (id, data) VALUES (?, ?)').run(id, profile)
+    raw.close()
+
+    new TaskStore(file).close()
+    const schema = new DatabaseSync(file)
+    expect(Number(schema.prepare('PRAGMA user_version').get()?.user_version)).toBe(MIGRATIONS.length)
+    expect(schema.prepare('SELECT data FROM agent_profiles').all().map((row) => row.data)).toEqual([profile])
+    schema.close()
+    const memories = new AgentMemoryStore(file)
+    expect(memories.list(id)).toEqual([])
+    expect(memories.settings(id)).toEqual({ enabled: true, epoch: 0, review: true })
+    expect(memories.note('22222222-2222-4222-8222-222222222222')).toBeNull()
+    memories.close()
+  })
+
+  it('reads the conversations that used the built-in browser before the mark was kept, and those they answer to, as ones outside content reached', () => {
+    const raw = new DatabaseSync(file)
+    const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('INSERT OR IGNORE INTO conversation_outside_content'))
+    expect(upgrade).toBeGreaterThan(MIGRATIONS.findIndex((sql) => sql.includes('CREATE TABLE conversation_outside_content')))
+    applyLegacyMigrations(raw, MIGRATIONS.slice(0, upgrade))
+    const conversations = new ConversationStore(file)
+    const open = (task: string | null = null) => conversations.create('claude', '/code/app', ['/code/app'], randomUUID(), {}, task ? { id: task, title: 'Task' } : null).id
+    // One that browsed by itself, and one that never did.
+    const [browsed, never] = [open(), open()]
+    // A delegation two deep whose innermost agent browsed.
+    const [caller, child, grandchild] = [open(), open(), open()]
+    const delegate = raw.prepare('UPDATE conversations SET parent_conversation_id = ? WHERE id = ?')
+    delegate.run(caller, child)
+    delegate.run(child, grandchild)
+    // A team a conversation called, one of whose members browsed; another member did not.
+    const teamCaller = open()
+    const leader = open('team-task')
+    const [member, quiet] = [open(), open()]
+    const run = randomUUID()
+    for (const id of [member, quiet]) conversations.setSquad(id, run, false)
+    raw.prepare('INSERT INTO squad_runs (id, task_id, data) VALUES (?, ?, ?)').run(run, 'team-task', JSON.stringify({ leaderConversationId: leader }))
+    raw.prepare("INSERT INTO squad_calls (id, parent_id, ref, task_id, data) VALUES (?, ?, 'ref', 'team-task', '{}')").run(randomUUID(), teamCaller)
+    const visit = raw.prepare("INSERT INTO browser_history (url, opened_by, title, visited_at, visits) VALUES (?, ?, 'Page', ?, 1)")
+    // Pages the user opened name nobody; one opened for a conversation since deleted names no one left.
+    const gone = randomUUID()
+    for (const [url, by, at] of [['https://a.example/', browsed, 30], ['https://b.example/', browsed, 20], ['https://a.example/', grandchild, 40], ['https://a.example/', member, 50], ['https://a.example/', '', 10], ['https://a.example/', gone, 10]] as const) visit.run(url, by, at)
+    conversations.close()
+    raw.close()
+
+    new TaskStore(file).close()
+    const memories = new AgentMemoryStore(file)
+    const marked = [browsed, grandchild, child, caller, member, leader, teamCaller]
+    for (const id of marked) expect(memories.outside(id), id).toBe(true)
+    for (const id of [never, quiet, gone]) expect(memories.outside(id), id).toBe(false)
+    memories.close()
+    const schema = new DatabaseSync(file)
+    expect(schema.prepare('SELECT conversation_id AS id, at FROM conversation_outside_content WHERE conversation_id IN (?, ?)').all(browsed, caller).sort((a, b) => Number(a.at) - Number(b.at)))
+      .toEqual([{ id: browsed, at: 20 }, { id: caller, at: 40 }])
+    expect(Number(schema.prepare('SELECT count(*) AS n FROM conversation_outside_content').get()?.n)).toBe(marked.length)
+    schema.close()
+  })
+
+  it('keeps the mark of a conversation outside content reached since it was kept, over the same upgrade', () => {
+    const raw = new DatabaseSync(file)
+    const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('INSERT OR IGNORE INTO conversation_outside_content'))
+    applyLegacyMigrations(raw, MIGRATIONS.slice(0, upgrade))
+    const conversations = new ConversationStore(file)
+    const id = conversations.create('claude', '/code/app', ['/code/app']).id
+    conversations.close()
+    raw.prepare("INSERT INTO browser_history (url, opened_by, title, visited_at, visits) VALUES ('https://a.example/', ?, 'Page', 90, 1)").run(id)
+    raw.prepare('INSERT INTO conversation_outside_content (conversation_id, at) VALUES (?, 70)').run(id)
+    raw.close()
+
+    new TaskStore(file).close()
+    const schema = new DatabaseSync(file)
+    expect(schema.prepare('SELECT conversation_id AS id, at FROM conversation_outside_content').all()).toEqual([{ id, at: 70 }])
+    schema.close()
+  })
+
+  it('reads the entries kept before one could wait to replace another as replacing none', () => {
+    const raw = new DatabaseSync(file)
+    const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('ADD COLUMN replaces'))
+    expect(upgrade).toBeGreaterThan(MIGRATIONS.findIndex((sql) => sql.includes('CREATE TABLE agent_memories')))
+    applyLegacyMigrations(raw, MIGRATIONS.slice(0, upgrade))
+    const profile = '11111111-1111-4111-8111-111111111111'
+    raw.prepare("INSERT INTO agent_memories (id, profile_id, project, text, origin, status, source, created_at, updated_at) VALUES ('3fa91c02', ?, NULL, '用 npm', 'agent', 'pending', NULL, 1, 1)").run(profile)
+    raw.close()
+
+    new TaskStore(file).close()
+    const memories = new AgentMemoryStore(file)
+    expect(memories.list(profile)).toEqual([{ id: '3fa91c02', profileId: profile, project: null, text: '用 npm', origin: 'agent', status: 'pending', source: null, createdAt: 1, updatedAt: 1 }])
+    expect(memories.update('3fa91c02', { replaces: 'abcd1234' }).replaces).toBe('abcd1234')
+    memories.close()
+  })
+
   it('gives runs and conversations their routine columns, empty on what was there before, and keeps one run per occurrence', () => {
     const raw = new DatabaseSync(file)
     const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('CREATE TABLE routines'))
@@ -350,5 +462,30 @@ describe('TaskStore migrations', () => {
     const reopened = new ConversationStore(file)
     expect(reopened.get(id)?.source).toBeNull()
     reopened.close()
+  })
+
+  it('upgrades a fork 0.21.8 database at version 77 without losing requirements or skipping upstream tables', () => {
+    const raw = new DatabaseSync(file)
+    raw.exec('PRAGMA foreign_keys = ON')
+    // Legacy fork 0.21.8 ran upstream 0..74 (version 75) followed by requirements (76) and requirement_projects (77).
+    const forkBase = MIGRATIONS.findIndex((sql) => sql.includes('CREATE TABLE squad_calls'))
+    const reqMigrations = MIGRATIONS.slice(-2)
+    applyLegacyMigrations(raw, [...MIGRATIONS.slice(0, forkBase), ...reqMigrations])
+    expect(Number(raw.prepare('PRAGMA user_version').get()?.user_version)).toBe(77)
+    raw.prepare(`INSERT INTO requirements (id, provider, instance, source_key, binding, version, data, updated_at)
+      VALUES ('req-1', 'zentao', 'default', 'ST-1', 'b', 1, '{}', 100)`).run()
+    raw.prepare(`INSERT INTO requirement_projects (id, name, archived, created_at, updated_at)
+      VALUES ('proj-1', 'Payments', 0, 100, 100)`).run()
+    raw.close()
+
+    new TaskStore(file).close()
+    const schema = new DatabaseSync(file)
+    expect(Number(schema.prepare('PRAGMA user_version').get()?.user_version)).toBe(MIGRATIONS.length)
+    expect(schema.prepare("SELECT id FROM requirements WHERE id = 'req-1'").get()).toEqual({ id: 'req-1' })
+    expect(schema.prepare("SELECT name FROM requirement_projects WHERE id = 'proj-1'").get()).toEqual({ name: 'Payments' })
+    for (const table of ['squad_calls', 'source_writes', 'wechat_remote_binding', 'agent_memories']) {
+      expect(schema.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table), table).toEqual({ name: table })
+    }
+    schema.close()
   })
 })

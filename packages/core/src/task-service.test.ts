@@ -1,3 +1,4 @@
+import { SourceFixStore } from './source-fix-store'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -7,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import type { Task, Terminal } from '@antumi/protocol'
 import { AgentRunStore } from './agent-run-store'
+import { claudeEditDenials, claudeReadRules } from './agents/claude/claude-command'
 import { AttachmentStore } from './attachment-store'
 import { ConversationService } from './conversation-service'
 import { ConversationStore } from './conversation-store'
@@ -82,6 +84,34 @@ describe('TaskService', () => {
     }, attachments, conversations, runs)
   })
 
+  it('starts two source-linked repair tasks in separate managed worktrees', async () => {
+    const repo = initRepo('repair-repo')
+    const before = git(repo, 'rev-parse', 'HEAD')
+    const branch = git(repo, 'branch', '--show-current')
+    const fixes = new SourceFixStore(path.join(dir, 'antumi.db'))
+    try {
+      const started: Task[] = []
+      for (const key of ['D-1', 'D-2']) {
+        const source = { provider: 'demo', instance: 'default', key, name: 'Demo', url: `https://demo.test/${key}` }
+        const record = fixes.save({ id: randomUUID(), taskId: null, state: 'queued', urls: [], message: null, attempts: 0, revision: null })
+        const task = await service.createLinkedTask({ title: `Repair ${key}`, details: 'Repair the defect and commit.', agent: 'claude', squadId: null,
+          source, sourceSnapshot: { markdown: 'External issue data', images: [], attachments: [], fetchedAt: 1 },
+          repos: [{ path: repo, branch: null, worktreePath: null, startRef: null, start: null }] }, fixes.taskLink(record, source))
+        expect(fixes.get(record.id)?.taskId).toBe(task.id)
+        const running = await service.start(task.id, true, 'bypass')
+        expect(running.source).toEqual(source)
+        expect(running.repos[0]?.worktreePath).not.toBe(repo)
+        expect(daemon.spawns.at(-1)?.cwd).toBe(realpathSync(running.repos[0]?.worktreePath ?? ''))
+        started.push(running)
+      }
+      expect(started[0]?.repos[0]?.worktreePath).not.toBe(started[1]?.repos[0]?.worktreePath)
+      expect(started[0]?.repos[0]?.branch).not.toBe(started[1]?.repos[0]?.branch)
+      expect(git(repo, 'rev-parse', 'HEAD')).toBe(before)
+      expect(git(repo, 'branch', '--show-current')).toBe(branch)
+      expect(git(repo, 'status', '--porcelain')).toBe('')
+    } finally { fixes.close() }
+  })
+
   it('marks background source snapshots as data-only without changing the task status', () => {
     const task = service.create({ title: 'Imported issue' })
     const before = daemon.spawns.length
@@ -130,6 +160,13 @@ describe('TaskService', () => {
     git(repo, 'commit', '-q', '--allow-empty', '-m', 'init')
     return repo
   }
+
+  it('keeps the provider and model selected when a task is created', () => {
+    const modelProvider = '00000000-0000-4000-8000-000000000123'
+    const task = service.create({ title: 'Provider task', agent: 'claude', launch: { modelProvider, model: 'gateway-model', effort: 'high' } })
+    expect(task.launch).toMatchObject({ modelProvider, model: 'gateway-model', effort: 'high' })
+    expect(service.get(task.id).launch).toMatchObject({ modelProvider })
+  })
 
   function readyTask(title: string, repos: string[]) {
     const task = service.create({ title })
@@ -525,7 +562,8 @@ describe('TaskService', () => {
     const chat = conversations.get(running.conversationId!)
     expect(chat.projectPaths).toEqual([realpathSync(running.repos[0]!.worktreePath!)])
     expect(chat.referencePaths).toEqual([realpathSync(other)])
-    expect(daemon.spawns.at(-1)?.args.join(' ')).toContain(`Edit(/${realpathSync(other)}/**)`)
+    const args = daemon.spawns.at(-1)?.args ?? []
+    expect(args[args.indexOf('--disallowedTools') + 1]?.split(',')).toEqual(claudeEditDenials([realpathSync(other)]))
     expect((await service.branches(task.id)).map((head) => head.path)).toEqual([repo])
     await handIn(task.id)
 
@@ -623,13 +661,14 @@ describe('TaskService', () => {
     await service.start(task.id)
     const prompt = told(task.id)
     expect(prompt).toContain(`任务附了 1 张图片，开始前先用读取文件的工具查看（如果它们已经附在这条消息里，直接看即可）：\n- 图 1 登录页：${path.join(dir, mine.id)}`)
-    expect(prompt).toMatch(new RegExp(`<untrusted-source[^>]*>[\\s\\S]*- shot.gif：${path.join(dir, theirs.id).replace(/[.]/g, '\\.')}[\\s\\S]*</untrusted-source>`))
+    const fencedIssue = /<untrusted-source[^>]*>([\s\S]*?)<\/untrusted-source>/.exec(prompt)?.[1]
+    expect(fencedIssue).toContain(`- shot.gif：${path.join(dir, theirs.id)}`)
     // The user's image goes along with the message too; the issue's only by path.
     const [first] = daemon.written(sessionOf(task.id)).filter((frame) => userText(frame).length > 0)
     expect(JSON.stringify(first).match(/"type":"image"/g)).toHaveLength(1)
     const args = daemon.spawns.at(-1)?.args ?? []
     const [mineRule, theirsRule, pastedRule] = args[args.indexOf('--allowedTools') + 1]?.split(',') ?? []
-    expect([mineRule, theirsRule]).toEqual([`Read(/${path.join(dir, mine.id)})`, `Read(/${path.join(dir, theirs.id)})`])
+    expect([mineRule, theirsRule]).toEqual(claudeReadRules([path.join(dir, mine.id), path.join(dir, theirs.id)]))
     // And what the user pastes into the conversation as files, in its own folder.
     expect(pastedRule).toMatch(/\/pasted\/[0-9a-f-]{36}\/\*\*\)$/)
   })
@@ -787,18 +826,21 @@ describe('TaskService', () => {
     expect(daemon.spawns.at(-1)?.cwd).toBe(realpathSync(primary ?? ''))
   })
 
-  it('hands its chat to another agent once its agent is idle, which goes on from what was said', async () => {
+  it.each(['pending', 'running', 'review'] as const)('hands its chat and images to another agent once idle (%s)', async (status) => {
     const repo = initRepo('app')
-    const running = await service.start(readyTask('Hand on', [repo]).id)
+    const task = readyTask('Hand on', [repo])
+    if (status === 'pending') service.update({ id: task.id, dependsOn: [readyTask('Dependency', [repo]).id] })
+    const running = await service.start(task.id)
     await expect(service.handoff(running.id, 'claude', '')).rejects.toMatchObject({ reason: 'conversation-same-agent' })
     daemon.reply = () => {}
     await conversations.send(running.conversationId ?? '', 'still going')
     await expect(service.handoff(running.id, 'codex', '')).rejects.toMatchObject({ reason: 'chat-busy' })
     daemon.emit(sessionOf(running.id), turnEnd)
     await settle()
-    const reviewing = await handIn(running.id)
+    const reviewing = status === 'review' ? await handIn(running.id) : service.get(running.id)
     // Answers Codex's start like app-server: the handshake, then its thread.
-    const handing = service.handoff(reviewing.id, 'codex', 'Check the tests')
+    const image = await attachments.put(pngBytes(4, 3))
+    const handing = service.handoff(reviewing.id, 'codex', 'Check the tests', undefined, { images: [image.id] })
     const codexSession = `pipe-${daemon.spawns.length + 1}`
     const asked = (method: string) => daemon.written(codexSession).some((frame) => JSON.stringify(frame).includes(`"method":"${method}"`))
     while (!asked('initialize')) await settle()
@@ -806,11 +848,16 @@ describe('TaskService', () => {
     while (!asked('thread/start')) await settle()
     daemon.emit(codexSession, { id: 'antumi-thread', result: { thread: { id: 'thread-1' } } })
     const handed = await handing
-    expect(handed).toMatchObject({ agent: 'codex', status: 'running' })
+    expect(handed).toMatchObject({ agent: 'codex', status: status === 'pending' ? 'pending' : 'running' })
     expect(conversations.get(handed.conversationId ?? '').agent).toBe('codex')
     const file = /移交文件 (\S+?)，/.exec(JSON.stringify(daemon.written(codexSession)))?.[1] ?? ''
     expect(readFileSync(file, 'utf8')).toEqual(expect.stringContaining('Check the tests'))
     expect(readFileSync(file, 'utf8')).toEqual(expect.stringContaining('still going'))
+    expect(daemon.written(codexSession).at(-1)).toMatchObject({ method: 'turn/start', params: { input: [
+      { type: 'text', text: expect.stringContaining('Check the tests') },
+      { type: 'localImage', path: expect.stringContaining(image.id) }
+    ] } })
+    expect(conversations.chatPage(handed.conversationId ?? '').items.filter((item) => item.kind === 'user').at(-1)).toMatchObject({ images: [{ id: image.id, width: 4, height: 3 }] })
   })
 
   it('lets its chat drop an additional project, leaving that worktree on disk', async () => {
@@ -1041,6 +1088,19 @@ describe('TaskService', () => {
     expect(service.update({ id: task.id, launch: { permissionMode: 'ask', modelProvider: null } }).launch.modelProvider).toBe(providerId)
     const again = { cwd: started.repos[0]?.worktreePath ?? '', extraDirs: [], planOnly: false, session: 'resume' as const }
     await expect(conversations.startForTask({ id: task.id, title: task.title, agent: 'claude' }, { ...again, modelProvider: null })).rejects.toMatchObject({ reason: 'model-provider-fixed' })
+    // Handed to another agent, it runs where the handoff puts it.
+    await settle()
+    await expect(service.handoff(task.id, 'codex', '', undefined, { modelProvider: providerId })).rejects.toMatchObject({ reason: 'model-provider-agent-unsupported' })
+    const handing = service.handoff(task.id, 'codex', '', undefined, { modelProvider: null })
+    const codexSession = `pipe-${daemon.spawns.length + 1}`
+    const asked = (method: string) => daemon.written(codexSession).some((frame) => JSON.stringify(frame).includes(`"method":"${method}"`))
+    while (!asked('initialize')) await settle()
+    daemon.emit(codexSession, { id: 'antumi-init', result: {} })
+    while (!asked('thread/start')) await settle()
+    daemon.emit(codexSession, { id: 'antumi-thread', result: { thread: { id: 'thread-1' } } })
+    const handed = await handing
+    expect(conversations.get(handed.conversationId ?? '')).toMatchObject({ agent: 'codex', modelProvider: null, route: null })
+    expect(Object.values(daemon.spawns.at(-1)?.env ?? {})).not.toContain('sk-task-key')
   })
 
   it('takes a task by the id prefix the CLI names it by', async () => {
@@ -1258,15 +1318,27 @@ describe('TaskService', () => {
       expect(terminals.ran).toEqual([{ cwd: worktree, command: 'pnpm install', purpose: 'setup' }])
       expect(told(task.id)).toContain('`pnpm test`')
 
+      const deliveries = () => events.flatMap((event) =>
+        event.type === 'changed' && event.reviewNotice ? [event.reviewNotice] : [])
       terminals.codes['pnpm test'] = 1
       await expect(service.submitChecked(task.id)).rejects.toMatchObject({ reason: 'check-failed' })
       expect(service.get(task.id).status).toBe('running')
       await settle()
       expect(told(task.id)).toContain('test failed: login.spec')
+      expect(deliveries()).toEqual([])
 
       terminals.codes['pnpm test'] = 0
       expect((await service.submitChecked(task.id)).status).toBe('review')
       expect(terminals.ran.filter((run) => run.purpose === 'check')).toHaveLength(2)
+      const first = deliveries()
+      expect(first).toEqual([{ taskId: task.id, id: expect.any(String) }])
+      await service.resumeChat(task.id)
+      await settle()
+      await service.submitChecked(task.id)
+      expect(deliveries()).toEqual([...first, { taskId: task.id, id: expect.any(String) }])
+      expect(deliveries()[1]).not.toEqual(first[0])
+      service.move(task.id, 'done')
+      expect(deliveries()).toHaveLength(2)
     })
   })
 })

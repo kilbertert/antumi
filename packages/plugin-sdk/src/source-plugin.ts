@@ -1,6 +1,7 @@
 import type { LoginNotice, LoginPrompt, SourceIssue } from '../../protocol/src/source.js'
 import type { SourceCommentOptions, SourceCommentPage } from '../../protocol/src/source-comments.js'
 import type { PluginCredential, PluginResult } from '../../protocol/src/plugin.js'
+import type { SourceCommentResult, SourceStatusResult, SourceTransitions } from '../../protocol/src/source-writeback.js'
 
 export type SourceSettings = Readonly<Record<string, string>>
 // read: bytes so far. total: the size the source expects, or null when it cannot say.
@@ -26,6 +27,15 @@ export type SourcePlugin = {
   // The bytes of an image a comment names in its images, asked for when Antumi sends the comment to
   // an agent. Required once comments name images.
   image?(settings: SourceSettings, credential: SourceCredential, key: string, id: string, signal: AbortSignal): Promise<{ name: string; bytes: Uint8Array }>
+  // Writing back, for a source declaring writeback: 1 (SDK 0.5.0): the statuses the issue can move
+  // to now, a move to one of them by the id transitions gave, and a comment in Markdown. writeId is
+  // unique per write; pass it on where the tracker can dedupe by it. A tracker that takes no comments
+  // through its API declares writebackComment: false and leaves comment out.
+  // From SDK 0.7.0 the answer may also say who the issue is with and what it is (viewer, assignees,
+  // reporter, type, scope, statusId): Antumi writes back by rule only to an issue that is the user's.
+  transitions?(settings: SourceSettings, credential: SourceCredential, key: string, signal: AbortSignal): Promise<SourceTransitions>
+  transition?(settings: SourceSettings, credential: SourceCredential, key: string, id: string, signal: AbortSignal): Promise<SourceStatusResult>
+  comment?(settings: SourceSettings, credential: SourceCredential, key: string, comment: { markdown: string; writeId: string }, signal: AbortSignal): Promise<SourceCommentResult>
   // One attachment's bytes, read on demand. key is the issue, because a file id is only meaningful
   // within the permissions of the item it hangs off.
   // progress: how far the bytes have been read, for a file large enough to take a while. A source

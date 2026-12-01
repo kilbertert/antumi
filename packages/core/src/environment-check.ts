@@ -45,6 +45,7 @@ type Options = {
   platform: NodeJS.Platform
   // Whether the tool has an account to run with; left out for one that has none to have.
   signedIn: Partial<Record<EnvironmentTool, () => Promise<boolean | null>>>
+  authentication?: Partial<Record<EnvironmentTool, () => Promise<Pick<EnvironmentCheck, 'signedIn' | 'authSource'>>>>
   applicationDirs?: string[]
   now?: () => number
   changed?: (environment: Environment) => void
@@ -78,7 +79,8 @@ async function discoverOtherAgents(pathEnv: string, platform: NodeJS.Platform, a
       const path = join(dir, app)
       if (platform === 'darwin') return await access(join(path, 'Contents', 'Info.plist')).then(() => path, () => null)
       const info = await stat(path).catch(() => null)
-      return info?.isFile() && (platform === 'win32' || Boolean(info.mode & 0o111)) ? path : null
+      if (!info?.isFile()) return null
+      return platform === 'win32' ? path : await access(path, constants.X_OK).then(() => path, () => null)
     })))
     const locations: DetectedAgent['locations'] = [
       ...commandPaths.filter((path): path is string => path !== null).map((path) => ({ source: 'cli' as const, path })),
@@ -201,18 +203,20 @@ export class EnvironmentService {
   }
 
   private async detectTool(tool: EnvironmentTool): Promise<EnvironmentCheck> {
-    const { pathEnv, platform, signedIn } = this.options
+    const { pathEnv, platform, signedIn, authentication } = this.options
     const detect = isAgentKind(tool) ? adapterOf(tool).detect : undefined
     if (detect) return { tool, ...await detect(pathEnv, platform) }
     const path = await findOnPath(tool, pathEnv, platform)
     if (!path) return { tool, status: 'missing', version: null, path: null, signedIn: null }
     const version = await this.version(path)
+    const auth = authentication?.[tool]
+    const identity = auth ? await auth().catch(() => ({ signedIn: null })) : { signedIn: signedIn[tool] ? await signedIn[tool]().catch(() => null) : null }
     return {
       tool,
       status: version === null ? 'unknown' : 'ok',
       version,
       path,
-      signedIn: signedIn[tool] ? await signedIn[tool]().catch(() => null) : null,
+      ...identity,
       ...(version === null ? { problem: 'probe-failed' as const } : {})
     }
   }

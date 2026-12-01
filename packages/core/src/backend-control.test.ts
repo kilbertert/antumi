@@ -1,13 +1,13 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { antumiPaths, writeCoreEndpoint } from '@antumi/protocol/node'
-import { BACKEND_CONTROL_USAGE, backendControl } from './backend-control'
+import { BACKEND_CONTROL_USAGE, backendControl, coreRuns } from './backend-control'
 
 let home = ''
 const cleanup: (() => unknown)[] = []
@@ -56,27 +56,61 @@ describe('backendControl', () => {
     expect(await backendControl(['prepare', '2.0.0'], { home })).toEqual({ answer: { start: ['daemon', 'core'] } })
   })
 
-  it.skipIf(process.platform === 'win32')('names a daemon to start only once an older one left', async () => {
-    expect(await backendControl(['replace-daemon', '2.0.0'], { home })).toEqual({ answer: { start: [] } })
+  it('names a daemon to start once an older one left, or when none runs', async () => {
+    expect(await backendControl(['replace-daemon', '2.0.0'], { home })).toEqual({ answer: { start: ['daemon'] } })
     await fakeDaemon('2.0.0')
     expect(await backendControl(['replace-daemon', '2.0.0'], { home })).toEqual({ answer: { start: [] } })
     expect(await backendControl(['replace-daemon', '3.0.0'], { home })).toEqual({ answer: { start: ['daemon'] } })
   })
 
+  it('keeps a newer daemon with --keep-newer, as a shared server does', async () => {
+    await fakeDaemon('3.0.0')
+    expect(await backendControl(['replace-daemon', '2.0.0', '--keep-newer'], { home })).toEqual({ answer: { start: [] } })
+    expect(await backendControl(['prepare', '2.0.0', '--keep-newer'], { home })).toEqual({ answer: { start: ['daemon', 'core'] } })
+  })
+
   it('gives the running core, or null', async () => {
-    expect(await backendControl(['endpoint'], { home })).toEqual({ answer: { endpoint: null } })
+    expect(await backendControl(['endpoint'], { home, coreRunning: async () => false })).toEqual({ answer: { endpoint: null, coreRunning: false } })
+    expect(await backendControl(['endpoint'], { home, coreRunning: async () => true })).toEqual({ answer: { endpoint: null, coreRunning: true } })
     const port = await fakeCore('2.0.0', process.pid)
-    expect(await backendControl(['endpoint'], { home })).toEqual({ answer: { endpoint: { port, token: 't', pid: process.pid, protocolVersion: 1, version: '2.0.0' } } })
+    expect(await backendControl(['endpoint'], { home, coreRunning: async () => false })).toEqual({ answer: { endpoint: { port, token: 't', pid: process.pid, protocolVersion: 1, version: '2.0.0' } } })
   })
 
   it('says whether node-pty loads, and why not', async () => {
     expect(await backendControl(['check'], { loadPty: async () => ({}) })).toEqual({ answer: { node: process.version, arch: process.arch, pty: true } })
-    const failing = await backendControl(['check'], { loadPty: () => Promise.reject(new Error('no binding')) })
+    const failing = await backendControl(['check'], { loadPty: () => Promise.reject(new Error('no binding')), bindingError: () => null })
     expect(failing).toEqual({ answer: { node: process.version, arch: process.arch, pty: 'no binding' } })
   })
 
+  it('gives the binding\'s own error over the last place node-pty looked', async () => {
+    const glibc = "/lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.42' not found (required by pty.node)"
+    const lastPlace = new Error("Failed to load native module: pty.node, checked: build/Release, build/Debug, prebuilds/linux-x64: Error: Cannot find module './prebuilds/linux-x64//pty.node'")
+    const failing = await backendControl(['check'], { loadPty: () => Promise.reject(lastPlace), bindingError: () => glibc })
+    expect(failing).toEqual({ answer: { node: process.version, arch: process.arch, pty: glibc } })
+  })
+
+  it('finds a core of its own folder among the processes', async () => {
+    const proc = path.join(home, 'proc')
+    const running = async (pid: string, args: string[]) => {
+      await mkdir(path.join(proc, pid), { recursive: true })
+      await writeFile(path.join(proc, pid, 'cmdline'), `${args.join('\0')}\0`)
+    }
+    for (const folder of ['1.0.0-aa', '2.0.0-bb']) {
+      await mkdir(path.join(home, folder), { recursive: true })
+      await writeFile(path.join(home, folder, 'core.mjs'), '')
+    }
+    const core = path.join(home, '2.0.0-bb', 'core.mjs')
+    await running('7', ['node', path.join(home, '1.0.0-aa', 'core.mjs')])
+    await mkdir(path.join(proc, 'self'))
+    expect(await coreRuns(core, proc)).toBe(false)
+    // As launched: the shell first, then the node it execs.
+    await running('12', ['/bin/sh', '-c', 'exec "$@"', 'sh', 'core', '/usr/bin/node', core])
+    expect(await coreRuns(core, proc)).toBe(true)
+    expect(await coreRuns(path.join(home, 'none', 'core.mjs'), proc)).toBe(false)
+  })
+
   it('refuses anything else', async () => {
-    for (const args of [[], ['prepare'], ['prepare', ''], ['prepare', '1', '2'], ['replace-daemon'], ['replace-daemon', '1', '2'], ['endpoint', 'x'], ['check', 'x'], ['start']]) {
+    for (const args of [[], ['prepare'], ['prepare', ''], ['prepare', '1', '2'], ['prepare', '--keep-newer'], ['endpoint', '--keep-newer'], ['replace-daemon'], ['replace-daemon', '1', '2'], ['endpoint', 'x'], ['check', 'x'], ['start']]) {
       expect(await backendControl(args, { home })).toEqual({ usage: BACKEND_CONTROL_USAGE })
     }
   })
@@ -84,7 +118,7 @@ describe('backendControl', () => {
 
 // As the app will run it, minus wsl.exe: a child on plain Node with the source through tsx.
 describe('backend-control process', () => {
-  const loader = fileURLToPath(new URL('../node_modules/tsx/dist/loader.mjs', import.meta.url))
+  const loader = new URL('../node_modules/tsx/dist/loader.mjs', import.meta.url).href
   const entry = fileURLToPath(new URL('./backend-control-main.ts', import.meta.url))
 
   async function run(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
@@ -109,7 +143,8 @@ describe('backend-control process', () => {
     expect(stderr).toContain('[antumi] core 1.0.0 is older than this app (2.0.0); replacing it')
   }, 30_000)
 
-  it('prints no daemon to start when none was replaced', async () => {
+  it('prints no daemon to start while one of this version runs', async () => {
+    await fakeDaemon('2.0.0')
     const { code, stdout } = await run(['replace-daemon', '2.0.0'])
     expect(code).toBe(0)
     expect(stdout).toBe('{"start":[]}\n')

@@ -1,4 +1,5 @@
 import type { SourceInvestigationService, InvestigationSnapshot } from './source-investigation-service'
+import type { InvestigationRun } from './source-investigation-store'
 import { investigationRef } from './source-investigation-service'
 import { createHash } from 'node:crypto'
 import type { SourceUpdateTarget, SourceCommentImage, SourceCommentOptions } from '@antumi/protocol'
@@ -14,6 +15,14 @@ import {
   SOURCE_KEY_PATTERN,
   SourceIssue,
   SourceCommentPage,
+  SourceCommentResult,
+  SourceStatusResult,
+  SourceTransitions,
+  EMPTY_WRITEBACK,
+  NO_WRITEBACK_OPTIONS,
+  applicableWriteback,
+  resolveLane,
+  MAX_WRITEBACK_COMMENT,
   type AgentKind,
   type Conversation,
   type CredentialStatus,
@@ -23,13 +32,18 @@ import {
   type SourceIssuePreview,
   type SourceProblem,
   type SourceSnapshot,
+  type SourceWritebackConfig,
+  type SourceTransitions as Transitions,
+  type WritebackLane,
+  type WritebackOptions,
+  type WritebackStage,
   type Task,
   type TaskImage,
   type TaskSource
 } from '@antumi/protocol'
 import type { AttachmentStore } from './attachment-store'
 import type { CredentialStore } from './credential-store'
-import { investigationBrief } from './investigation-brief'
+import { automaticInstructions, investigationBrief } from './investigation-brief'
 import { Rejection } from './rejection'
 import type { SourceConfigStore } from './source-config'
 import { sourceProblem, sourceRejection } from './source-error'
@@ -76,7 +90,7 @@ export type SourceConversations = {
     agent: AgentKind,
     projectPaths: readonly string[],
     allowBypass: boolean | undefined,
-    start: { permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; modelProvider?: string },
+    start: { readOnly?: boolean; permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; modelProvider?: string },
     issue: { source: TaskSource; title: string; automaticId?: string }
   ): Promise<Conversation>
   setPreparing(id: string, step: 'issue' | 'images', error?: { reason: string; message: string } | null): void
@@ -291,12 +305,14 @@ export class SourceService {
         provider: provider.id,
         name: provider.name,
         settings: [...provider.settings],
+        ...(this.writes(provider) ? { writeback: true, writebackComments: !!provider.comment, ...(provider.writebackRules ? { writebackRules: provider.writebackRules } : {}), ...(provider.writebackTypes?.length ? { writebackTypes: [...provider.writebackTypes] } : {}) } : {}),
         instances: instances.map((entry) => ({
           instance: entry.instance,
           enabled: entry.enabled,
           // A record saved before a field existed shows that field's default.
           settings: { ...this.defaults(provider), ...entry.settings },
           credential: this.credentialStatus(provider, entry.instance),
+          ...(this.writes(provider) ? { writeback: this.writebackRules(provider.id, entry.instance), writebackLanes: this.config.get(provider.id, entry.instance)?.writebackLanes ?? [], writebackOptions: this.config.get(provider.id, entry.instance)?.writebackOptions ?? NO_WRITEBACK_OPTIONS } : {}),
           ...(this.automatic ? { autoInvestigation: this.automatic.info(provider.id, entry.instance) } : {})
         }))
       }
@@ -330,7 +346,7 @@ export class SourceService {
     }
     check()
     const previous = this.config.get(id, instance)
-    await this.config.save({ provider: id, instance, enabled: enabled ?? previous?.enabled ?? true, settings: normalized })
+    await this.config.save({ ...previous, provider: id, instance, enabled: enabled ?? previous?.enabled ?? true, settings: normalized })
     // A credential was made for one host; it must not follow a changed site anywhere else.
     const rebound = provider.settings.some(
       (field) => field.bindsCredential && previous && previous.settings[field.key] !== normalized[field.key]
@@ -550,6 +566,39 @@ export class SourceService {
     })
   }
 
+  // A source that cannot write back says nothing of the issue's state or type: the task goes ahead.
+  async fixContext(source: TaskSource): Promise<{ source: TaskSource; snapshot: SourceSnapshot; facts: Transitions | null; dryRun: boolean }> {
+    const check = this.guard(source.provider, source.instance)
+    const facts = await this.writer(source)?.transitions() ?? null
+    const detail = await this.fetch(this.requireReady(source.provider, source.instance), source.key, this.state(source.provider, source.instance).controller.signal)
+    check()
+    return { source: { ...source, key: detail.issue.key, url: detail.issue.url }, snapshot: detail.snapshot, facts, dryRun: this.writebackFor(source.provider, source.instance, facts ?? {}).options.dryRun }
+  }
+  async taskDraftContext(run: InvestigationRun, source: TaskSource) {
+    const { provider, instance } = source
+    const unchanged = this.guard(provider, instance)
+    const checkBinding = () => {
+      unchanged()
+      if (this.sourceBinding(provider, instance, this.requireReady(provider, instance)) !== run.binding) {
+        throw new Rejection('source-changed', '排查事项的来源账号或站点已改变')
+      }
+    }
+    checkBinding()
+    const context = await this.fixContext(source)
+    if (context.facts?.type?.id === 'pull-request') throw new Rejection('source-pull-request', 'PR 类事项不新建任务')
+    const check = () => {
+      checkBinding()
+      for (const key of new Set([run.key, ...run.aliases, source.key, context.source.key])) this.assertNotImported(provider, instance, key)
+    }
+    check()
+    return { source: context.source, snapshot: context.snapshot, check }
+  }
+
+  fixLinked(task: Task): void {
+    if (task.source && task.sourceSnapshot) this.updateSink?.({ kind: 'task', id: task.id }, task.source, task.sourceSnapshot)
+    if (task.source) this.emitInbox(task.source.provider, task.source.instance)
+  }
+
   import(id: string, instance: string, rawKey: string, agent: AgentKind | null): Promise<Task> {
     return this.track(id, () => this.importInner(id, instance, rawKey, agent))
   }
@@ -690,7 +739,7 @@ export class SourceService {
         title,
         brief: investigationBrief(source, snapshot, images, later ? text.deferred : 0, Boolean(auto && this.automatic?.owns(conversationId))),
         readable: images.flatMap((image) => (image.path ? [image.path] : []))
-      }, (pending?.note ?? auto?.config?.note.trim()) || `排查 ${source.name} ${source.key}：${title}`, pending?.references, pending?.images, auto ? investigationRef(auto.id) : undefined)
+      }, auto ? automaticInstructions(auto.config?.note ?? '', !manual && (this.automatic?.allowsTasks(source.provider, source.instance) ?? false)) : pending?.note || `排查 ${source.name} ${source.key}：${title}`, pending?.references, pending?.images, auto ? investigationRef(auto.id) : undefined)
       if (auto) this.automatic?.submitted(auto.id)
       this.investigating.delete(conversationId)
       this.emitInbox(source.provider, source.instance)
@@ -940,13 +989,17 @@ export class SourceService {
     this.emitInbox(id, instance)
   }
 
+  private sourceBinding(id: string, instance: string, ready: Ready): string {
+    const sites = ready.provider.settings.filter((field) => field.bindsCredential).map((field) => [field.key, ready.settings[field.key]])
+    const account = this.credential(ready.provider, instance)?.account
+    return createHash('sha256').update(JSON.stringify([id, instance, sites, account ?? ready.credential.payload])).digest('hex')
+  }
+
   automaticSnapshot(id: string, instance: string): InvestigationSnapshot | null {
     const ready = this.ready(id, instance)
     const state = this.state(id, instance)
     if (!ready || state.refreshedAt === null) return null
-    const sites = ready.provider.settings.filter((field) => field.bindsCredential).map((field) => [field.key, ready.settings[field.key]])
-    const account = this.credential(ready.provider, instance)?.account
-    const binding = createHash('sha256').update(JSON.stringify([id, instance, sites, account ?? ready.credential.payload])).digest('hex')
+    const binding = this.sourceBinding(id, instance, ready)
     const scope = createHash('sha256').update(JSON.stringify(Object.entries(ready.settings).sort(([a], [b]) => a.localeCompare(b)))).digest('hex')
     const handled = new Set([...this.tasks.importedKeys(id, instance), ...this.dismissals.dismissedIssues(id, instance), ...this.conversations?.investigations(id, instance).keys() ?? []])
     return { provider: id, instance, binding, scope, issues: state.found, handled, healthy: state.problem === null, refreshedAt: state.refreshedAt }
@@ -969,6 +1022,88 @@ export class SourceService {
     const result = this.descriptor(id)
     this.events.listChanged(this.list())
     return result
+  }
+
+  writebackRules(id: string, instance: string): SourceWritebackConfig {
+    const provider = this.providers.find((entry) => entry.id === id)
+    const saved = { ...EMPTY_WRITEBACK, guidance: this.config.get(id, instance)?.writeback?.guidance ?? '' }
+    return provider ? applicableWriteback(saved, provider.writebackRules, !!provider.comment) : saved
+  }
+
+  // Only an explicitly configured type can write back; plugin hints still limit its actions.
+  writebackFor(id: string, instance: string, issue: Pick<SourceTransitions, 'type' | 'scope'>): { lane: string; off: boolean; rules: SourceWritebackConfig; options: WritebackOptions } {
+    const provider = this.providers.find((entry) => entry.id === id)
+    const saved = this.config.get(id, instance)
+    const types = provider?.writebackTypes ?? []
+    const found = resolveLane(saved?.writeback ?? EMPTY_WRITEBACK, saved?.writebackLanes ?? [], types, issue)
+    const hints = types.find((type) => type.id === issue.type?.id)?.rules ?? provider?.writebackRules
+    return { ...found, rules: provider ? applicableWriteback(found.rules, hints, !!provider.comment) : found.rules, options: saved?.writebackOptions ?? NO_WRITEBACK_OPTIONS }
+  }
+
+  // Whether a type's rule asks for something at this stage: asked before
+  // the tracker is, so a source with no rules costs no call.
+  writebackWanted(id: string, instance: string, stage: WritebackStage): boolean {
+    const saved = this.config.get(id, instance)
+    const wants = (rule: { status: string; comment?: boolean } | undefined) => !!rule && (!!rule.status || !!rule.comment)
+    return (saved?.writebackLanes ?? []).some((lane) => lane.mode === 'on' && wants(lane[stage]))
+  }
+
+  // lanes and options left out stay as saved: a client from before them sends neither.
+  async saveWriteback(id: string, instance: string, writeback: SourceWritebackConfig, lanes?: readonly WritebackLane[], options?: WritebackOptions): Promise<SourceDescriptor> {
+    const provider = this.provider(id)
+    if (!this.writes(provider)) throw new Rejection('source-writeback-unsupported')
+    const configured = this.configured(provider, instance)
+    if (!configured) throw new Rejection('source-not-configured', `${id} is not set up`)
+    const previous = this.config.get(id, instance)
+    const keys = new Set<string>()
+    for (const lane of lanes ?? []) {
+      const key = `${lane.typeId}\u0000${lane.scopeId ?? ''}`
+      if (keys.has(key)) throw new Rejection('source-writeback-duplicate-lane', '同一种事项只能有一条规则')
+      keys.add(key)
+    }
+    await this.config.save({
+      ...previous, provider: id, instance, enabled: configured.enabled, settings: { ...configured.settings },
+      writeback: { ...EMPTY_WRITEBACK, guidance: writeback.guidance },
+      ...(lanes ? { writebackLanes: [...lanes] } : {}),
+      ...(options ? { writebackOptions: options } : {})
+    })
+    this.events.listChanged(this.list())
+    return this.descriptor(id)
+  }
+
+  private writes(provider: SourceProvider): boolean {
+    return provider.writeback === 1 && !!provider.transitions && !!provider.transition && (!!provider.comment || provider.writebackComment === false)
+  }
+
+  // Writing back to one issue, through its provider; null when the source cannot or is not ready.
+  // Every answer is checked like the rest of what a provider says.
+  writer(source: TaskSource) {
+    const ready = this.ready(source.provider, source.instance)
+    if (!ready || !this.writes(ready.provider)) return null
+    const { provider, settings, credential } = ready
+    const run = <T>(write: (signal: AbortSignal) => Promise<unknown>, schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } }) =>
+      this.track(source.provider, async () => {
+        const check = this.guard(source.provider, source.instance)
+        const abort = this.state(source.provider, source.instance).controller.signal
+        let raw: unknown
+        try {
+          raw = await this.call((signal) => write(AbortSignal.any([signal, abort])), CALL_TIMEOUT_MS * 3)
+        } catch (error) {
+          throw sourceRejection(error)
+        }
+        check()
+        const parsed = schema.safeParse(raw)
+        if (!parsed.success) throw new Rejection('source-request-failed', `${provider.name} answered with something core cannot accept`)
+        return parsed.data
+      })
+    return {
+      comments: !!provider.comment,
+      transitions: () => run((signal) => provider.transitions!(settings, credential, source.key, signal), SourceTransitions),
+      transition: (id: string) => run((signal) => provider.transition!(settings, credential, source.key, id, signal), SourceStatusResult),
+      comment: (markdown: string, writeId: string) => !provider.comment
+        ? Promise.reject(new Rejection('source-writeback-no-comments', `${provider.name} 不支持发评论`))
+        : run((signal) => provider.comment!(settings, credential, source.key, { markdown: markdown.slice(0, MAX_WRITEBACK_COMMENT), writeId }, signal), SourceCommentResult)
+    }
   }
 
   private descriptor(id: string): SourceDescriptor {

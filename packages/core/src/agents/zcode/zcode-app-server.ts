@@ -7,7 +7,7 @@ import { offeredCommand } from '../../agent-commands'
 import { startNote } from '../../agent-prompt'
 import { AntumiRequests } from '../../antumi-requests'
 import { claudeGrants } from '../../approval-choices'
-import { messageText, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatRecord, type ChatStageOptions, type StageMessage } from '../../chat-driver'
+import { messageText, NO_FILES_TO_REWIND, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatRecord, type ChatStageOptions, type StageMessage } from '../../chat-driver'
 import { ChatItems, clip } from '../../chat-items'
 import { ChatQueue } from '../../chat-queue'
 import { StageState } from '../../chat-stage-state'
@@ -63,6 +63,9 @@ type Turn = {
   model: string | null
 }
 
+// A user message's row, as editUserQuery names it.
+const RowTarget = z.object({ rowId: z.number(), entityId: z.string() })
+
 // Speaks ZCode Protocol to `zcode app-server --stdio`: commands go out through v4/command, the
 // session comes back as a conversation topic (a snapshot, then deltas to its rows and its state),
 // and ZCode asks before a tool runs with requests of its own. Everything it knows comes from
@@ -87,6 +90,13 @@ export class ZCodeAppServer implements ChatDriver {
   private initialSettled = false
   private readonly sentIds = new Set<string>()
   private readonly sent = new Map<string, Sent>()
+  // Each user message's row as a command names it, by ref; the edits asked for and their answers.
+  private readonly userTargets = new Map<string, z.infer<typeof RowTarget>>()
+  private readonly edits = new Map<string, string | null | 'pending'>()
+  // The message each edit still waiting on ZCode's answer goes out as.
+  private readonly editing = new Map<string, Sent>()
+  // The generation of the conversation's log the subscription reads (its ack's logEpoch).
+  private logEpoch: string | null = null
   // A message sent with images (session/send), which names no command: the next user row is it.
   private sentWithImages: Sent | null = null
   private readonly pending = new Map<string, Pending>()
@@ -129,6 +139,9 @@ export class ZCodeAppServer implements ChatDriver {
   }
 
   apply(entry: ChatRecord): void {
+    if (entry.dir === 'out' && entry.ref) this.items.beginDelivery(entry.ref)
+    if (entry.dir === 'receipt' || entry.dir === 'undelivered') this.items.rememberDelivery(entry.ref, entry.dir === 'receipt' ? 'submitted' : 'undelivered', entry.at)
+    if (entry.dir === 'out' && entry.ref && entry.references) this.items.rememberReferences(entry.ref, entry.references)
     switch (entry.dir) {
       case 'in': this.receive(entry.frame, entry.at); break
       case 'out': this.sentFrame(entry.frame, entry.at, entry.ref, entry.images ?? []); break
@@ -208,6 +221,26 @@ export class ZCodeAppServer implements ChatDriver {
 
   // Into the running turn: ZCode takes it at the next point the model may hear it, or, where it
   // cannot, runs it as soon as the turn ends.
+  rewindTarget(ref: string): unknown { return this.userTargets.get(ref) ?? null }
+
+  // editUserQuery cuts the session at the message's turn and runs the new text there as a turn of its
+  // own; ZCode takes it for the latest message only, and with rewind puts that turn's files back.
+  rewindTo(target: unknown, text: string, files: boolean): { frame: unknown; sends: boolean } {
+    const row = RowTarget.safeParse(target).data
+    if (!row) throw new Rejection('rewind-unsupported', 'ZCode 不能在原处编辑这条消息')
+    if (!this.ready()) throw new Rejection('chat-starting', 'ZCode 尚未就绪')
+    if (this.turn) throw new Rejection('chat-busy', 'ZCode 正在处理上一条消息')
+    // A command on a row names the state and the log it was read from, which ZCode checks.
+    const base = { baseRevision: this.session.revision ?? 0, ...(this.logEpoch ? { baseLogEpoch: this.logEpoch } : {}) }
+    return { frame: this.command('editUserQuery', { target: row, newText: text, workspaceMode: files ? 'rewind' : 'preserve' }, base), sends: true }
+  }
+
+  rewound(frame: unknown): string | null | 'pending' {
+    const id = z.looseObject({ id: z.string() }).safeParse(frame).data?.id
+    const answer = id === undefined ? undefined : this.edits.get(id)
+    return answer === undefined ? 'pending' : answer
+  }
+
   steer(text: string, images: readonly ChatImageFile[] = []): ChatOutgoing {
     if (!this.canSteer()) throw new Rejection('chat-no-steer', '没有可以追加消息的回合')
     if (images.length) throw new Rejection('chat-images-unsupported', '向正在执行的回合追加消息时不能带图片')
@@ -466,18 +499,21 @@ export class ZCodeAppServer implements ChatDriver {
       return
     }
     if (frame.method !== 'v4/command') return
-    const command = z.looseObject({ commandId: z.string(), type: z.string(), payload: z.looseObject({ text: z.string().optional(), requestedDelivery: z.string().optional() }).catch({}) }).safeParse(frame.params).data
+    const command = z.looseObject({ commandId: z.string(), type: z.string(), payload: z.looseObject({ text: z.string().optional(), newText: z.string().optional(), requestedDelivery: z.string().optional() }).catch({}) }).safeParse(frame.params).data
     if (!command) return
     this.requests.set(id, { method: frame.method, command: command.type })
     if (command.type === 'stop') { this.stopping = true; return }
     if (command.type === 'switchCollaborationMode' && [...this.pending.values()].some((pending) => pending.kind === 'plan')) {
       this.planMode = antumiMode({ mode: str(record(command.payload).mode) ?? undefined }, false)
     }
-    if (command.type !== 'sendText') return
+    if (command.type === 'editUserQuery') this.edits.set(id, 'pending')
+    if (command.type !== 'sendText' && command.type !== 'editUserQuery') return
     const steer = command.payload.requestedDelivery === 'guide'
-    const message: Sent = { ref: ref ?? `zcode:${command.commandId}`, text: command.payload.text ?? '', images: [...images], steer }
+    const message: Sent = { ref: ref ?? `zcode:${command.commandId}`, text: command.payload.text ?? command.payload.newText ?? '', images: [...images], steer }
     this.sent.set(command.commandId, message)
-    if (!steer) this.open(message, at)
+    // An edit opens its turn once ZCode has taken it: a guard may still block it.
+    if (command.type === 'editUserQuery') this.editing.set(id, message)
+    else if (!steer) this.open(message, at)
   }
 
   private open(message: Sent, at: number): Turn {
@@ -561,6 +597,11 @@ export class ZCodeAppServer implements ChatDriver {
       if (id === ID.subscribe) { this.startError = `ZCode 没能打开会话：${message}`; return }
       if (id === ID.read) { this.settingsRead = true; return }
       if (request.method === 'session/send') { this.failSent(message, at); return }
+      if (request.command === 'editUserQuery') { this.edits.set(id, message); this.editing.delete(id) }
+      return
+    }
+    if (id === ID.subscribe) {
+      this.logEpoch = z.looseObject({ ack: z.looseObject({ logEpoch: z.string() }) }).safeParse(frame.result).data?.ack.logEpoch ?? null
       return
     }
     if (id === ID.read) {
@@ -592,6 +633,15 @@ export class ZCodeAppServer implements ChatDriver {
     }
     if (request.command === 'switchModelConfig' || request.command === 'switchCollaborationMode') {
       if (refused) this.optionErrors.set(id, reason)
+      return
+    }
+    if (request.command === 'editUserQuery') {
+      const message = this.editing.get(id)
+      this.editing.delete(id)
+      const blocked = ack?.result?.disposition === 'blocked'
+      const guard = ack?.result?.reasonCode
+      this.edits.set(id, refused ? reason : !blocked ? null : guard === 'guard.workspaceRewindUnavailable' ? NO_FILES_TO_REWIND : `ZCode 没有编辑这条消息：${guard ?? '未知原因'}`)
+      if (!refused && !blocked && message && this.turn?.ref !== message.ref) this.open(message, at)
       return
     }
     if (request.command === 'sendText' && refused) this.failSent(reason, at)
@@ -809,6 +859,8 @@ export class ZCodeAppServer implements ChatDriver {
     const message = known ?? (this.sentWithImages && row.origin === 'realUser' ? this.sentWithImages : undefined)
     if (message === this.sentWithImages) this.sentWithImages = null
     this.persisted = true
+    const target = row.entityId ? { rowId: row.rowId, entityId: row.entityId } : null
+    if (target) this.userTargets.set(message?.ref ?? `zcode:${row.rowId}`, target)
     if (message) {
       // Into a turn already running: shown once ZCode took it.
       if (message.steer) {

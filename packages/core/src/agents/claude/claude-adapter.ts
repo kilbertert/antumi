@@ -3,10 +3,10 @@ import { parseClaudeQuick } from '../../model-metering'
 import type { AgentAdapter } from '../agent-adapter'
 import { claudeAccounts, claudeDefaultHome } from './claude-account'
 import { claudeCommand } from './claude-command'
-import { claudeProviderModels } from './claude-provider'
+import { claudeProviderModels, matchClaudeProviderModel } from './claude-provider'
 import { CLAUDE_MODE_NAMES, ClaudeStream } from './claude-stream'
 import { claudeTranscripts } from './claude-transcripts'
-import { claudeSignedIn, readClaudeUsage } from './claude-usage'
+import { claudeAuthentication, claudeSignedIn, readClaudeUsage } from './claude-usage'
 
 export const claude: AgentAdapter = {
   usageTranscripts: { format: 'claude', home: (home) => home ?? claudeDefaultHome() },
@@ -15,11 +15,13 @@ export const claude: AgentAdapter = {
   createDriver: (stageId, options) => new ClaudeStream(stageId, options),
   command: claudeCommand,
   providerModels: claudeProviderModels,
+  matchProviderModel: matchClaudeProviderModel,
   permissionModes: Object.keys(CLAUDE_MODE_NAMES),
   session: { preassignedId: true, folderBound: true, nativeFork: 'any' },
   // Claude Code asks for MCP tools itself, under whatever mode the user set.
   mcpApproval: 'agent',
   signedIn: claudeSignedIn,
+  authentication: claudeAuthentication,
   usage: readClaudeUsage,
   accounts: claudeAccounts,
   // Its plugins carry skills too, laid out by its own version: not read here.

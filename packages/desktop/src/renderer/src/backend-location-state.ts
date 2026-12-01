@@ -23,21 +23,26 @@ export function useBackendLocationFeed(): void {
 }
 
 export function useBackendLocationShown(): boolean {
-  return useBackendLocation((s) => (s.state?.supported ?? false) || s.state?.remote != null)
+  return useBackendLocation((s) => Boolean(s.state?.wsl || s.state?.ssh || s.state?.remote != null))
 }
 
 export function dismissBackendLocationNotice(): void {
   useBackendLocation.setState({ dismissed: true })
 }
 
-// The distro the user chose when this machine's backend runs instead, because the one there did
-// not start: the tasks they see are not the ones they expect. Null otherwise.
-export function distroNotStarted(state: BackendLocationState | null): string | null {
-  if (!state?.supported || state.chosen.kind !== 'wsl' || state.running !== 'local' || !state.problem) return null
-  return state.chosen.distro
+// A place other than this machine.
+export type RemoteLocation = Exclude<BackendLocation, { kind: 'local' }>
+
+// The place the user chose when this machine's backend runs instead, because the one there did
+// not start: the tasks they see are not the ones they expect. Null otherwise (and always for
+// remote.json, which never falls back to this machine's backend).
+export function notStarted(state: BackendLocationState | null): Extract<BackendLocation, { kind: 'wsl' | 'ssh' }> | null {
+  if (!state || state.chosen.kind === 'local' || state.chosen.kind === 'remote' || state.running !== 'local' || !state.problem) return null
+  return state.chosen
 }
 
 export function sameLocation(a: BackendLocation, b: BackendLocation): boolean {
   if (a.kind === 'local' || a.kind === 'remote') return b.kind === a.kind
+  if (a.kind === 'ssh' || b.kind === 'ssh') return a.kind === 'ssh' && b.kind === 'ssh' && a.host === b.host
   return b.kind === 'wsl' && a.distro === b.distro
 }

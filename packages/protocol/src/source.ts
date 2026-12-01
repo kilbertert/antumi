@@ -1,9 +1,10 @@
 import { z } from 'zod'
 import { SourceCommentState } from './source-comments'
-import { TextTranslations } from './localization'
+import { TextTranslations, type UiLocale } from './localization'
 import { TaskImage } from './attachments'
 import { AgentKind } from './agent'
 import { ChatPermissionMode } from './chat'
+import { SourceWritebackConfig, WritebackLane, WritebackOptions, WritebackRuleHints, WritebackType } from './source-writeback-rules'
 
 // Where tasks can come from besides being written by hand: an issue tracker, reached through a
 // source provider. A provider may be configured more than once (two Jira sites); each is an instance.
@@ -116,6 +117,37 @@ export const CredentialStatus = z.object({
 })
 export type CredentialStatus = z.infer<typeof CredentialStatus>
 
+// Whether the investigation may open a task for an issue (source_task_create). The task works in
+// its own worktree, in the user's unattended mode, and goes to review with a GitHub PR where it can.
+export const SourceFixConfig = z.object({ enabled: z.boolean() })
+export type SourceFixConfig = z.infer<typeof SourceFixConfig>
+
+// What an automatic investigation does when the user wrote nothing of their own. Antumi adds how to
+// open a task and report, so this says only what to do with each kind of issue.
+export const DEFAULT_INVESTIGATION_PROMPT = {
+  'zh-CN': [
+    '先判断事项是 bug、新功能还是 PR：',
+    '- bug：确定根因后新建任务修复；不能新建任务或根因不确定时，给出排查结论、修复方案或缺少的信息。',
+    '- 新功能：调研是否合理、能否实现，只给结论，不新建任务。',
+    '- PR：review 后给出结论，不新建任务。',
+    '中途缺少关键信息时停下来问我。'
+  ].join('\n'),
+  en: [
+    'First decide whether the issue is a bug, a feature request or a pull request:',
+    '- Bug: once the root cause is certain, open a task to fix it; where you cannot open one or the cause is uncertain, give your findings, a fix plan or what is missing.',
+    '- Feature request: research whether it is sensible and feasible, and give a conclusion only; do not open a task.',
+    '- Pull request: review it and give a conclusion; do not open a task.',
+    'Stop and ask me when key information is missing.'
+  ].join('\n')
+} satisfies Record<UiLocale, string>
+export const SourceFixInfo = z.object({
+  taskId: z.string().uuid().nullable(),
+  state: z.enum(['queued', 'preparing', 'working', 'checking', 'opening-pr', 'ready', 'waiting-user', 'failed', 'skipped', 'handed-over']),
+  urls: z.array(z.string().max(4000)).max(10),
+  message: z.string().nullable()
+})
+export type SourceFixInfo = z.infer<typeof SourceFixInfo>
+
 export const AutoInvestigationConfig = z.object({
   enabled: z.boolean().default(false),
   projectPaths: z.array(z.string().trim().min(1)).max(10).default([]),
@@ -125,8 +157,10 @@ export const AutoInvestigationConfig = z.object({
   modelProvider: z.string().min(1).max(100).optional(),
   // Left out, the agent's discussion mode: it only reads, as before the mode could be picked.
   permissionMode: ChatPermissionMode.optional(),
+  // What the investigation is told to do; empty, DEFAULT_INVESTIGATION_PROMPT.
   note: z.string().trim().max(100000).default(''),
-  dailyLimit: z.number().int().min(1).max(100).default(10)
+  dailyLimit: z.number().int().min(1).max(100).default(10),
+  autoFix: SourceFixConfig.optional()
 })
 export type AutoInvestigationConfig = z.infer<typeof AutoInvestigationConfig>
 
@@ -138,7 +172,8 @@ export const AutoInvestigationRun = z.object({
   reason: z.string().nullable(), message: z.string().nullable(),
   attempts: z.number().int().nonnegative(), retryAt: z.number().nullable(),
   createdAt: z.number(), updatedAt: z.number(), startedAt: z.number().nullable(),
-  canRetry: z.boolean()
+  canRetry: z.boolean(),
+  fix: SourceFixInfo.optional()
 })
 export type AutoInvestigationRun = z.infer<typeof AutoInvestigationRun>
 export const AutoInvestigationSummary = z.object({
@@ -156,7 +191,12 @@ export const SourceInstanceInfo = z.object({
   enabled: z.boolean(),
   settings: z.record(z.string(), z.string()),
   credential: CredentialStatus,
-  autoInvestigation: AutoInvestigationInfo.optional()
+  autoInvestigation: AutoInvestigationInfo.optional(),
+  // The rules for writing back, when the provider can (docs/SOURCE-WRITEBACK.md).
+  writeback: SourceWritebackConfig.optional(),
+  // The rules for single issue types, and how rules run at all (a dry run); older cores leave both out.
+  writebackLanes: z.array(WritebackLane).max(50).optional(),
+  writebackOptions: WritebackOptions.optional()
 })
 export type SourceInstanceInfo = z.infer<typeof SourceInstanceInfo>
 
@@ -164,6 +204,14 @@ export const SourceDescriptor = z.object({
   provider: SourceId,
   name: z.string(),
   settings: z.array(SettingField),
+  // Whether the provider can write back to issues; older cores leave it out.
+  writeback: z.boolean().optional(),
+  // With writeback: false when the tracker takes no comments; older cores leave it out.
+  writebackComments: z.boolean().optional(),
+  // With writeback: what the plugin says each stage's status can be.
+  writebackRules: WritebackRuleHints.optional(),
+  // With writeback: the issue types the plugin knows its tracker has, each with its own stages.
+  writebackTypes: z.array(WritebackType).max(32).optional(),
   instances: z.array(SourceInstanceInfo)
 })
 export type SourceDescriptor = z.infer<typeof SourceDescriptor>
@@ -179,6 +227,10 @@ export const SourceIssue = z.object({
   type: z.string().max(100),
   priority: z.string().max(100).nullable(),
   updatedAt: z.number().nullable(),
+  // The type by the tracker's id for it (type is its label), and the project or team the issue is
+  // in: what a writeback lane is keyed by. Plugins from before SDK 0.7 leave them out.
+  typeId: z.string().min(1).max(500).optional(),
+  scope: z.object({ id: z.string().min(1).max(500), name: z.string().max(200) }).optional(),
   // The latest conversation opened to look into it, while that conversation is kept. Older cores
   // leave it out.
   conversationId: z.string().uuid().nullable().optional(),

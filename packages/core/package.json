@@ -1,6 +1,6 @@
 {
   "name": "@antumi/core",
-  "version": "0.21.8",
+  "version": "0.22.3-beta.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,9 @@
   },
   "dependencies": {
     "@antumi/protocol": "workspace:*",
+    "@wecom/aibot-node-sdk": "1.0.7",
     "semver": "7.8.5",
+    "smol-toml": "^1.9.1",
     "undici": "7.29.1",
     "ws": "catalog:",
     "yauzl": "3.2.0",

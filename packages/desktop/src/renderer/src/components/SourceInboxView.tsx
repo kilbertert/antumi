@@ -1,3 +1,5 @@
+import { SourceFixStatus } from './SourceFixStatus'
+import { SupportActions } from './ContactAuthor'
 import { AutoInvestigationSummary, AutoInvestigationHistory, autoInvestigationStatus, autoInvestigationReason } from './AutoInvestigationSettings'
 import { SourceCommentBadge } from './SourceUpdatesPanel'
 import { getLocale, t, tr } from '../i18n'
@@ -23,6 +25,7 @@ function updatedOn(ms: number): string {
 export const settingsSectionOf = (provider: string) => `source-${provider}`
 
 function IssueRow({ issue, name, busy, investigating = false, selected = false, panelId, onView, children }: { issue: SourceIssue; name: string; busy: boolean; investigating?: boolean; selected?: boolean; panelId?: string; onView?: (trigger: HTMLButtonElement) => void; children: ReactNode }) {
+  const automation = issue.autoInvestigation
   return (
     <li className="inbox-row" aria-busy={busy || undefined} data-selected={selected || undefined}>
       <div className="inbox-row-text">
@@ -37,10 +40,14 @@ function IssueRow({ issue, name, busy, investigating = false, selected = false, 
           </span>
           {issue.updatedAt !== null && <span>{tr('SourceInboxView.updated', { value1: updatedOn(issue.updatedAt) })}</span>}
           {issue.conversationId && <SourceCommentBadge target={{ kind: 'conversation', id: issue.conversationId }} />}
-          {issue.autoInvestigation && <span className="inbox-investigating" data-auto-state={issue.autoInvestigation.status} title={autoInvestigationReason(issue.autoInvestigation.reason, issue.autoInvestigation.message) ?? undefined}>{autoInvestigationStatus(issue.autoInvestigation.status)}</span>}
-          {investigating && !issue.autoInvestigation && <span className="inbox-investigating">{t('SourceInboxView.investigating')}</span>}
         </div>
         {onView ? <button type="button" className="inbox-row-title inbox-row-view-title" aria-expanded={selected} aria-controls={panelId} onClick={(event) => onView(event.currentTarget)}>{issue.title}</button> : <div className="inbox-row-title">{issue.title}</div>}
+        {(automation || investigating) && <div className="inbox-row-automation">
+          {automation
+            ? <span className="inbox-investigating" data-auto-state={automation.status} title={autoInvestigationReason(automation.reason, automation.message) ?? undefined}>{autoInvestigationStatus(automation.status)}</span>
+            : <span className="inbox-investigating">{t('SourceInboxView.investigating')}</span>}
+          {automation?.fix && <SourceFixStatus info={automation.fix} />}
+        </div>}
       </div>
       <div className="inbox-row-actions">
         {onView && <button type="button" className="button inbox-view" aria-expanded={selected} aria-controls={panelId} onClick={(event) => onView(event.currentTarget)}>{t('InboxIssueDetail.view')}</button>}
@@ -169,7 +176,7 @@ function InboxSection({
           <div className="inbox-section-body" role={tabs ? 'tabpanel' : undefined}>
             {inbox.autoInvestigation?.config.enabled && <div className="inbox-auto-summary"><AutoInvestigationSummary info={inbox.autoInvestigation} /><button type="button" className="link-button" onClick={() => setHistory(true)}>{t('AutoInvestigation.history')}</button></div>}
             {inbox.problem && (
-              <p className="inbox-error" role="alert">{tr('SourceInboxView.syncFailed_1794', { value1: sourceProblemText(inbox.problem), value2: <button type="button" className="link-button" onClick={openSettings}>{t('SourceInboxView.checkSettings')}</button> })}</p>
+              <p className="inbox-error" role="alert">{tr('SourceInboxView.syncFailed_1794', { value1: sourceProblemText(inbox.problem), value2: <button type="button" className="link-button" onClick={openSettings}>{t('SourceInboxView.checkSettings')}</button> })}<SupportActions error={sourceProblemText(inbox.problem)} /></p>
             )}
 
             {inbox.items.length > 0 ? (

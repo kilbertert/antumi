@@ -1,3 +1,5 @@
+import { WorkFailureReason } from './work-failure'
+import { AgentProxySettings } from './agent-proxy'
 import { z } from 'zod'
 import { ChatReference } from './chat-reference'
 import { AttachmentId } from './attachments'
@@ -26,12 +28,16 @@ export type TitleNaming = z.infer<typeof TitleNaming>
 // promptSuggestions: after each turn the agent predicts the user's next message (Claude Code only).
 // unattendedMode: see UnattendedMode; older cores leave it out.
 export const ChatSettings = z.object({
+  agentProxy: AgentProxySettings.optional(),
   promptSuggestions: z.boolean(),
   // Automatic titles after the first successful round, or after each round. Older cores omit it.
   titleNaming: TitleNaming.optional(),
   // Desktop's lightweight model choices, mirrored for background title requests without a window.
   titleModels: z.partialRecord(AgentKind, z.string().trim().min(1).max(200)).optional(),
   unattendedMode: UnattendedMode.optional(),
+  // The backend new conversations of an agent with several run on, or auto (agent-backend.ts).
+  // Older cores omit it.
+  agentBackends: z.partialRecord(AgentKind, z.string().trim().min(1).max(40)).optional(),
   // Applies to live agent processes, including one awaiting the user's approval. Older cores
   // omit both limits; each new agent gets the default until configured.
   maxConcurrentAgents: z.number().int().min(1).max(50).optional(),
@@ -152,6 +158,10 @@ export const ChatModel = z.object({
   // The reasoning efforts it takes, in the agent's own words; empty when it takes none.
   efforts: z.array(z.string()),
   isDefault: z.boolean(),
+  // What it takes at once, in tokens, where the agent tells. Older cores leave it out.
+  contextWindow: z.number().int().positive().nullable().optional(),
+  // What running it costs, in the agent's own words (CodeArts' `0.12x`), not a price per token.
+  costRate: z.string().nullable().optional(),
   // The model takes Claude Code's auto mode, so a chat can start in it. Codex, and older cores,
   // leave it out.
   autoMode: z.boolean().optional(),
@@ -166,8 +176,12 @@ export type ChatModel = z.infer<typeof ChatModel>
 export const ChatCommand = z.object({
   name: z.string(),
   description: z.string(),
-  // What the command takes after its name ("[branch]"), or null when it takes nothing.
-  argumentHint: z.string().nullable()
+  // A display hint for what goes after its name, such as "[branch]".
+  argumentHint: z.string().nullable(),
+  // The driver's argument restriction, independent of the hint it displays.
+  argumentMode: z.enum(['none', 'single', 'any']).optional(),
+  // A command of its own, or one of its skills. Older cores leave it out.
+  kind: z.enum(['command', 'skill']).optional()
 })
 export type ChatCommand = z.infer<typeof ChatCommand>
 
@@ -202,7 +216,12 @@ export type ChatImage = z.infer<typeof ChatImage>
 
 // A message waiting for the turn to end, in the order the user wrote them; held after an
 // interrupted or failed turn until the user sends or drops it. ref names the user item it becomes.
-export const ChatQueued = z.object({ ref: z.string(), text: z.string(), held: z.boolean(), images: z.array(ChatImage).default([]), references: z.array(ChatReference).optional() })
+export const ChatQueued = z.object({
+  ref: z.string(), text: z.string(), held: z.boolean(), images: z.array(ChatImage).default([]),
+  references: z.array(ChatReference).optional(), deliveryAttempt: z.string().uuid().optional(),
+  // A core-added note may hide the user-supplied reference or quote that made this a literal prompt.
+  literalSlashPrompt: z.boolean().optional()
+})
 export type ChatQueued = z.infer<typeof ChatQueued>
 
 // waiting: for the limit to lift, or for the user · retrying: the continue message is going out
@@ -215,7 +234,7 @@ const Base = z.object({ id: z.string(), stageId: z.string(), revision: z.number(
 
 export const ChatItem = z.discriminatedUnion('kind', [
   // steer: sent into a running turn rather than starting one; the agent took it mid-way.
-  Base.extend({ kind: z.literal('user'), text: z.string(), images: z.array(ChatImage).default([]), steer: z.boolean().optional(), references: z.array(ChatReference).optional() }),
+  Base.extend({ kind: z.literal('user'), text: z.string(), images: z.array(ChatImage).default([]), steer: z.boolean().optional(), references: z.array(ChatReference).optional(), delivery: z.enum(['submitted', 'undelivered']).optional() }),
   Base.extend({ kind: z.literal('assistant'), text: z.string(), streaming: z.boolean() }),
   Base.extend({ kind: z.literal('reasoning'), text: z.string(), streaming: z.boolean() }),
   Base.extend({
@@ -295,6 +314,7 @@ export const ChatItem = z.discriminatedUnion('kind', [
   Base.extend({
     kind: z.literal('turn'),
     state: ChatTurnState.catch('completed'),
+    failureReason: WorkFailureReason.optional().catch(undefined),
     error: z.string().nullable(),
     durationMs: z.number().nullable(),
     metering: ModelMetering.optional(),
@@ -324,7 +344,8 @@ export const ChatItem = z.discriminatedUnion('kind', [
       kind: z.literal('retryTurn'),
       userItemId: z.string(),
       // The turn is still running, silent: retrying stops it first.
-      stop: z.boolean().optional()
+      stop: z.boolean().optional(),
+      sync: z.boolean().optional()
     }).nullable().optional()
   }),
   // The turn before it (turn:<ref> for limit:<ref>) failed because the account's usage limit was

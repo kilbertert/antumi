@@ -36,10 +36,10 @@ const due = (driver: OpenCodeAcp) => {
 const update = (driver: OpenCodeAcp, content: unknown) => receive(driver, { method: 'session/update', params: { sessionId: 'ses_1', update: content } })
 const items = <K extends ChatItem['kind']>(driver: OpenCodeAcp, kind: K) => driver.items.list().filter((item): item is Extract<ChatItem, { kind: K }> => item.kind === kind)
 
-function opened(options: ChatStageOptions = OPTIONS): OpenCodeAcp {
+function opened(options: ChatStageOptions = OPTIONS, initialized: unknown = INITIALIZED): OpenCodeAcp {
   const driver = new OpenCodeAcp('stage', options)
   due(driver)
-  receive(driver, { id: 'opencode-init', result: INITIALIZED })
+  receive(driver, { id: 'opencode-init', result: initialized })
   expect(due(driver).map((frame) => frame.method)).toEqual(['authenticate'])
   receive(driver, { id: 'opencode-auth', result: {} })
   const [session] = due(driver)
@@ -154,5 +154,25 @@ describe('OpenCode over ACP', () => {
     const driver = replay('opencode-resume.jsonl', { ...OPTIONS, extraDirs: [], resume: 'ses_0001' })
     expect(driver.providerSessionId()).toBe('ses_0001')
     expect(items(driver, 'turn').at(-1)).toMatchObject({ state: 'completed', usage: { input: expect.any(Number), output: expect.any(Number) } })
+  })
+  it('takes no message into a running turn before 2.3, and steers it with _session/steering once initialize offers it', () => {
+    const old = opened()
+    old.apply({ dir: 'out', at: 3, frame: old.send('work').logged })
+    expect(old.canSteer()).toBe(false)
+    expect(() => old.steer('more')).toThrow()
+
+    const driver = opened(OPTIONS, { ...INITIALIZED, agentInfo: { name: 'OpenCode', version: '2.3.0' }, _meta: { steering: { supported: true } } })
+    driver.apply({ dir: 'out', at: 3, frame: driver.send('work').logged })
+    expect(driver.canSteer()).toBe(true)
+    const steer = Request.parse(driver.steer('skip the docs').logged)
+    expect(steer).toMatchObject({ method: '_session/steering', params: { sessionId: 'ses_1', prompt: [{ type: 'text', text: 'skip the docs' }], _meta: { steering: { idleBehavior: 'promptRequired' } } } })
+    driver.apply({ dir: 'out', at: 4, frame: steer, ref: 'docs' })
+    receive(driver, { id: steer.id, result: { outcome: 'injected' } })
+    expect(items(driver, 'user').at(-1)).toMatchObject({ id: 'u:docs', text: 'skip the docs', steer: true })
+
+    const late = Request.parse(driver.steer('and lint').logged)
+    driver.apply({ dir: 'out', at: 5, frame: late, ref: 'lint' })
+    receive(driver, { id: late.id, result: { outcome: 'promptRequired', reason: 'noRunningTurn' } })
+    expect(items(driver, 'state').at(-1)?.queue).toMatchObject([{ ref: 'lint', text: 'and lint' }])
   })
 })

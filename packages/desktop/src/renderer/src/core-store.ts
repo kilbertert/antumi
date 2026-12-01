@@ -1,4 +1,4 @@
-import type { AgentProfile } from '@antumi/protocol'
+import type { AgentProfile, WorkFailureNotice } from '@antumi/protocol'
 import type { SearchCategory } from './search-palette'
 import { mergeCliStatuses } from './agent-cli-state'
 import { getLocale, t } from './i18n'
@@ -7,11 +7,14 @@ import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
 import {
   RpcError,
+  conversationFinished,
   USAGE_WINDOW_KINDS,
   connectRpc,
   coreUrl,
   type AgentCliStatus,
   type AgentKind,
+  type AgentProxyStatus,
+  type AgentProxyTestResult,
   type AgentUsage,
   type ResetCreditOutcome,
   type LoginNotice,
@@ -19,11 +22,15 @@ import {
   type RpcConnection,
   type Routine,
   type RpcParams,
+  type RpcResult,
   type SourceDescriptor,
   type SourceInbox,
   type SourceUpdateSummary,
+  type SourceWriteback,
   type SourceUpdateTarget,
   type SourceProblem,
+  type SourceTaskDraft,
+  type TaskSource,
   type Task,
   type Terminal,
   type TerminalCommand,
@@ -102,6 +109,7 @@ export type CoreState = {
   // status bar keeps its upstream hint.
   coreProblem: string | null
   rpc: RpcConnection | null
+  workFailure: WorkFailureNotice | null
   tasks: Record<string, Task>
   conversations: Record<string, Conversation>
   // Conversations whose turn finished while the user was elsewhere, until they look.
@@ -118,6 +126,12 @@ export type CoreState = {
   conversationDraftCarry: DraftCarry | null
   // Group chats as core keeps them; empty on a core without them.
   agentProfiles: Record<string, AgentProfile>
+  // What each saved agent remembers, as core last listed it: asked for by whatever shows it (see
+  // watchAgentMemories), so an agent nothing has shown yet has no entry here.
+  agentMemories: Record<string, AgentMemoryList>
+  // Why core's latest listing of an agent's memory failed, for where it is shown to say and to ask
+  // again; gone once one is asked for.
+  agentMemoryProblems: Record<string, string>
   agentProfilesTab: 'profiles' | 'squads'
   draftProfileId: string | null
   squads: Record<string, Squad>
@@ -218,6 +232,8 @@ export type CoreState = {
   // null until core answers sources.list.
   sources: SourceDescriptor[] | null
   sourceUpdates: Record<string, SourceUpdateSummary>
+  // Writing back to a task's or conversation's issue, by target, as last loaded or told.
+  sourceWriteback: Record<string, SourceWriteback>
   // Each task's pull requests (feature pull-requests), every repo's, as core last told.
   pullRequests: Record<string, PullRequestLink[]>
   inboxes: Record<string, SourceInbox>
@@ -264,6 +280,7 @@ export const useCore = create<CoreState>()(() => ({
   connection: 'connecting',
   coreProblem: null,
   rpc: null,
+  workFailure: null,
   tasks: {},
   conversations: {},
   unseen: {},
@@ -274,6 +291,8 @@ export const useCore = create<CoreState>()(() => ({
   conversationDraftIssue: null,
   conversationDraftFrom: null,
   agentProfiles: {},
+  agentMemories: {},
+  agentMemoryProblems: {},
   agentProfilesTab: 'profiles',
   draftProfileId: null,
   squads: {},
@@ -338,6 +357,7 @@ export const useCore = create<CoreState>()(() => ({
   usageCardAgent: null,
   sources: null,
   sourceUpdates: {},
+  sourceWriteback: {},
   pullRequests: {},
   inboxes: {},
   terminals: [],
@@ -867,11 +887,10 @@ export function markRoutineRunSeen(conversationId: string): void {
 // routine's conversation is left out: core keeps whether its run was looked at.
 function finishedUnseen(s: CoreState, previous: Conversation | undefined, next: Conversation): boolean {
   if (next.delegation?.open || isHelper(next) || next.routineId || next.discussionId || next.squadRunId || next.parentConversationId) return false
-  const working = previous?.chat?.turn === 'running' || previous?.chat?.turn === 'awaiting'
   // Both columns of a split are in view: neither one finishing is news. Nor is a task's chat open.
   const looking = s.section === 'conversations' && (s.selectedConversationId === next.id || Boolean(visiblePanes(s)?.includes(next.id)))
     || s.section === 'tasks' && s.view === 'chat' && s.selectedId !== null && s.tasks[s.selectedId]?.conversationId === next.id
-  return working && next.chat?.turn !== 'running' && next.chat?.turn !== 'awaiting' && !looking
+  return previous !== undefined && conversationFinished(previous, next) && !looking
 }
 
 // An issue as the new-conversation page shows it: which inbox it is in, and what to call it.
@@ -1063,7 +1082,7 @@ export async function openChatWhileStarting(taskId: string, start: () => Promise
   return Boolean(started)
 }
 
-export type NewTaskDraft = { title: string; repos: readonly string[]; agent: AgentKind | null }
+export type NewTaskDraft = { title: string; repos: readonly string[]; agent: AgentKind | null; squadId?: string | null; sourceDraft?: { conversationId: string; source: TaskSource; draft: SourceTaskDraft } }
 
 export function setNewTaskOpen(open: boolean, draft: NewTaskDraft | null = null): void {
   useCore.setState({ newTaskOpen: open, newTaskDraft: open ? draft : null })
@@ -1175,15 +1194,23 @@ export function useOverview(): Overview {
     includeTaskSummaries: mode === 'complete' }), [tasks, conversations, unseen, routines, schedules, squadRuns, now, mode, getLocale()])
 }
 
-// Where a conversation a notice names opens: a group chat member's request is answered on the group
-// chat's page, a delegated agent's in the conversation that sent it, so that is where they go; any
-// other conversation opens itself.
+// Open a team member in its task, a group member in the group, and a delegated agent in its caller.
 export function openConversationTarget(id: string): void {
-  const { conversations, discussions } = useCore.getState()
+  const { conversations, discussions, squadRuns, tasks } = useCore.getState()
   const conversation = conversations[id]
+  const taskId = conversation?.squadRunId ? squadRuns[conversation.squadRunId]?.taskId : undefined
+  if (taskId && tasks[taskId]?.conversationId) {
+    openTaskMember(taskId, id)
+    return
+  }
   if (conversation?.discussionId && discussions[conversation.discussionId]) selectDiscussion(conversation.discussionId)
   else if (conversation?.parentConversationId && conversations[conversation.parentConversationId]) selectConversation(conversation.parentConversationId)
   else selectConversation(id)
+}
+
+function openTaskMember(taskId: string, conversationId: string): void {
+  selectTask(taskId, 'chat')
+  useCore.setState({ taskMemberConversationId: conversationId, inspectorOpen: true, taskInspectorTab: 'squad' })
 }
 
 export function openAttentionItem(item: ActionableItem): void {
@@ -1192,9 +1219,9 @@ export function openAttentionItem(item: ActionableItem): void {
   } else {
     const task = useCore.getState().tasks[item.target.id]
     if (!task || task.status === 'done' || task.status === 'abandoned') return
-    selectTask(task.id)
     const member = item.conversationId ? useCore.getState().conversations[item.conversationId] : null
-    if (member?.squadRunId) useCore.setState({ taskMemberConversationId: member.id, view: 'chat', inspectorOpen: true, taskInspectorTab: 'squad' })
+    if (member?.squadRunId) openTaskMember(task.id, member.id)
+    else selectTask(task.id)
     if (task.status === 'review' && task.conversationId) showTaskChanges()
   }
 }
@@ -1367,6 +1394,56 @@ export function useProfileDelegationModeSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('agent-profile-delegation-mode') ?? false)
 }
 
+// A core that keeps a memory for each saved agent (agentMemories.*).
+export function useAgentMemorySupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('agent-memory') ?? false)
+}
+
+export type AgentMemoryList = RpcResult<'agentMemories.list'>
+
+// The agents whose memory was asked for over each connection, with the latest asking of each.
+const memoryListings = new WeakMap<RpcConnection, Map<string, number>>()
+
+// Lists an agent's memory again. core only says that it changed, so two listings may be on their
+// way at once: the reply to an earlier asking is the older of the two and is dropped.
+export async function loadAgentMemories(rpc: RpcConnection, profileId: string): Promise<void> {
+  const asked = memoryListings.get(rpc) ?? new Map<string, number>()
+  memoryListings.set(rpc, asked)
+  const asking = (asked.get(profileId) ?? 0) + 1
+  asked.set(profileId, asking)
+  if (useCore.getState().agentMemoryProblems[profileId] !== undefined) useCore.setState((s) => ({ agentMemoryProblems: without(s.agentMemoryProblems, profileId) }))
+  try {
+    const list = await rpc.call('agentMemories.list', { profileId })
+    if (asked.get(profileId) === asking) useCore.setState((s) => ({ agentMemories: { ...s.agentMemories, [profileId]: list } }))
+  } catch (error) {
+    if (asked.get(profileId) !== asking) return
+    // Whatever shows it next asks again; what shows it now says why, rather than wait for good.
+    asked.delete(profileId)
+    const problem = error instanceof RpcError && error.reason ? reasonText(error.reason, error.message) : error instanceof Error ? error.message : String(error)
+    useCore.setState((s) => ({ agentMemoryProblems: { ...s.agentMemoryProblems, [profileId]: problem } }))
+  }
+}
+
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const { [key]: _gone, ...rest } = record
+  return rest
+}
+
+// Asked for once per connection, by the first thing to show it; agentMemories.changed keeps it
+// current from then on.
+export function watchAgentMemories(rpc: RpcConnection, profileId: string): void {
+  if (!memoryListings.get(rpc)?.has(profileId)) void loadAgentMemories(rpc, profileId)
+}
+
+// What an action here just did to an agent's memory, shown at once: core's listing after it says the
+// same. Nothing to change where it has not been listed.
+export function changeAgentMemories(profileId: string, change: (list: AgentMemoryList) => AgentMemoryList): void {
+  useCore.setState((s) => {
+    const list = s.agentMemories[profileId]
+    return list ? { agentMemories: { ...s.agentMemories, [profileId]: change(list) } } : {}
+  })
+}
+
 // A core that keeps the mode, model and effort a task starts in (Task.launch).
 export function useTaskLaunchSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('task-launch') ?? false)
@@ -1448,6 +1525,18 @@ export function useAccountsSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('agent-accounts') ?? false)
 }
 
+export function useAgentProxySupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('agent-proxy') ?? false)
+}
+
+export function fetchAgentProxyStatus(refresh = false): Promise<AgentProxyStatus | null> {
+  return perform((rpc) => rpc.call('system.agentProxyStatus', refresh ? { refresh: true } : {}))
+}
+
+export function testAgentProxy(params: RpcParams<'system.testAgentProxy'> = {}): Promise<AgentProxyTestResult | null> {
+  return perform((rpc) => rpc.call('system.testAgentProxy', params))
+}
+
 export function useModelProvidersSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('model-providers') ?? false)
 }
@@ -1468,9 +1557,10 @@ export function useDashboardSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('dashboard') ?? false)
 }
 
-export async function setChatSettings(patch: Partial<ChatSettings>): Promise<void> {
+export async function setChatSettings(patch: Partial<ChatSettings>): Promise<boolean> {
   const settings = await perform((rpc) => rpc.call('system.setChatSettings', patch))
   if (settings) useCore.setState({ chatSettings: settings })
+  return Boolean(settings)
 }
 
 export function useEnvironmentSupported(): boolean {
@@ -1556,7 +1646,7 @@ export const DECLINED = Symbol('declined')
 
 // A start or submit refused until the user allows a project's setup and check is asked about and
 // tried again; each project is asked at most once. Declining ends it without an error (DECLINED).
-export async function withProjectTrust<T>(rpc: RpcConnection, action: (rpc: RpcConnection) => Promise<T>): Promise<T> {
+export async function withProjectTrust<T>(rpc: RpcConnection, action: (rpc: RpcConnection) => Promise<T>, skip?: () => Promise<T>): Promise<T> {
   const asked = new Set<string>()
   for (;;) {
     try {
@@ -1567,7 +1657,9 @@ export async function withProjectTrust<T>(rpc: RpcConnection, action: (rpc: RpcC
       const info = await rpc.call('projects.config', { path: error.message })
       if (!info) throw error
       if (!info.trusted) {
-        if (!(await askProjectTrust(info))) throw DECLINED
+        const answer = await askProjectTrust(info, Boolean(skip))
+        if (answer === 'skip' && skip) return skip()
+        if (answer !== true) throw DECLINED
         await rpc.call('projects.trustConfig', { path: info.path, hash: info.hash })
       }
     }
@@ -1613,6 +1705,10 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
           if (!initialized) profileChanges.set(profile.id, profile)
           useCore.setState((state) => ({ agentProfiles: { ...state.agentProfiles, [profile.id]: profile } }))
         })
+        // Only that it changed: listed again where something has shown that agent's memory.
+        rpc.on('agentMemories.changed', ({ profileId }) => {
+          if (memoryListings.get(rpc)?.has(profileId)) void loadAgentMemories(rpc, profileId)
+        })
         let sourceUpdateChanges: SourceUpdateSummary[] | null = null
         const discussionChanges = new Map<string, Discussion | null>()
         useCore.setState({ attentionSummaryLoading: true, attentionSummaryError: null, agentCli: {} })
@@ -1655,6 +1751,7 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
             return { conversations, selectedConversationId: s.selectedConversationId === id ? other : s.selectedConversationId }
           })
         })
+        if (full) rpc.on('conversations.workFailed', (workFailure) => useCore.setState({ workFailure }))
         rpc.on('conversations.chatItems', ({ conversationId, items, replaceStage }) => receiveChatItems(conversationId, items, replaceStage))
         rpc.on('conversations.chatDelta', ({ conversationId, stageId, itemId, append }) => receiveChatDelta(conversationId, stageId, itemId, append))
         rpc.on('browser.changed', ({ status }) => useCore.setState({ browser: status }))
@@ -1717,6 +1814,7 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
         rpc.on('todos.changed', ({ conversationId, groups }) => receiveTodos(conversationId, groups))
         rpc.on('pullRequests.changed', ({ taskId, links }) => useCore.setState((s) => ({ pullRequests: { ...s.pullRequests, [taskId]: links } })))
         rpc.on('sources.updatesChanged', ({ summaries }) => { sourceUpdateChanges = summaries; useCore.setState({ sourceUpdates: Object.fromEntries(summaries.map((summary) => [`${summary.target.kind}:${summary.target.id}`, summary])) }) })
+        rpc.on('sources.writebackChanged', ({ writeback }) => useCore.setState((s) => ({ sourceWriteback: { ...s.sourceWriteback, [`${writeback.target.kind}:${writeback.target.id}`]: writeback } })))
         rpc.on('sources.inboxChanged', ({ inbox }) =>
           useCore.setState((s) => ({ inboxes: { ...s.inboxes, [inboxKey(inbox)]: inbox } }))
         )

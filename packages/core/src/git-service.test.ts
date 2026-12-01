@@ -22,7 +22,7 @@ describe('Git management', () => {
   let conversations: Conversation[]
   let tasks: Task[]
   let launching: boolean
-  const record = vi.fn(async () => {})
+  const record = vi.fn()
   const commit = (name: string, content: string, message = name) => { writeFileSync(path.join(repo, name), content); git(repo, 'add', '--', name); git(repo, 'commit', '-q', '-m', message); return git(repo, 'rev-parse', 'HEAD') }
   beforeEach(() => {
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'antumi-git-management-')))
@@ -46,9 +46,9 @@ describe('Git management', () => {
   afterEach(() => { favorites.close(); store.close(); rmSync(root, { recursive: true, force: true }) })
 
   it('opens a project and associates all linked worktrees with tasks and conversations', async () => {
-    const worktree = path.join(root, 'task worktree')
+    const worktree = path.join(root, 'task 工作区')
     git(repo, 'worktree', 'add', '-q', '-b', 'task/topic', worktree)
-    git(repo, 'worktree', 'lock', worktree)
+    git(repo, 'worktree', 'lock', '--reason', 'first\nsecond', worktree)
     tasks.push(Task.parse({ id: 'task', title: 'topic', details: '', status: 'running', repos: [{ path: repo, worktreePath: worktree, branch: 'task/topic' }], dependsOn: [], agent: 'claude', createdAt: 0, updatedAt: 0 }))
     const project = await service.openProject(worktree)
     expect(project.project).toBe(repo)
@@ -58,7 +58,9 @@ describe('Git management', () => {
       expect.objectContaining({ path: worktree, branch: 'task/topic', taskId: 'task', locked: true })
     ]))
     const direct: GitTarget = { kind: 'project', project: worktree }
-    expect((await service.status(direct)).taskId).toBe('task')
+    const status = await service.status(direct)
+    expect(status.taskId).toBe('task')
+    expect(status.branches.find((branch) => branch.ref === 'refs/heads/task/topic')?.worktree).toBe(worktree)
     for (const action of [
       { kind: 'switch', ref: 'refs/heads/main' }, { kind: 'detach', ref: 'HEAD' },
       { kind: 'create', ref: 'HEAD', name: 'other', checkout: true }
@@ -120,7 +122,7 @@ describe('Git management', () => {
     expect(git(repo, 'rev-parse', 'HEAD')).not.toBe(before)
     expect(git(repo, 'rev-parse', 'keep-original')).toBe(before)
     expect(git(repo, 'show', 'HEAD:topic.txt')).toBe('topic')
-    expect(record).toHaveBeenCalledWith(target.id, repo, 'topic', false)
+    expect(record).toHaveBeenCalledWith(target.id, repo, 'topic', undefined)
     writeFileSync(path.join(repo, 'topic.txt'), 'unsaved')
     await expect(service.execute(direct, { kind: 'rebase', ref: 'refs/heads/main' })).rejects.toMatchObject({ reason: 'uncommitted-changes' })
   })
@@ -219,7 +221,7 @@ describe('Git management', () => {
     expect(await service.containing(target, ahead)).toEqual([local('feature'), remote('origin/feature')])
   })
 
-  it('holds a repository lock across preparation or cleanup and blocks agent starts in subdirectories', async () => {
+  it('holds a repository lock across preparation or cleanup, and agent starts in subdirectories wait for it', async () => {
     const child = path.join(repo, 'child'); mkdirSync(child)
     let release = () => {}
     let started = () => {}
@@ -229,8 +231,17 @@ describe('Git management', () => {
     await ready
     try {
       await expect(service.execute(target, { kind: 'fetch' })).rejects.toMatchObject({ reason: 'git-busy' })
-      await expect(service.guardAgent([child])).rejects.toMatchObject({ reason: 'git-busy' })
       await expect(service.withRepositories([child], async () => {})).rejects.toMatchObject({ reason: 'git-busy' })
+      service.guardWaitMs = 50
+      await expect(service.guardAgent([child])).rejects.toMatchObject({ reason: 'git-busy' })
+      service.guardWaitMs = 10_000
+      const guarded = service.guardAgent([child])
+      let through = false
+      void guarded.then(() => { through = true })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(through).toBe(false)
+      release()
+      await expect(guarded).resolves.toBeUndefined()
     } finally { release(); await operation }
     await expect(service.guardAgent([child])).resolves.toBeUndefined()
     await expect(service.execute(target, { kind: 'fetch' })).resolves.toEqual({ state: 'done' })
@@ -307,12 +318,21 @@ describe('Git management', () => {
   it('creates tracking branches, refuses name collisions and never overwrites work', async () => {
     await service.execute(target, { kind: 'create', name: 'feature', ref: 'refs/remotes/origin/main', checkout: true })
     expect(git(repo, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe('origin/main')
-    expect(record).toHaveBeenCalledWith(target.id, repo, 'feature', true)
+    expect(record).toHaveBeenCalledWith(target.id, repo, 'feature', git(repo, 'rev-parse', 'HEAD'))
     await expect(service.execute(target, { kind: 'create', name: 'feature', ref: 'HEAD', checkout: false })).rejects.toMatchObject({ reason: 'git-operation-failed' })
     await expect(service.execute(target, { kind: 'create', name: '-bad', ref: 'HEAD', checkout: false })).rejects.toMatchObject({ reason: 'invalid-branch-name' })
     writeFileSync(path.join(repo, 'file.txt'), 'unsaved')
     await expect(service.execute(target, { kind: 'switch', ref: 'refs/heads/main' })).rejects.toMatchObject({ reason: 'uncommitted-changes' })
     expect(git(repo, 'diff')).toContain('unsaved')
+  })
+
+  it('tells every conversation in the checkout of a switch, with where its work now begins', async () => {
+    const others = [1, 2, 3].map(() => Conversation.parse({ ...conversations[0], id: randomUUID() }))
+    conversations.push(...others)
+    git(repo, 'switch', '-q', '-c', 'topic'); const head = commit('topic.txt', 'topic\n'); git(repo, 'switch', '-q', 'main')
+    await service.execute(target, { kind: 'switch', ref: 'refs/heads/topic' })
+    expect(record).toHaveBeenCalledTimes(4)
+    for (const conversation of conversations) expect(record).toHaveBeenCalledWith(conversation.id, repo, 'topic', head)
   })
 
   it('tags a commit and checks one out detached, refusing bad names and unsaved work', async () => {
@@ -329,7 +349,7 @@ describe('Git management', () => {
     await service.execute(target, { kind: 'detach', ref: first })
     expect(git(repo, 'rev-parse', 'HEAD')).toBe(first)
     expect(git(repo, 'branch', '--show-current')).toBe('')
-    expect(record).toHaveBeenCalledWith(target.id, repo, git(repo, 'rev-parse', '--short', 'HEAD'), true)
+    expect(record).toHaveBeenCalledWith(target.id, repo, git(repo, 'rev-parse', '--short', 'HEAD'), first)
   })
 
   it('safely deletes merged branches and remote branches but refuses current and unmerged ones', async () => {
@@ -349,20 +369,31 @@ describe('Git management', () => {
     const detail = await service.detail(target, initial)
     expect(detail.parent).toBeNull(); expect(detail.files).toMatchObject([{ kind: 'added', path: 'file.txt', additions: 1 }])
     expect((await service.diff(target, null, initial, 'file.txt')).diff).toContain('+base')
-    git(repo, 'mv', 'file.txt', 'with\tnewline\n.txt')
-    writeFileSync(path.join(repo, 'binary.dat'), Buffer.from([0, 1, 2]))
-    git(repo, 'add', '.'); git(repo, 'commit', '-q', '-m', 'rename and binary')
-    const head = git(repo, 'rev-parse', 'HEAD')
+    // A checkout on Windows cannot create this name, but can still inspect a commit made on Unix.
+    const renamed = 'with\tnewline\n.txt'
+    const original = git(repo, 'rev-parse', `${initial}:file.txt`)
+    const binary = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: Buffer.from([0, 1, 2]), encoding: 'utf8' }).trim()
+    const tree = execFileSync('git', ['-C', repo, 'mktree', '-z'], {
+      input: `100644 blob ${original}\t${renamed}\0` + `100644 blob ${binary}\tbinary.dat\0`, encoding: 'utf8'
+    }).trim()
+    const head = git(repo, 'commit-tree', tree, '-p', initial, '-m', 'rename and binary')
     expect(await filesBetween(repo, initial, head)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: 'renamed', path: 'with\tnewline\n.txt', oldPath: 'file.txt' }), expect.objectContaining({ path: 'binary.dat', additions: null, deletions: null })
+      expect.objectContaining({ kind: 'renamed', path: renamed, oldPath: 'file.txt' }), expect.objectContaining({ path: 'binary.dat', additions: null, deletions: null })
     ]))
-    expect((await committedDiff(repo, initial, head, 'with\tnewline\n.txt')).diff).toContain('rename')
+    expect((await committedDiff(repo, initial, head, renamed)).diff).toContain('rename')
     await expect(service.diff(target, initial, head, '../outside')).rejects.toMatchObject({ reason: 'file-not-changed' })
     await expect(service.detail(target, '--all')).rejects.toMatchObject({ reason: 'branch-not-found' })
   })
 
   it('paginates on fixed tips while new commits arrive and searches across pages', async () => {
-    for (let i = 0; i < 110; i++) git(repo, 'commit', '-q', '--allow-empty', '-m', `commit ${i}`)
+    // All 110 entries are real commits; batch their setup to avoid 110 process launches.
+    const tip = git(repo, 'rev-parse', 'HEAD')
+    const records = Array.from({ length: 110 }, (_, index) => {
+      const subject = `commit ${index}`
+      const parent = index === 0 ? tip : `:${index}`
+      return `commit refs/heads/main\nmark :${index + 1}\ncommitter Antumi Test <test@example.com> ${1_700_000_000 + index} +0000\ndata ${subject.length}\n${subject}\nfrom ${parent}\n\n`
+    })
+    execFileSync('git', ['-C', repo, 'fast-import', '--quiet'], { input: records.join('') })
     const first = await service.history(target, 'HEAD', 0, '')
     expect(first.commits).toHaveLength(100); expect(first.next).toBe(100)
     git(repo, 'commit', '-q', '--allow-empty', '-m', 'new tip')
@@ -371,8 +402,7 @@ describe('Git management', () => {
     expect(new Set([...first.commits, ...second.commits].map((commit) => commit.sha)).size).toBe(111)
     expect((await service.history(target, 'HEAD', 0, 'commit 0')).commits).toHaveLength(1)
     expect((await service.history(target, 'HEAD', 0, 'Antumi Test')).commits).toHaveLength(100)
-    // 110 commits, one git process each, take most of the default 5s on a busy machine.
-  }, 20_000)
+  })
 
   it('compares divergence, fast-forwards pull and refuses a divergent pull', async () => {
     const peer = path.join(root, 'peer')

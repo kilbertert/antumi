@@ -1,3 +1,4 @@
+import { SupportActions } from './ContactAuthor'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { GitProject } from '@antumi/protocol'
 import { t } from '../i18n'
@@ -12,6 +13,10 @@ import { PanelWindowButton } from './PanelWindowButton'
 import { dockThisPanel, hideThisPanel } from '../panel-window-page'
 import { ProjectIcon } from './ProjectIcon'
 import { projectName } from './ProjectPicker'
+
+// The last project each path read as, shown while it is read again: reopening the panel or switching
+// back to a project should not blank it.
+const opened = new Map<string, GitProject>()
 
 export function GitPanel({ windowed = false }: { windowed?: boolean }) {
   const rpc = useCore((s) => s.rpc)
@@ -30,7 +35,7 @@ export function GitPanel({ windowed = false }: { windowed?: boolean }) {
   const request = useRef(0)
   const selected = location?.project || lastProject || recent[0] || ''
   const workspace = location?.workspace || selected
-  const project = data?.path === selected ? data.project : null
+  const project = data?.path === selected ? data.project : opened.get(selected) ?? null
   useEffect(() => {
     let live = true
     void rpc?.call('projects.recent', {}).then((paths) => { if (live) setRecent(paths) }, () => {})
@@ -42,6 +47,7 @@ export function GitPanel({ windowed = false }: { windowed?: boolean }) {
     if (!selected || !rpc?.features.includes('git-projects')) return
     void rpc.call('git.openProject', { path: selected }).then((project) => {
       if (sequence !== request.current) return
+      opened.set(selected, project)
       setData({ path: selected, project })
       const latest = useCore.getState().gitLocation
       if ((!latest || latest.project === selected && latest.workspace === selected) && project.directory !== selected) setGitLocation(selected, project.directory)
@@ -88,7 +94,7 @@ export function GitPanel({ windowed = false }: { windowed?: boolean }) {
       </span>
     </div>
     {project && !active && <p className="git-message" role="alert">{t('GitPage.workspaceGone')}</p>}
-    {error && <p className="git-message" role="alert">{error} <button className="button" onClick={() => setRetry((value) => value + 1)}>{t('ChatContextMenu.retry')}</button></p>}
+    {error && <p className="git-message" role="alert">{error}<SupportActions error={error} /> <button className="button" onClick={() => setRetry((value) => value + 1)}>{t('ChatContextMenu.retry')}</button></p>}
     {!rpc?.features.includes('git-projects') ? <p className="inspector-empty muted">{t('GitPage.unsupported')}</p>
       : !selected ? <div className="git-page-empty"><GitIcon /><strong>{t('GitPage.emptyTitle')}</strong><p>{t('GitPage.emptyDescription')}</p></div>
         : !project && !error ? <p className="git-message muted">{t('GitInspector.loadingProject')}</p>

@@ -5,12 +5,13 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { backendToStart, daemonPresence, retireOldDaemon, runningCore, stopBackendForInstall } from './backend-lifecycle'
+import { backendToStart, daemonPresence, daemonToStart, retireOldDaemon, runningCore, stopBackendForInstall } from './backend-lifecycle'
 import { writeCoreEndpoint } from './core-endpoint'
 import { antumiPaths } from './paths'
 
 const APP = '2.0.0'
 const OLD = '1.0.0'
+const NEWER = '2.1.0-beta.1'
 
 let home = ''
 const cleanup: (() => unknown)[] = []
@@ -184,6 +185,36 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
     it('is false without a daemon', async () => {
       expect(await retireOldDaemon(APP, home)).toBe(false)
     })
+
+    it('replaces a newer daemon here, and keeps it on a server', async () => {
+      const daemon = await fakeDaemon({ version: NEWER, pid: 104 })
+      expect(await retireOldDaemon(APP, home, { keepNewer: true })).toBe(false)
+      expect(daemon.asked).toEqual(['info'])
+      expect(await retireOldDaemon(APP, home)).toBe(true)
+    })
+  })
+
+  describe('daemonToStart', () => {
+    it('is true once an older daemon left', async () => {
+      await fakeDaemon({ version: OLD, pid: 401 })
+      expect(await daemonToStart(APP, home)).toBe(true)
+    })
+
+    it('is true when no daemon serves the socket any more, as after a crash', async () => {
+      await staleSocket()
+      expect(await daemonToStart(APP, home)).toBe(true)
+    })
+
+    it('is false while a daemon of this version runs, or an older one still runs something', async () => {
+      await fakeDaemon({ version: OLD, pid: 402, live: 1 })
+      expect(await daemonToStart(APP, home)).toBe(false)
+    })
+
+    it.skipIf(asRoot)('is false when the socket cannot be shown to be gone', async () => {
+      await fakeDaemon({ version: APP })
+      await chmod(antumiPaths(home).daemonSocket, 0o000)
+      expect(await daemonToStart(APP, home)).toBe(false)
+    })
   })
 
   describe('backendToStart', () => {
@@ -195,6 +226,13 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
       await fakeDaemon({ version: APP, pid: 201 })
       await fakeCore(APP, process.pid)
       expect(await backendToStart(APP, home)).toEqual([])
+    })
+
+    it('starts only the daemon when the core is current and no daemon runs', async () => {
+      const core = await child()
+      await fakeCore(APP, core.pid)
+      expect(await backendToStart(APP, home)).toEqual(['daemon'])
+      expect(await gone(core.proc)).toBe(false)
     })
 
     it('starts nothing when the core is current and an older daemon is busy', async () => {
@@ -217,6 +255,23 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
       await fakeDaemon({ version: APP, pid: 204 })
       await fakeCore(OLD, core.pid)
       expect(await backendToStart(APP, home)).toEqual(['daemon', 'core'])
+      expect(await gone(core.proc)).toBe(true)
+    })
+
+    it('on a server, keeps a newer daemon and core and starts nothing, but still replaces older ones', async () => {
+      const core = await child()
+      const daemon = await fakeDaemon({ version: NEWER, pid: 205 })
+      await fakeCore(NEWER, core.pid)
+      expect(await backendToStart(APP, home, { keepNewer: true })).toEqual([])
+      expect(daemon.asked).toEqual(['info'])
+      expect(await gone(core.proc)).toBe(false)
+    })
+
+    it('on a server, replaces an older core as anywhere', async () => {
+      const core = await child()
+      await fakeDaemon({ version: APP, pid: 206 })
+      await fakeCore(OLD, core.pid)
+      expect(await backendToStart(APP, home, { keepNewer: true })).toEqual(['daemon', 'core'])
       expect(await gone(core.proc)).toBe(true)
     })
 

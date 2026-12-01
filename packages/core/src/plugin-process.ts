@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { dirname } from 'node:path'
 import { PLUGIN_PROTOCOL_VERSION, PluginMessage, pluginSchemas, type PluginManifest, type PluginMethod, type PluginParams, type PluginResult } from '@antumi/protocol'
 import { SourceError } from './source-error'
-import type { LoginSession, SourceCredential, SourceProvider } from './source-provider'
+import type { LoginSession, SourceCredential, SourceProvider, SourceSettings } from './source-provider'
 import { PluginBrowserResult, type PluginBrowserRequest } from '@antumi/protocol'
 
 export type PluginBrowserCall = (request: PluginBrowserRequest, signal: AbortSignal) => Promise<PluginBrowserResult>
@@ -111,7 +111,8 @@ export class PluginProcess {
         force.unref()
       }
       const fail = (message: string) => finish({ error: new SourceError('request-failed', message) })
-      const cancel = () => fail('插件调用已取消或超时')
+      // AbortSignal.any carries the reason of whichever signal fired, so a time limit reads as one.
+      const cancel = () => fail(signal.reason instanceof DOMException && signal.reason.name === 'TimeoutError' ? '插件调用超时' : '插件调用已取消')
       const send = (message: unknown) => { if (!outcome) child.stdin.write(`${JSON.stringify(message)}\n`) }
       const handshakeTimer = setTimeout(() => fail('插件握手超时'), 5000)
       signal.addEventListener('abort', cancel, { once: true })
@@ -221,6 +222,11 @@ export class PluginProcess {
         ...source,
         ...(source.commentSync === 1 ? {
           comments: (settings, credential, key, signal, options) => this.call('comments', { source: source.id, settings, credential, key, ...options }, signal)
+        } satisfies Partial<SourceProvider> : {}),
+        ...(source.writeback === 1 ? {
+          transitions: (settings, credential, key, signal) => this.call('transitions', { source: source.id, settings, credential, key }, signal),
+          transition: (settings, credential, key, id, signal) => this.call('transition', { source: source.id, settings, credential, key, id }, signal),
+          ...(source.writebackComment === false ? {} : { comment: (settings: SourceSettings, credential: SourceCredential, key: string, comment: { markdown: string; writeId: string }, signal: AbortSignal) => this.call('comment', { source: source.id, settings, credential, key, ...comment }, signal) })
         } satisfies Partial<SourceProvider> : {}),
         // Outside the commentSync guard: comment images and attachments are separate features, and
         // a source may carry files without supporting comments.

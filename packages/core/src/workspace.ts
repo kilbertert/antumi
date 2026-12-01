@@ -5,6 +5,7 @@ import { isFinished, shortTaskId, type RepoStartOptions, type Task, type TaskRep
 import { Rejection } from './rejection'
 import { repoStartOptions, resolveStart } from './task-start'
 import { execFileAsync } from './hidden-exec'
+import { removeGitWorktree } from './git-workspaces'
 
 
 export type WorkspaceEntry = {
@@ -177,7 +178,8 @@ export async function prepareWorkspace(
   task: Pick<Task, 'id' | 'title' | 'repos' | 'source'> & Partial<Pick<Task, 'slug'>>,
   dependencies: readonly Pick<Task, 'repos'>[],
   worktreesRoot: string,
-  at = Date.now()
+  at = Date.now(),
+  pinnedStarts: ReadonlyMap<string, string> = new Map()
 ): Promise<Workspace> {
   const shortId = shortTaskId(task.id)
   // An issue key in the branch name is how Jira links the branch to the issue.
@@ -231,7 +233,8 @@ export async function prepareWorkspace(
         if (await branchExists(topLevel, repoBranch)) {
           await addWorktree(topLevel, worktreePath, [worktreePath, repoBranch])
         } else {
-          const resolved = await resolveStart(topLevel, startRef, base, at)
+          const pinned = pinnedStarts.get(repo.path)
+          const resolved = pinned ? { commit: pinned, start: { ref: 'HEAD', commit: pinned, note: null, at } } : await resolveStart(topLevel, startRef, base, at)
           // --no-track: the branch is the task's own, not a copy of the one it started from.
           await addWorktree(topLevel, worktreePath, ['--no-track', '-b', repoBranch, worktreePath, resolved.commit])
           start = resolved.start
@@ -510,7 +513,7 @@ export async function removePlanningCheckouts(taskId: string, worktreesRoot: str
     const checkout = path.join(root, name)
     const kept = await execFileAsync('git', ['-C', checkout, 'for-each-ref', '--contains', 'HEAD', '--count=1', '--format=%(refname)'])
       .then(({ stdout }) => stdout.trim() !== '', () => false)
-    if (kept) await execFileAsync('git', ['-C', checkout, 'worktree', 'remove', checkout]).catch(() => {})
+    if (kept) await removeGitWorktree(checkout).catch(() => {})
   }
   // Only empty folders go: a task directory keeps any worktree in it.
   for (const dir of [root, path.dirname(root)]) await rmdir(dir).catch(() => {})

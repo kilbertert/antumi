@@ -10,7 +10,8 @@ import { commandShell, plainOutput, TerminalService, userShell } from './termina
 
 type Handlers = { [M in DaemonMethod]: (params: DaemonParams<M>) => DaemonResult<M> }
 
-function fakeDaemon(): SessionHost & { spawns: DaemonParams<'spawn'>[]; killed: string[]; released: string[]; buffers: Map<string, string>; exited: Map<string, number> } {
+function fakeDaemon(): SessionHost & { features: string[]; spawns: DaemonParams<'spawn'>[]; killed: string[]; released: string[]; buffers: Map<string, string>; exited: Map<string, number> } {
+  const features = ['agent-cli-maintenance', 'clean-pipe', 'unset-env']
   const spawns: DaemonParams<'spawn'>[] = []
   const killed: string[] = []
   const released: string[] = []
@@ -40,10 +41,10 @@ function fakeDaemon(): SessionHost & { spawns: DaemonParams<'spawn'>[]; killed: 
     },
     awakeSet: () => ({ active: false, supported: true, problem: null }),
     awakeStatus: () => ({ active: false, supported: true, problem: null }),
-    info: () => ({ version: '0.0.0', pid: process.pid }),
+    info: () => ({ version: '0.0.0', pid: process.pid, features }),
     retire: () => ({ retired: false, live: 0 })
   }
-  return { spawns, killed, released, buffers, exited, request: async (method, params) => handlers[method](params), onEvent: () => () => {} }
+  return { features, spawns, killed, released, buffers, exited, request: async (method, params) => handlers[method](params), onEvent: () => () => {} }
 }
 
 describe('TerminalService', () => {
@@ -69,6 +70,25 @@ describe('TerminalService', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
+  it('requires unset-env support before signing in with environment isolation', async () => {
+    const argv = { command: 'agy', args: ['login'] }
+    const terminal = await service.signIn(argv, {}, 'Antigravity login', 'antigravity', root, ['GOOGLE_API_KEY'])
+    expect(terminal.sessionId).toBe('session-1')
+    expect(daemon.spawns).toMatchObject([{ unsetEnv: ['GOOGLE_API_KEY'] }])
+    daemon.features.splice(daemon.features.indexOf('unset-env'), 1)
+    await expect(service.signIn(argv, {}, 'Antigravity login', 'antigravity', root, ['GOOGLE_API_KEY']))
+      .rejects.toMatchObject({ reason: 'daemon-outdated' })
+    expect(daemon.spawns).toHaveLength(1)
+    expect(service.list()).toHaveLength(1)
+  })
+
+  it('blanks proxy variables on a daemon that cannot unset them, rather than refusing', async () => {
+    daemon.features.splice(daemon.features.indexOf('unset-env'), 1)
+    await service.signIn({ command: 'claude', args: ['login'] }, { HTTPS_PROXY: 'http://proxy:7897' }, 'Claude login', 'claude', root, ['HTTPS_PROXY', 'http_proxy'])
+    expect(daemon.spawns[0]?.unsetEnv).toBeUndefined()
+    expect(daemon.spawns[0]?.env).toMatchObject({ HTTPS_PROXY: 'http://proxy:7897', ...(process.platform === 'win32' ? { HTTP_PROXY: '' } : { http_proxy: '' }) })
+  })
+
   it('opens the user\'s shell in the folder asked for, or home when that is not a folder', async () => {
     const opened = await service.open(root)
     expect(opened).toMatchObject({ cwd: root, title: path.basename(root), sessionId: 'session-1' })
@@ -82,9 +102,10 @@ describe('TerminalService', () => {
 
   it('says the terminal takes colour, and asks for a prompt in colour only when the client does', async () => {
     const prompt = { env: async () => ({ ZDOTDIR: '/antumi/shell/zsh' }) }
-    const coloured = new TerminalService(database, daemon, () => {}, Date.now, prompt)
-    await coloured.open(root)
-    await coloured.open(root, true)
+    service.close()
+    service = new TerminalService(database, daemon, () => {}, Date.now, prompt)
+    await service.open(root)
+    await service.open(root, true)
     expect(daemon.spawns[0]?.env).toMatchObject({ COLORTERM: 'truecolor', TERM_PROGRAM: 'Antumi' })
     expect(daemon.spawns[0]?.env).not.toHaveProperty('ZDOTDIR')
     expect(daemon.spawns[1]?.env).toMatchObject({ COLORTERM: 'truecolor', ZDOTDIR: '/antumi/shell/zsh' })

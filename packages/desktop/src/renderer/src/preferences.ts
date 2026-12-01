@@ -1,7 +1,8 @@
-import { AgentKind, ChatPermissionMode, LanguagePreference, TranslateLanguage } from '@antumi/protocol'
+import { ModelProviderId, AgentKind, ChatPermissionMode, LanguagePreference, TranslateLanguage } from '@antumi/protocol'
 import { z } from 'zod'
 import { create } from 'zustand'
-import { BACKDROPS } from './backdrops'
+import { BACKDROPS, BACKDROP_MODES, BACKDROP_SCOPES, BACKDROP_FITS } from './backdrops'
+import { WallpaperAsset } from '../../shared/wallpaper'
 import { PALETTES } from './palettes'
 import { PROJECT_COLORS } from './project-colors'
 import { MarkdownThemeLibrary, MarkdownThemeSelection } from './markdown-theme-packs'
@@ -9,6 +10,7 @@ import { COLLAPSED_NAVIGATION_WIDTH, DEFAULT_CONVERSATION_LIST_WIDTH, DEFAULT_SI
 import { SetupProgress } from './setup-progress'
 import { ShortcutSettings } from '../../shared/keyboard-shortcuts'
 
+export const MAX_PROJECT_NAME = 100
 export const MIN_FILE_TREE_WIDTH = 120
 export const MAX_FILE_TREE_WIDTH = 600
 export const DEFAULT_FILE_TREE_WIDTH = 220
@@ -24,16 +26,26 @@ let defaultIsland: z.infer<typeof IslandPreference> = 'requests'
 // This window's UI preferences. They shape how the desktop looks and behaves,
 // not what a task is, so they stay on this client instead of going to core.
 const Preferences = z.object({
+  releaseNotesVersion: z.string().nullable().catch(null),
   panelShortcuts: ShortcutSettings.catch({ version: 1 }),
   language: LanguagePreference.catch('system'),
   theme: z.enum(['system', 'light', 'dark']).catch('system'),
   // The set of colours the interface is drawn in; each has a light and a dark side.
   palette: z.enum(PALETTES).catch('terracotta'),
   projectColors: z.record(z.string(), z.enum(PROJECT_COLORS)).catch({}),
+  // Names the user gave projects, by projectColorKey, in place of their folder's.
+  projectNames: z.record(z.string(), z.string().max(MAX_PROJECT_NAME)).catch({}),
   markdownTheme: MarkdownThemeSelection.catch('default'),
   markdownThemePacks: MarkdownThemeLibrary,
-  // Experimental: the gradient behind the sidebar and status bar; none keeps the flat canvas.
-  backdrop: z.enum(['none', ...BACKDROPS]).catch('none'),
+  backdropMode: z.enum(BACKDROP_MODES).catch('none'),
+  backdropPreset: z.enum(BACKDROPS).catch('aurora'),
+  backdropScope: z.enum(BACKDROP_SCOPES).catch('full'),
+  backdropOpacity: z.number().int().min(5).max(100).catch(65),
+  backdropBlur: z.number().int().min(0).max(30).catch(0),
+  backdropSurfaceOpacity: z.number().int().min(30).max(95).catch(68),
+  backdropGlassBlur: z.number().int().min(0).max(24).catch(12),
+  backdropFit: z.enum(BACKDROP_FITS).catch('cover'),
+  wallpaper: WallpaperAsset.nullable().catch(null),
   terminalFontSize: z.number().int().min(10).max(20).catch(12),
   // How far apart the terminal's lines are, as a multiple of the font's own line: Geist Mono's is
   // already a third taller than its size, enough as it is.
@@ -79,6 +91,7 @@ const Preferences = z.object({
   // The mode each agent looks into an issue in, as last picked; until then, the one it only reads in.
   investigationModes: z.partialRecord(AgentKind, ChatPermissionMode).catch({}),
   // What each agent last started with on the new conversation page, on its own account.
+  defaultProviders: z.partialRecord(AgentKind, ModelProviderId.nullable()).catch({}),
   draftChoices: z.partialRecord(AgentKind, z.object({
     mode: ChatPermissionMode.optional().catch(undefined),
     model: z.string().max(200).optional().catch(undefined),
@@ -157,15 +170,7 @@ export type Preferences = z.infer<typeof Preferences>
 const STORAGE_KEY = 'antumi.preferences'
 let islandChosen = false
 
-// Each field falls back on its own, so one bad or outdated value never resets the rest.
-function load(): Preferences {
-  let saved: unknown = {}
-  try {
-    saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
-  } catch {
-    // Unreadable storage: start from defaults.
-  }
-  const original = saved
+export function migratePreferencesRecord(saved: unknown): unknown {
   // 0.15.8 kept them as translateModels, before commit messages used them too.
   if (typeof saved === 'object' && saved !== null && 'translateModels' in saved && !('quickModels' in saved)) {
     saved = { ...saved, quickModels: saved.translateModels }
@@ -191,6 +196,33 @@ function load(): Preferences {
       conversationListWidth: Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, width - COLLAPSED_NAVIGATION_WIDTH)))
     }
   }
+  if (typeof saved === 'object' && saved !== null && 'backdrop' in saved && !('backdropMode' in saved)) {
+    const preset = z.enum(BACKDROPS).safeParse(saved.backdrop)
+    const { backdrop: _legacyBackdrop, ...rest } = saved
+    saved = {
+      ...rest,
+      backdropMode: preset.success ? 'preset' : 'none',
+      ...(preset.success ? { backdropPreset: preset.data } : {})
+    }
+  }
+  return saved
+}
+
+export function parsePreferences(saved: unknown): Preferences {
+  const parsed = Preferences.safeParse(migratePreferencesRecord(saved))
+  return parsed.success ? parsed.data : Preferences.parse({})
+}
+
+// Each field falls back on its own, so one bad or outdated value never resets the rest.
+function load(): Preferences {
+  let saved: unknown = {}
+  try {
+    saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
+  } catch {
+    // Unreadable storage: start from defaults.
+  }
+  const original = saved
+  saved = migratePreferencesRecord(saved)
   // Windows write only what they change, so what was carried over is stored now, or the carrying
   // over would run again on old fields and undo a later change.
   if (saved !== original) {
@@ -201,8 +233,7 @@ function load(): Preferences {
     }
   }
   islandChosen = typeof saved === 'object' && saved !== null && 'island' in saved && IslandPreference.safeParse(saved.island).success
-  const parsed = Preferences.safeParse(saved)
-  return parsed.success ? parsed.data : Preferences.parse({})
+  return parsePreferences(saved)
 }
 
 // What each preference is before the user changes it, for a setting's 恢复默认.

@@ -1,14 +1,15 @@
+import { refreshActiveAgentProxy, buildActiveAgentChildEnv } from '../../agent-proxy'
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
-import type { ResetCredit, ResetCredits, UsageWindow } from '@antumi/protocol'
+import type { AgentAuthentication, ResetCredit, ResetCredits, UsageWindow } from '@antumi/protocol'
 import { planLaunch } from '@antumi/protocol/node'
 import { fetchUsageJson, parseJson, type UsageReading, type UsageReport } from '../../usage-source'
 import { claudeDefaultHome, claudeKeychainService } from './claude-account'
-import { claudeAuthStatus } from './claude-sign-in'
+import { claudeAuthStatus, readClaudeAuthentication } from './claude-sign-in'
 
 // The same endpoint Claude Code's /usage reads; it only accepts the OAuth token of a Claude subscription.
 // `cedar_ember` is Claude Code's name for the usage-limit resets promotion; asking adds its state.
@@ -259,7 +260,8 @@ async function claudeCliVersion(): Promise<string> {
   }
   let version = FALLBACK_CLI_VERSION
   try {
-    const launch = planLaunch('claude', ['--version'], os.homedir(), process.env)
+    await refreshActiveAgentProxy()
+    const launch = planLaunch('claude', ['--version'], os.homedir(), buildActiveAgentChildEnv('claude'))
     const { stdout } = await execFileAsync(launch.file, launch.args, { env: launch.env, timeout: VERSION_TIMEOUT_MS, windowsHide: true })
     version = parseCliVersion(stdout) ?? FALLBACK_CLI_VERSION
   } catch {
@@ -276,6 +278,13 @@ export async function claudeSignedIn(home?: string): Promise<boolean | null> {
   return claudeAuthStatus(home)
 }
 
+export async function claudeAuthentication(home?: string): Promise<AgentAuthentication> {
+  const status = await readClaudeAuthentication(home)
+  if (status.signedIn !== null) return status
+  if (Credentials.safeParse(parseJson(await readCredentials(home))).success) return { signedIn: true, authSource: 'account' }
+  return status
+}
+
 export async function readClaudeUsage(home?: string): Promise<UsageReading> {
   const credentials = Credentials.safeParse(parseJson(await readCredentials(home)))
   if (!credentials.success) {
@@ -290,7 +299,7 @@ export async function readClaudeUsage(home?: string): Promise<UsageReading> {
     Authorization: `Bearer ${accessToken}`,
     'anthropic-beta': 'oauth-2025-04-20',
     'User-Agent': `claude-cli/${await claudeCliVersion()} (external, cli)`
-  })
+  }, undefined, undefined, 'claude')
   return {
     signedIn: true,
     windows: parseClaudeUsage(body),

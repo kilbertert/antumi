@@ -1,17 +1,24 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { DaemonEvent } from '@antumi/protocol/node'
 
 const callbacks = vi.hoisted(() => ({
+  env: new Map<string, string | undefined>(),
   data: (_text: string) => {},
   exit: (_event: { exitCode: number }) => {}
 }))
 
 vi.mock('node-pty', () => ({
-  spawn: () => ({
-    onData: (handler: (text: string) => void) => { callbacks.data = handler },
-    onExit: (handler: (event: { exitCode: number }) => void) => { callbacks.exit = handler },
-    write: () => {}, resize: () => {}, kill: () => {}
-  })
+  spawn: (_file: string, _args: string[], options: { env?: NodeJS.ProcessEnv }) => {
+    callbacks.env = new Map(Object.entries(options.env ?? {}))
+    return {
+      onData: (handler: (text: string) => void) => { callbacks.data = handler },
+      onExit: (handler: (event: { exitCode: number }) => void) => { callbacks.exit = handler },
+      write: () => {}, resize: () => {}, kill: () => {}
+    }
+  }
 }))
 
 import { createSessionHost } from './session-host'
@@ -45,13 +52,13 @@ describe('PTY output offsets', () => {
   })
 })
 
-function pipeHost() {
+function pipeHost(lifecycle?: { version: string; leave(): void }) {
   const events: DaemonEvent[] = []
   const waiters: Array<() => void> = []
   const host = createSessionHost((event) => {
     events.push(event)
     waiters.splice(0).forEach((wake) => wake())
-  })
+  }, undefined, lifecycle)
   const until = async (done: () => boolean, timeoutMs = 5000) => {
     const deadline = Date.now() + timeoutMs
     while (!done()) {
@@ -143,6 +150,23 @@ describe('pipe sessions', () => {
     })
   })
 
+  it.runIf(process.platform === 'win32')('stops the main process when the Windows tree killer is unavailable', async () => {
+    const { host, until, spawn, stdout, exited } = pipeHost()
+    const root = mkdtempSync(path.join(tmpdir(), 'antumi-no-taskkill-'))
+    const sessionId = spawn("process.stdout.write('ready'); setTimeout(() => {}, 10_000)")
+    try {
+      await until(() => stdout(sessionId).length > 0)
+      vi.stubEnv('SystemRoot', root)
+      host.handlers.kill({ sessionId })
+      vi.unstubAllEnvs()
+      await until(() => exited(sessionId), 2000)
+    } finally {
+      vi.unstubAllEnvs()
+      if (!exited(sessionId)) host.handlers.kill({ sessionId })
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('refuses a command it cannot find', () => {
     const host = createSessionHost(() => {})
     expect(() => host.handlers.spawnPipe({ command: 'codex-not-installed', args: [], cwd: '/tmp', env: { PATH: '/nowhere' } }))
@@ -152,29 +176,29 @@ describe('pipe sessions', () => {
 
 describe('retiring for an update', () => {
   it('says what it is, refuses while anything runs, and leaves once nothing does', async () => {
-    const events: DaemonEvent[] = []
     const leave = vi.fn()
-    const host = createSessionHost((event) => events.push(event), undefined, { version: '9.9.9', leave })
-    expect(host.handlers.info({})).toEqual({ version: '9.9.9', pid: process.pid, features: ['agent-cli-maintenance', 'clean-pipe'] })
-    const keep = `setTimeout(() => {}, 10_000)`
+    const { host, until, stdout, exited } = pipeHost({ version: '9.9.9', leave })
+    expect(host.handlers.info({})).toEqual({ version: '9.9.9', pid: process.pid, features: ['agent-cli-maintenance', 'clean-pipe', 'unset-env'] })
+    const keep = `process.stdout.write('ready'); setTimeout(() => {}, 20_000)`
     const owner = 'conversation:11111111-1111-4111-8111-111111111111'
     const agent = host.handlers.spawnPipe({ command: process.execPath, args: ['-e', keep], cwd: process.cwd(), env: { ANTUMI_OWNER: owner } }).sessionId
-    // Whose it is, for a core that lost track of it.
-    expect(host.handlers.list({}).sessions.find((session) => session.sessionId === agent)?.owner).toBe(owner)
-    expect(host.handlers.retire({})).toEqual({ retired: false, live: 1, blockers: [{ sessionId: agent }] })
-    host.handlers.kill({ sessionId: agent })
-    const deadline = Date.now() + 5000
-    while (!events.some((event) => event.event === 'exit' && event.sessionId === agent)) {
-      if (Date.now() > deadline) throw new Error('timed out waiting for the agent to exit')
-      await new Promise((resolve) => setTimeout(resolve, 20))
+    try {
+      await until(() => stdout(agent).length > 0)
+      // Whose it is, for a core that lost track of it.
+      expect(host.handlers.list({}).sessions.find((session) => session.sessionId === agent)?.owner).toBe(owner)
+      expect(host.handlers.retire({})).toEqual({ retired: false, live: 1, blockers: [{ sessionId: agent }] })
+      host.handlers.kill({ sessionId: agent })
+      await until(() => exited(agent), 8000)
+      expect(host.handlers.retire({})).toEqual({ retired: true, live: 0, blockers: [] })
+      expect(() => host.handlers.spawnPipe({ command: process.execPath, args: ['-e', keep], cwd: process.cwd(), env: {} })).toThrow('daemon-retiring')
+      expect(() => host.handlers.spawn({ command: process.execPath, args: [], cwd: process.cwd(), env: {}, cols: 80, rows: 24 })).toThrow('daemon-retiring')
+      expect(host.handlers.retire({})).toEqual({ retired: true, live: 0, blockers: [] })
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(leave).toHaveBeenCalledOnce()
+    } finally {
+      if (!exited(agent)) host.handlers.kill({ sessionId: agent })
     }
-    expect(host.handlers.retire({})).toEqual({ retired: true, live: 0, blockers: [] })
-    expect(() => host.handlers.spawnPipe({ command: process.execPath, args: ['-e', keep], cwd: process.cwd(), env: {} })).toThrow('daemon-retiring')
-    expect(() => host.handlers.spawn({ command: process.execPath, args: [], cwd: process.cwd(), env: {}, cols: 80, rows: 24 })).toThrow('daemon-retiring')
-    expect(host.handlers.retire({})).toEqual({ retired: true, live: 0, blockers: [] })
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(leave).toHaveBeenCalledOnce()
-  })
+  }, 15_000)
 })
 
 describe('CLI upgrade admission', () => {
@@ -224,5 +248,38 @@ describe('CLI upgrade admission', () => {
       callbacks.exit({ exitCode: 143 })
       expect(host.handlers.attach(upgrade).exited).toBe(true)
     } finally { vi.useRealTimers() }
+  })
+})
+
+const proxyKeys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'npm_config_proxy', 'npm_config_https_proxy', 'npm_config_noproxy', 'NPM_CONFIG_PROXY', 'NPM_CONFIG_HTTPS_PROXY', 'NPM_CONFIG_NOPROXY']
+describe('proxy launch environment', () => {
+  it.each(['spawnPipe', 'spawnPipeClean'] as const)('%s clears inherited overrides before injecting canonical proxy variables', async (method) => {
+    const { host, until, stdout, exited } = pipeHost()
+    const script = 'process.stdout.write(JSON.stringify(Object.fromEntries(' + JSON.stringify(proxyKeys) + '.map(key => [key, process.env[key] ?? null]))))'
+    const env = { HTTP_PROXY: 'http://proxy:7897', HTTPS_PROXY: 'http://proxy:7897', NO_PROXY: 'localhost,127.0.0.1,::1' }
+    const { sessionId } = host.handlers[method]({ command: process.execPath, args: ['-e', script], cwd: process.cwd(), env, unsetEnv: proxyKeys, agent: 'codex' })
+    await until(() => exited(sessionId))
+    const result = JSON.parse(stdout(sessionId).map((event) => event.data).join(''))
+    expect(result).toMatchObject(env)
+    expect(result.ALL_PROXY).toBeNull()
+    expect(result.npm_config_proxy).toBeNull()
+    if (process.platform !== 'win32') expect(result.http_proxy).toBeNull()
+    host.handlers.release({ sessionId })
+    const direct = host.handlers[method]({ command: process.execPath, args: ['-e', script], cwd: process.cwd(), env: {}, unsetEnv: proxyKeys, agent: 'codex' }).sessionId
+    await until(() => exited(direct))
+    expect(Object.values(JSON.parse(stdout(direct).map((event) => event.data).join(''))).every((value) => value === null)).toBe(true)
+    host.handlers.release({ sessionId: direct })
+  })
+  it.each(['spawn', 'spawnCliUpgrade'] as const)('%s strips proxy overrides and allows explicit env to replace them', (method) => {
+    const host = createSessionHost(() => {})
+    const launch = { command: process.execPath, args: [], cwd: process.cwd(), env: { HTTP_PROXY: 'http://proxy:7897', NO_PROXY: 'localhost,127.0.0.1,::1' }, unsetEnv: proxyKeys, cols: 80, rows: 24, agent: 'codex' as const, upgradeId: 'proxy-upgrade' }
+    if (method === 'spawn') host.handlers.spawn(launch)
+    else host.handlers.spawnCliUpgrade(launch)
+    expect(callbacks.env.get('HTTP_PROXY')).toBe('http://proxy:7897')
+    expect(callbacks.env.get('NO_PROXY')).toBe('localhost,127.0.0.1,::1')
+    expect(callbacks.env.has('HTTPS_PROXY')).toBe(false)
+    expect(callbacks.env.has('npm_config_proxy')).toBe(false)
+    if (process.platform !== 'win32') expect(callbacks.env.has('http_proxy')).toBe(false)
+    callbacks.exit({ exitCode: 0 })
   })
 })

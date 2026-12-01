@@ -2,17 +2,18 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { claudeAuthStatus, parseClaudeAuthStatus } from './claude-sign-in'
-import { claudeSignedIn, readClaudeUsage } from './claude-usage'
+import { writeTestNodeCommand } from '../../test-node-command'
+import { claudeAuthStatus, parseClaudeAuthentication, parseClaudeAuthStatus } from './claude-sign-in'
+import { claudeAuthentication, claudeSignedIn, readClaudeUsage } from './claude-usage'
 
 let root: string
 let bin: string
 let calls: string
+let executable: string
 
 // A stand-in `claude` that logs each call's CLAUDE_CONFIG_DIR and cwd, then answers as told.
 const fakeClaude = (body: string) => {
-  const file = path.join(bin, 'claude')
-  writeFileSync(file, `#!${process.execPath}\nrequire('fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ dir: process.env.CLAUDE_CONFIG_DIR ?? null, cwd: process.cwd(), args: process.argv.slice(2) }) + '\\n')\n${body}`, { mode: 0o755 })
+  executable = writeTestNodeCommand(bin, 'claude', `require('fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ dir: process.env.CLAUDE_CONFIG_DIR ?? null, cwd: process.cwd(), args: process.argv.slice(2) }) + '\\n')\n${body}`)
 }
 const answers = (code: number, status: unknown) => fakeClaude(`process.stdout.write(${JSON.stringify(JSON.stringify(status))}); process.exit(${code})`)
 const logged = () => existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []
@@ -27,6 +28,13 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) })
 
 describe('parseClaudeAuthStatus', () => {
+  it('reports only authentication sources proven by the CLI', () => {
+    expect(parseClaudeAuthentication(0, '{"loggedIn":true,"authMethod":"api_key"}')).toEqual({ signedIn: true, authSource: 'native-provider' })
+    expect(parseClaudeAuthentication(0, '{"loggedIn":true,"apiProvider":"bedrock"}')).toEqual({ signedIn: true, authSource: 'native-provider' })
+    expect(parseClaudeAuthentication(0, '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}')).toEqual({ signedIn: true, authSource: 'account' })
+    expect(parseClaudeAuthentication(0, '{"loggedIn":true}')).toEqual({ signedIn: true })
+    expect(parseClaudeAuthentication(1, '{"loggedIn":false,"authMethod":"api_key"}')).toEqual({ signedIn: false })
+  })
   it('trusts the answer only when the exit code agrees with it', () => {
     expect(parseClaudeAuthStatus(0, '{"loggedIn":true,"authMethod":"oauth_token"}')).toBe(true)
     expect(parseClaudeAuthStatus(1, '{"loggedIn":false,"authMethod":"none"}\n')).toBe(false)
@@ -59,7 +67,7 @@ describe('claudeAuthStatus', () => {
     expect(await claudeAuthStatus(home)).toBe(false)
     fakeClaude(`process.stderr.write('unknown command'); process.exit(1)`)
     expect(await claudeAuthStatus(home)).toBeNull()
-    rmSync(path.join(bin, 'claude'))
+    rmSync(executable)
     expect(await claudeAuthStatus(home)).toBeNull()
   })
 
@@ -72,6 +80,15 @@ describe('claudeAuthStatus', () => {
 })
 
 describe('Claude sign-in without a subscription', () => {
+  it('uses the active CLI method even when an earlier subscription credential remains', async () => {
+    const home = path.join(root, 'account')
+    mkdirSync(home)
+    writeFileSync(path.join(home, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'test-old-token' } }))
+    answers(0, { loggedIn: true, authMethod: 'api_key' })
+    expect(await claudeAuthentication(home)).toEqual({ signedIn: true, authSource: 'native-provider' })
+    fakeClaude('process.exit(3)')
+    expect(await claudeAuthentication(home)).toEqual({ signedIn: true, authSource: 'account' })
+  })
   it('takes a subscription at its word, without the CLI', async () => {
     answers(1, { loggedIn: false })
     const home = path.join(root, 'account')

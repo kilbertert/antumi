@@ -1,14 +1,22 @@
 import { z } from 'zod'
 import { SourceCommentOptions, SourceCommentPage, SourceCommentState } from './source-comments'
+import { MAX_WRITEBACK_COMMENT, SourceCommentResult, SourceStatusResult, SourceTransitions } from './source-writeback'
 import { MAX_ATTACHMENT_BYTES, MAX_TASK_IMAGES } from './attachments'
 import { LoginNotice, LoginPrompt, SettingField, SourceAttachmentRef, SourceId, SourceIssue, SourceProblem } from './source'
 import { TextTranslations } from './localization'
+import { WritebackRuleHints, WritebackType } from './source-writeback-rules'
 import { PluginBrowserRequest, PluginBrowserResult, PluginBrowserSite } from './plugin-browser'
 
 export const PLUGIN_PROTOCOL_VERSION = 1
 export const PluginId = z.string().max(120).regex(/^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/)
 export const PluginVersion = z.string().max(80).regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/)
-export const PluginSource = z.object({ id: SourceId, name: z.string().min(1).max(64), settings: z.array(SettingField).max(32), commentSync: z.literal(1).optional() })
+export const PluginSource = z.object({ id: SourceId, name: z.string().min(1).max(64), settings: z.array(SettingField).max(32), commentSync: z.literal(1).optional(), writeback: z.literal(1).optional(),
+  // With writeback: the tracker takes no comments through its API, only status moves.
+  writebackComment: z.literal(false).optional(),
+  // With writeback: how settings offer each stage's status (docs/SOURCE-WRITEBACK.md).
+  writebackRules: WritebackRuleHints.optional(),
+  // With writeback: the issue types the tracker has, where they are fixed, each with its own stages.
+  writebackTypes: z.array(WritebackType).max(32).optional() })
 // A page the plugin draws itself, which the desktop shows in a sandboxed frame. entry is its HTML,
 // in a directory of its own inside the package: everything in that directory is served to the frame.
 export const PluginPageId = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/)
@@ -58,11 +66,20 @@ function githubPath(input: string): [string, string] | null {
   const [owner, repo] = url.pathname.split('/').filter(Boolean)
   return owner && repo ? [owner, repo] : null
 }
+export const PluginUpdate = z.object({
+  availability: z.enum(['available', 'current', 'manual', 'error']),
+  latestVersion: PluginVersion.nullable(),
+  checkedAt: z.number(),
+  error: z.string().nullable()
+})
+export type PluginUpdate = z.infer<typeof PluginUpdate>
+
 export const PluginInfo = z.object({
   id: PluginId, version: PluginVersion, enabled: z.boolean(),
   sources: z.array(PluginSource), pages: z.array(PluginPage).default([]), versions: z.array(PluginVersion),
   origin: z.union([PluginInstallSource, z.object({ kind: z.literal('bundled') })]),
-  problem: z.string().nullable()
+  problem: z.string().nullable(),
+  update: PluginUpdate.optional()
 })
 export type PluginInfo = z.infer<typeof PluginInfo>
 export const RecommendedPlugin = z.object({
@@ -112,6 +129,11 @@ export const pluginMethods = {
   image: { params: z.object({ source: SourceId, settings: Settings, credential: PluginCredential, key: z.string(), id: z.string().min(1).max(500) }), result: SourceImage },
   // A page calling its own plugin's backend. Both ends are the plugin's, so method, params and
   // result pass through core unread.
+  // Writing back (writeback: 1): the statuses the issue can move to now, a move to one of them by
+  // its id, and a comment. writeId is unique per write, for a tracker that can dedupe by it.
+  transitions: { params: z.object({ source: SourceId, settings: Settings, credential: PluginCredential, key: z.string() }), result: SourceTransitions },
+  transition: { params: z.object({ source: SourceId, settings: Settings, credential: PluginCredential, key: z.string(), id: z.string().min(1).max(500) }), result: SourceStatusResult },
+  comment: { params: z.object({ source: SourceId, settings: Settings, credential: PluginCredential, key: z.string(), markdown: z.string().min(1).max(MAX_WRITEBACK_COMMENT), writeId: z.string().uuid() }), result: SourceCommentResult },
   page: { params: z.object({ page: PluginPageId, method: PluginPageMethod, params: z.unknown() }), result: z.object({ result: z.unknown() }) },
   // One attachment's bytes, asked for only when the user downloads it: these run to tens of
   // megabytes and are usually never opened, so they stay out of the fetch result.
@@ -134,7 +156,7 @@ export type PluginParams<M extends PluginMethod> = z.output<(typeof pluginMethod
 export type PluginResult<M extends PluginMethod> = z.output<(typeof pluginMethods)[M]['result']>
 export const PluginCall = z.object({
   type: z.literal('call'), id: z.string(),
-  method: z.enum(['handshake', 'normalizeSettings', 'normalizeKey', 'envCredential', 'login', 'list', 'fetch', 'comments', 'image', 'page', 'attachment']),
+  method: z.enum(['handshake', 'normalizeSettings', 'normalizeKey', 'envCredential', 'login', 'list', 'fetch', 'comments', 'image', 'transitions', 'transition', 'comment', 'page', 'attachment']),
   params: z.unknown()
 })
 export const PluginAnswer = z.object({ type: z.literal('answer'), id: z.string(), value: z.string() })

@@ -447,15 +447,127 @@ export const MIGRATIONS = [
   // Keep the origin and deduplication with the task, beyond the channel record's retention.
   `ALTER TABLE tasks ADD COLUMN channel_source TEXT;
    CREATE UNIQUE INDEX tasks_channel_message ON tasks(json_extract(channel_source, '$.channelId'), json_extract(channel_source, '$.tenant'), json_extract(channel_source, '$.place'), json_extract(channel_source, '$.messageId')) WHERE channel_source IS NOT NULL;`,
-  `CREATE TABLE requirements (id TEXT PRIMARY KEY, provider TEXT NOT NULL, instance TEXT NOT NULL,
+  `CREATE TABLE squad_calls (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, ref TEXT NOT NULL,
+     task_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, UNIQUE(parent_id, ref));
+   CREATE TABLE delegation_deliveries (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, data TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0);
+   CREATE INDEX delegation_deliveries_parent ON delegation_deliveries(parent_id, sent);`,
+  // Writing back to the issue a task or conversation came from (docs/SOURCE-WRITEBACK.md): each
+  // status move and comment, and the summary the agent drafted for it. item is provider/instance/key.
+  `CREATE TABLE source_writes (id TEXT PRIMARY KEY, target TEXT NOT NULL, item TEXT NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL);
+   CREATE INDEX source_writes_target ON source_writes(target, created_at);
+   CREATE INDEX source_writes_item ON source_writes(item);
+   CREATE TABLE source_reports (target TEXT PRIMARY KEY, data TEXT NOT NULL);`,
+  // A task's status change still to be written back to its issue (docs/SOURCE-AUTOMATION.md), put
+  // here in the change's own transaction and gone once delivered. next_at: when to try, or try again.
+  `CREATE TABLE source_intents (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, next_at INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
+   CREATE INDEX source_intents_due ON source_intents(next_at);`,
+  `CREATE TABLE source_fixes (id TEXT PRIMARY KEY, task_id TEXT UNIQUE, data TEXT NOT NULL);`,
+  `CREATE TABLE project_choices (path TEXT PRIMARY KEY, data TEXT NOT NULL);`,
+  `ALTER TABLE conversation_stages ADD COLUMN backend TEXT;`,
+  `ALTER TABLE conversations ADD COLUMN workspace_preparation TEXT;`,
+  // A chat platform task's progress posted back in its thread (docs/CHANNEL-LOOP.md): one row per
+  // status move, saved in the move's transaction; the outbox rows that carry it name it.
+  `CREATE TABLE channel_task_reports (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, channel_id TEXT NOT NULL, stage TEXT NOT NULL,
+     state TEXT NOT NULL, reason TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+   CREATE INDEX channel_task_reports_task ON channel_task_reports(task_id, created_at);
+   CREATE INDEX channel_task_reports_state ON channel_task_reports(state, created_at);
+   ALTER TABLE channel_outbox ADD COLUMN report_id TEXT;`,
+  // A chat platform task's cards (docs/CHANNEL-LOOP.md): each card posted, the one-use tokens its
+  // buttons carry, and why the asker sent the task back.
+  `CREATE TABLE channel_task_cards (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, channel_id TEXT NOT NULL, kind TEXT NOT NULL,
+     place TEXT NOT NULL, thread TEXT, recipient TEXT, feedback_id TEXT, summary TEXT NOT NULL DEFAULT '[]', notice TEXT,
+     message_id TEXT, rendered TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+   CREATE INDEX channel_task_cards_task ON channel_task_cards(task_id, created_at);
+   CREATE TABLE channel_actions (token TEXT PRIMARY KEY, channel_id TEXT NOT NULL, card_id TEXT NOT NULL, task_id TEXT NOT NULL,
+     action TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, used_by TEXT);
+   CREATE INDEX channel_actions_card ON channel_actions(card_id, action);
+   CREATE TABLE channel_task_feedback (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, channel_id TEXT NOT NULL, author TEXT NOT NULL,
+     text TEXT NOT NULL, created_at INTEGER NOT NULL, used_at INTEGER);
+   CREATE INDEX channel_task_feedback_task ON channel_task_feedback(task_id, created_at);`,
+  // A platform tool's call that may have changed something there (docs/CHANNEL-LOOP.md, 三).
+  `ALTER TABLE channel_tool_calls ADD COLUMN write INTEGER NOT NULL DEFAULT 0;`,
+  // Someone other than its asker spoke in a thread: from then on the bot answers there only when mentioned.
+  `ALTER TABLE channel_threads ADD COLUMN bystanders INTEGER NOT NULL DEFAULT 0;`,
+  `ALTER TABLE channel_requests ADD COLUMN wecom_reply TEXT;
+   ALTER TABLE channel_outbox ADD COLUMN delivery_error TEXT;
+   CREATE INDEX channel_outbox_request ON channel_outbox (request_id);`,
+  `CREATE TABLE wechat_remote_binding (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1), credential TEXT NOT NULL, version TEXT NOT NULL,
+      conversation TEXT, enabled INTEGER NOT NULL, since INTEGER NOT NULL, cursor TEXT NOT NULL, reauth INTEGER NOT NULL
+    );
+    CREATE TABLE wechat_remote_inbox (
+      id TEXT PRIMARY KEY, received INTEGER NOT NULL, text TEXT, state TEXT NOT NULL
+    );
+    CREATE TABLE wechat_remote_outbox (
+      id TEXT PRIMARY KEY, text TEXT NOT NULL, expires INTEGER NOT NULL, due INTEGER NOT NULL,
+      state TEXT NOT NULL, approval TEXT
+    );`,
+  `ALTER TABLE wechat_remote_binding ADD COLUMN allowed TEXT NOT NULL DEFAULT '[]';
+   UPDATE wechat_remote_binding SET allowed = json_array(conversation) WHERE conversation IS NOT NULL;`,
+  `ALTER TABLE wechat_remote_binding ADD COLUMN notifications TEXT NOT NULL DEFAULT '{}';
+   ALTER TABLE wechat_remote_outbox ADD COLUMN notification TEXT;
+   UPDATE wechat_remote_outbox SET notification = CASE
+     WHEN id GLOB 'request:*' OR id GLOB 'approval:*' OR id GLOB 'question:*' THEN 'requests'
+     WHEN id GLOB 'turn:*' AND id NOT GLOB 'turn:*:turn:wechat-*'
+       THEN CASE WHEN text LIKE '对话运行失败%' THEN 'failed' ELSE 'completed' END
+   END WHERE state = 'queued';`,
+  // A saved agent's memory. Its switch is kept beside it, not in the profile: an older desktop
+  // saving the profile would reset it, and a run's snapshot would freeze it. No row: on, epoch 0.
+  `CREATE TABLE agent_memories (
+     id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, project TEXT, text TEXT NOT NULL,
+     origin TEXT NOT NULL, status TEXT NOT NULL, source TEXT,
+     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+   );
+   CREATE INDEX agent_memories_profile ON agent_memories (profile_id, status);
+   CREATE TABLE agent_memory_settings (
+     profile_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, epoch INTEGER NOT NULL DEFAULT 0
+   );
+   CREATE TABLE agent_memory_notes (
+     conversation_id TEXT PRIMARY KEY, provider_session_id TEXT, epoch INTEGER NOT NULL,
+     built_at INTEGER NOT NULL, note TEXT NOT NULL
+   );`,
+  // The conversations outside content reached: one whose agent core served a page of the built-in
+  // browser, and each conversation that one answers to. What they write to a memory waits for the
+  // user from then on, so it is kept rather than read off the tabs or the history, which both go.
+  `CREATE TABLE conversation_outside_content (conversation_id TEXT PRIMARY KEY, at INTEGER NOT NULL);`,
+  // The entry in use a waiting one was written to take the place of, which goes when the user
+  // accepts it. Empty on every entry there before: none of them replaces anything.
+  `ALTER TABLE agent_memories ADD COLUMN replaces TEXT;`,
+  // A conversation that used the built-in browser before the mark was kept goes on holding what it
+  // read then. Said of it, and of each conversation it answers to (the one that delegated to it,
+  // its squad's leader, the caller of its team), from the history, which names who opened each
+  // page. What the user cleared from the history, or what aged out of it, is not known.
+  `INSERT OR IGNORE INTO conversation_outside_content (conversation_id, at)
+   WITH RECURSIVE reached(id, at) AS (
+     SELECT opened_by, MIN(visited_at) FROM browser_history WHERE opened_by != '' GROUP BY opened_by
+     UNION
+     SELECT COALESCE(
+       c.parent_conversation_id,
+       (SELECT json_extract(r.data, '$.leaderConversationId') FROM squad_runs r WHERE r.id = c.squad_run_id),
+       (SELECT s.parent_id FROM squad_calls s WHERE s.task_id = c.task_id)
+     ), reached.at
+     FROM reached JOIN conversations c ON c.id = reached.id
+   )
+   SELECT id, MIN(at) FROM reached WHERE id IN (SELECT id FROM conversations) GROUP BY id;`,
+  // The memory review: the user's words a proposed entry was drawn from, whether it runs for an
+  // agent (on unless turned off), and what the user deleted of what it proposed, so it is not
+  // proposed again.
+  `ALTER TABLE agent_memories ADD COLUMN quote TEXT;
+   ALTER TABLE agent_memory_settings ADD COLUMN review INTEGER NOT NULL DEFAULT 1;
+   CREATE TABLE agent_memory_dismissed (
+     profile_id TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (profile_id, text)
+   );`,
+  `ALTER TABLE conversation_stages ADD COLUMN workspace_path TEXT;`,
+  `ALTER TABLE conversation_stages ADD COLUMN rewound_at INTEGER;`,
+  `CREATE TABLE IF NOT EXISTS requirements (id TEXT PRIMARY KEY, provider TEXT NOT NULL, instance TEXT NOT NULL,
      source_key TEXT NOT NULL, binding TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL,
      UNIQUE(provider, instance, binding, source_key));
-   CREATE TABLE requirement_tasks (solution_id TEXT PRIMARY KEY,
+   CREATE TABLE IF NOT EXISTS requirement_tasks (solution_id TEXT PRIMARY KEY,
      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE);`,
-  `CREATE TABLE requirement_projects (id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, archived INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-   CREATE TABLE requirement_iterations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES requirement_projects(id), name TEXT NOT NULL COLLATE NOCASE, status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(project_id, name));
-   CREATE INDEX requirement_iterations_project ON requirement_iterations(project_id);
-   CREATE TABLE requirement_iteration_assignments (requirement_id TEXT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE, revision_number INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(requirement_id,revision_number));`,
+  `CREATE TABLE IF NOT EXISTS requirement_projects (id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, archived INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+   CREATE TABLE IF NOT EXISTS requirement_iterations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES requirement_projects(id), name TEXT NOT NULL COLLATE NOCASE, status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(project_id, name));
+   CREATE INDEX IF NOT EXISTS requirement_iterations_project ON requirement_iterations(project_id);
+   CREATE TABLE IF NOT EXISTS requirement_iteration_assignments (requirement_id TEXT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE, revision_number INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(requirement_id,revision_number));`
 ]
 
 
@@ -579,6 +691,17 @@ function groupBy<T extends { taskId: string }>(rows: T[]): Map<string, T[]> {
   return groups
 }
 
+// Another store writes its part in the task's transaction, using the same connection: the two
+// are saved together or not at all.
+export type TaskWriteLink = { write(db: DatabaseSync): void }
+export type TaskCreationLink = TaskWriteLink & { id: string }
+
+// Several stores' parts of one transaction as one, or null when none has anything to write.
+export function joinLinks(...links: readonly (TaskWriteLink | null)[]): TaskWriteLink | null {
+  const present = links.filter((link) => link !== null)
+  return present.length ? { write: (db) => { for (const link of present) link.write(db) } } : null
+}
+
 export class TaskStore {
   private readonly db: DatabaseSync
 
@@ -603,6 +726,14 @@ export class TaskStore {
         this.db.exec('PRAGMA user_version = 51')
       })
       version = 51
+    }
+    // Fork builds on 0.21.8 used versions 76-77 for requirements tables before upstream used them
+    // for squad_calls and source_writes; rewind to 75 so upstream 76-97 run and idempotent fork
+    // migrations finish at 99.
+    if ((version === 76 || version === 77)
+      && this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requirements'").get()
+      && !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'squad_calls'").get()) {
+      version = 75
     }
     MIGRATIONS.slice(version).forEach((sql, offset) => {
       this.transaction(() => {
@@ -728,23 +859,26 @@ export class TaskStore {
     return row ? this.get(z.object({ task_id: z.string() }).parse(row).task_id) : null
   }
 
-  create(title: string, initial: Pick<TaskPatch, 'details' | 'repos' | 'channelSource' | 'source' | 'sourceSnapshot'> = {}, solutionId?: string): Task {
-    const id = randomUUID()
+  create(title: string, initial: Pick<TaskPatch, 'details' | 'repos' | 'channelSource' | 'images' | 'agent' | 'squadId' | 'source' | 'sourceSnapshot' | 'launch' | 'dependsOn'> = {}, link?: TaskCreationLink | string): Task {
+    const solutionId = typeof link === 'string' ? link : undefined
+    const creationLink = typeof link === 'string' ? undefined : link
+    const id = creationLink?.id ?? randomUUID()
     const at = this.now()
     this.transaction(() => {
-      this.db.prepare(`INSERT INTO tasks (id, title, details, channel_source, source, source_snapshot, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`).run(id, title, initial.details ?? '', initial.channelSource ? JSON.stringify(initial.channelSource) : null,
-          initial.source ? JSON.stringify(initial.source) : null, initial.sourceSnapshot ? JSON.stringify(initial.sourceSnapshot) : null, at, at)
+      this.db.prepare(`INSERT INTO tasks (id, title, details, channel_source, status, created_at, updated_at, agent, squad_id, images, source, source_snapshot, launch)
+        VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, title, initial.details ?? '', initial.channelSource ? JSON.stringify(initial.channelSource) : null, at, at, initial.agent ?? null, initial.squadId ?? null, JSON.stringify(initial.images ?? []), initial.source ? JSON.stringify(initial.source) : null, initial.sourceSnapshot ? JSON.stringify(initial.sourceSnapshot) : null, JSON.stringify(initial.launch ?? {}))
       if (solutionId) this.db.prepare('INSERT INTO requirement_tasks (solution_id, task_id) VALUES (?, ?)').run(solutionId, id)
       for (const [position, repo] of (initial.repos ?? []).entries()) {
-        this.db.prepare('INSERT INTO task_repos (task_id, position, path, worktree_path, branch, start_ref) VALUES (?, ?, ?, ?, ?, ?)')
-          .run(id, position, repo.path, repo.worktreePath, repo.branch, repo.startRef)
+        this.db.prepare('INSERT INTO task_repos (task_id, position, path, worktree_path, branch, start_ref, is_reference) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(id, position, repo.path, repo.worktreePath, repo.branch, repo.startRef, repo.reference ? 1 : 0)
       }
+      for (const dependency of initial.dependsOn ?? []) this.db.prepare('INSERT INTO task_dependencies(task_id,depends_on) VALUES (?,?)').run(id, dependency)
+      creationLink?.write(this.db)
     })
     return this.require(id)
   }
 
-  update(id: string, patch: TaskPatch): Task {
+  update(id: string, patch: TaskPatch, link?: TaskWriteLink): Task {
     this.transaction(() => {
       const sets: string[] = []
       const values: SQLInputValue[] = []
@@ -808,6 +942,7 @@ export class TaskStore {
         const insert = this.db.prepare('INSERT INTO task_dependencies (task_id, depends_on) VALUES (?, ?)')
         patch.dependsOn.forEach((dependency) => insert.run(id, dependency))
       }
+      link?.write(this.db)
     })
     return this.require(id)
   }

@@ -1,4 +1,4 @@
-import { useComposerInsertions } from '../composer-insertions'
+import { appendComposerInsertion, useComposerInsertions } from '../composer-insertions'
 import { mergeComposerImages } from '../browser-context'
 import { useShortcutLabel } from '../keyboard-shortcuts'
 import { getLocale, t, tr } from '../i18n'
@@ -22,8 +22,8 @@ import { useChatCommandMenu } from './ChatCommandMenu'
 import { useChatMentionMenu } from './ChatMentionMenu'
 import { MentionField, useMentionedText } from './ChatMentionField'
 import { messageReferences, writeMentionedText } from '../chat-mentions'
-import { defaultStartMode, effortLabel, modeOptions, modeTone, startModes } from './ChatOptionsBar'
-import { ChatModelPicker, ChatPicker } from './ChatPicker'
+import { defaultStartMode, effortLabel, modeOptions, modeTone, startModes, useAgentBackend } from './ChatOptionsBar'
+import { ChatModelPicker, ChatPicker, modelMeta } from './ChatPicker'
 import { AgentIcon, CloseIcon, EnterIcon, ExternalIcon, SourceIcon } from './icons'
 import { ProjectPicker } from './ProjectPicker'
 import { DraftBranchPicker, useNonGitProjects, useProjectBranches } from './DraftBranchPicker'
@@ -85,7 +85,7 @@ export function ConversationDraft() {
     [initial.agent]: { model: initial.model ?? undefined, effort: initial.effort ?? undefined }
   } : profile ? { [profile.agent]: { model: profile.model ?? undefined, effort: profile.effort ?? undefined } } : carry?.agent && carry.model ? { [carry.agent]: { model: carry.model } } : {})
   // The model provider picked, for whichever agent it serves; null is the agent's own account.
-  const [providerId, setProviderId] = useState<string | null>(() => profile?.modelProvider ?? initial?.modelProvider ?? carry?.modelProvider ?? null)
+  const [providerId, setProviderId] = useState<string | null>(() => profile ? profile.modelProvider ?? null : initial ? initial.modelProvider ?? null : carry?.modelProvider ?? (agent ? usePreferences.getState().defaultProviders[agent] : null) ?? null)
   const providers = useCore((s) => s.modelProviders)
   const providerOf = (kind: AgentKind | null) => providerFor(providers, providerId, kind)
   // The account picked for each agent, kept for the conversation; unpicked follows the active one.
@@ -115,7 +115,7 @@ export function ConversationDraft() {
   const startBranch = branches.options?.git ? branch : null
   const attached = useComposerImages(draft.images)
   useComposerInsertions(composerId, (insertion) => {
-    setText((current) => [current, insertion.text].filter(Boolean).join('\n\n'))
+    setValue((current) => appendComposerInsertion(current, insertion))
     attached.setImages((current) => mergeComposerImages(current, insertion.images))
   })
   useEffect(() => saveComposerDraft(composerId, { ...value, images: attached.images }), [composerId, value, attached.images])
@@ -124,8 +124,36 @@ export function ConversationDraft() {
   // Only the user's own commands: the agent has not started to say what it takes.
   const chatCommands = useCore((s) => s.chatCommands)
   const commandEntries = useMemo(() => antumiEntries(chatCommands, projectPaths), [chatCommands, projectPaths, getLocale()])
+
+  const provider = providerOf(agent)
+  const key = agent ? providerId ? `${agent}|${providerId}|${provider?.revision ?? 'missing'}` : agent : null
+  useEffect(() => {
+    if (!agent || !key || !rpc || !optionsSupported || key in catalogs) return
+    let current = true
+    const settle = (catalog: ChatCatalog | null) => current && setCatalogs((known) => ({ ...known, [key]: catalog }))
+    // Not through perform: an older core without the method just offers no models.
+    rpc.call('conversations.chatCatalog', { agent, ...(providerId ? { modelProvider: providerId } : {}) }).then(settle, () => settle(null))
+    return () => { current = false }
+  }, [agent, key, provider, providerId, rpc, optionsSupported, catalogs])
+
+  const catalog = key ? catalogs[key] : null
+  // A page starts where the agent was last started from it; a provider's models are its own.
+  const draftChoices = usePreferences((s) => s.draftChoices)
+  const remembered = agent && !providerId && !profile ? draftChoices[agent] : undefined
+  const pick = (agent ? picks[agent] : undefined) ?? rememberedPick(remembered, catalog?.models)
+  const modelId = pick.model ?? catalog?.models.find((each) => each.isDefault)?.id ?? null
+  const model = catalog?.models.find((each) => each.id === modelId)
+  const efforts = model?.efforts ?? []
+  // A mode the model or settings no longer allow falls back to that agent's available default.
+  const activeBackend = useAgentBackend(agent)
+  const offeredModes = agent ? startModes(agent, model, activeBackend) : []
+  const chosenMode = agent ? modes[agent] ?? (issue || analysis ? undefined : remembered?.mode) : undefined
+  const investigationModes = usePreferences((s) => s.investigationModes)
+  const reading = agent && (issue || analysis) ? investigationMode(agent, offeredModes, analysis ? undefined : investigationModes[agent]) : null
+  const mode = profile?.capability === 'readOnly' && agent ? agentDescriptor(agent).readOnlyMode : agent ? (chosenMode && offeredModes.includes(chosenMode) ? chosenMode : reading ?? defaultStartMode(agent, offeredModes)) : null
+  const effort = pick.effort && (!catalog || efforts.includes(pick.effort)) ? pick.effort : null
   // The agent will work in the first project picked.
-  const mentionMenu = useChatMentionMenu({ value, setText, setValue, roots: projectPaths, cwd: projectPaths[0] ?? null, agent })
+  const mentionMenu = useChatMentionMenu({ value, setText, setValue, roots: projectPaths, cwd: projectPaths[0] ?? null, agent, draft: { profileId: profile?.id, permissionMode: mode ?? undefined, ...startOptions() } })
   const commandMenu = useChatCommandMenu({ text, entries: commandEntries, agentLabel: agent ? agentLabel(agent) : '', input: mentionMenu.inputProps.input, sendCommand: () => {} })
   // An issue's note goes with the conversation's start, so a long paste in it stays text.
   const files = useComposerFiles({
@@ -136,32 +164,6 @@ export function ConversationDraft() {
   const writtenMessage = agent ? writeMentionedText(value, agent) : { text, references: [] }
   const written = writtenMessage.text
 
-  const provider = providerOf(agent)
-  const key = agent ? catalogKey(agent, provider) : null
-  useEffect(() => {
-    if (!agent || !key || !rpc || !optionsSupported || key in catalogs) return
-    let current = true
-    const settle = (catalog: ChatCatalog | null) => current && setCatalogs((known) => ({ ...known, [key]: catalog }))
-    // Not through perform: an older core without the method just offers no models.
-    rpc.call('conversations.chatCatalog', { agent, ...(provider ? { modelProvider: provider.id } : {}) }).then(settle, () => settle(null))
-    return () => { current = false }
-  }, [agent, key, provider, rpc, optionsSupported, catalogs])
-
-  const catalog = key ? catalogs[key] : null
-  // A page starts where the agent was last started from it; a provider's models are its own.
-  const draftChoices = usePreferences((s) => s.draftChoices)
-  const remembered = agent && !provider && !profile ? draftChoices[agent] : undefined
-  const pick = (agent ? picks[agent] : undefined) ?? rememberedPick(remembered, catalog?.models)
-  const modelId = pick.model ?? catalog?.models.find((each) => each.isDefault)?.id ?? null
-  const model = catalog?.models.find((each) => each.id === modelId)
-  const efforts = model?.efforts ?? []
-  // A mode the model or settings no longer allow falls back to that agent's available default.
-  const offeredModes = agent ? startModes(agent, model) : []
-  const chosenMode = agent ? modes[agent] ?? (issue || analysis ? undefined : remembered?.mode) : undefined
-  const investigationModes = usePreferences((s) => s.investigationModes)
-  const reading = agent && (issue || analysis) ? investigationMode(agent, offeredModes, analysis ? undefined : investigationModes[agent]) : null
-  const mode = profile?.capability === 'readOnly' && agent ? agentDescriptor(agent).readOnlyMode : agent ? (chosenMode && offeredModes.includes(chosenMode) ? chosenMode : reading ?? defaultStartMode(agent, offeredModes)) : null
-  const effort = pick.effort && (!catalog || efforts.includes(pick.effort)) ? pick.effort : null
   const settingsLoading = Boolean(initial && agent && optionsSupported && catalog === undefined)
   const canSend = agent !== null && !busy && !settingsLoading && attached.uploading === 0 && (issue !== null || text.trim() !== '' || attached.images.length > 0)
   // The model a start would run, as quota windows name models; unknown until its catalog is in.
@@ -171,7 +173,7 @@ export function ConversationDraft() {
     return modelText(models.find((each) => each.id === id))
   }
   const remember = (choice: DraftChoice) => {
-    if (agent && !provider && !profile) setPreference('draftChoices', { ...draftChoices, [agent]: { ...draftChoices[agent], ...choice } })
+    if (agent && !providerId && !profile) setPreference('draftChoices', { ...draftChoices, [agent]: { ...draftChoices[agent], ...choice } })
   }
   const choose = (next: { model?: string; effort?: string }) => {
     if (!agent) return
@@ -182,25 +184,25 @@ export function ConversationDraft() {
   const discussionProvidersSupported = useDiscussionModelProvidersSupported()
   const toGroup = () => ({
     text, projects: projectPaths, agent,
-    ...(provider && discussionProvidersSupported ? { modelProvider: provider.id } : {}),
+    ...(providerId && discussionProvidersSupported ? { modelProvider: providerId } : {}),
     model: provider && !discussionProvidersSupported ? null : pick.model ?? null
   })
   const groupBlocked = issue ? t('DraftModeSwitch.issueBlocks') : profile ? t('DraftModeSwitch.profileBlocks') : null
 
   const chosen = {
     ...(optionsSupported ? { permissionMode: mode ?? undefined, ...(pick.model ? { model: pick.model } : {}), ...(effort ? { effort } : {}) } : {}),
-    ...(provider ? { modelProvider: provider.id } : {}),
-    ...(!provider && agent && accountPicks[agent] ? { account: accountPicks[agent] } : {}),
+    ...(providerId ? { modelProvider: providerId } : {}),
+    ...(!providerId && agent && accountPicks[agent] ? { account: accountPicks[agent] } : {}),
     ...(profile ? { profileId: profile.id } : {}),
     ...(analysis ? { knowledgeBase: false } : {})
   }
   // A start on a provider spends its plan, not the agent's own quota.
-  const quotaAllows = async (kind: AgentKind) => providerOf(kind) !== null || confirmQuota(kind, modelFor(kind))
+  const quotaAllows = async (kind: AgentKind) => Boolean(providerId) || confirmQuota(kind, modelFor(kind))
   const where = { projectPaths, ...(inWorktree ? { worktree: true } : {}), ...(startBranch ? { branch: startBranch } : {}) }
   // The page is how a chat start begins, as settings choose; a terminal start has its dialog.
   const create = async () => {
     if (!agent || !await quotaAllows(agent)) return null
-    return perform((rpc) => rpc.call('conversations.create', { agent, ...where, ...(deferStart ? { deferStart: true } : {}), ...startOptions(), ...chosen }))
+    return perform((rpc) => rpc.call('conversations.create', { agent, ...where, ...(deferStart ? { deferStart: true, ...(rpc.features.includes('deferred-workspace') ? { deferWorkspace: true } : {}) } : {}), ...startOptions(), ...chosen }))
   }
   // A current core answers at once and fetches the issue behind the open conversation; an older
   // one fetches it and starts the agent before answering, so the page waits.
@@ -287,7 +289,7 @@ export function ConversationDraft() {
                     aria-checked={agent === kind}
                     className="chat-draft-agent"
                     disabled={busy}
-                    onClick={() => setAgent(kind)}
+                    onClick={() => { setAgent(kind); setProviderId(usePreferences.getState().defaultProviders[kind] ?? null); setPicks({}) }}
                   >
                     <AgentIcon agent={kind} />
                     <span>{agentLabel(kind)}</span>
@@ -364,15 +366,15 @@ export function ConversationDraft() {
                 }}
               />
               <div className="chat-options">
-                {imagesSupported && <ChatAddMenu disabled={busy} onAdd={attached.add} />}
+                {(imagesSupported || files.picksFiles) && <ChatAddMenu disabled={busy} onAdd={attached.add} onFiles={files.picksFiles ? files.addPicked : undefined} />}
                 {agent && (
-                  <ProviderPicker agent={agent} value={providerId} disabled={busy || Boolean(profile)} onChange={(next) => {
+                  <ProviderPicker agent={agent} value={providerId} hideWhenLocalOnly disabled={busy || Boolean(profile)} onChange={(next) => {
                     // Models differ between accounts, so what was picked for the old one goes.
                     setProviderId(next)
                     setPicks({})
                   }} />
                 )}
-                {agent && !provider && (
+                {agent && !providerId && (
                   <AccountPicker agent={agent} value={accountPicks[agent] ?? null} disabled={busy} onChange={(next) => {
                     const { [agent]: _previous, ...rest } = accountPicks
                     setAccountPicks(next ? { ...rest, [agent]: next } : rest)
@@ -400,7 +402,7 @@ export function ConversationDraft() {
                     {catalog === null && !provider && <ModelsUnavailableNote agent={agent} />}
                     {catalog && (
                       <ChatModelPicker
-                        models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
+                        models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, suffix: modelMeta(each), efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
                         model={modelId}
                         effort={effort}
                         disabled={busy}

@@ -1,5 +1,5 @@
 import { getLocale, localized, t } from './i18n'
-import { agentDescriptor, type AgentKind, type PullRequestBlocker, type PullRequestEligibility, type PullRequestFailure, type PullRequestProblem, type SourceFailure, type SourceProblem, type TaskStatus } from '@antumi/protocol'
+import { MAX_MEMORY_CHARS, MAX_PENDING_MEMORIES, agentDescriptor, type AgentKind, type MemoryOrigin, type PullRequestBlocker, type PullRequestEligibility, type PullRequestFailure, type PullRequestProblem, type SourceFailure, type SourceProblem, type TaskStatus } from '@antumi/protocol'
 
 export const STATUS_LABEL: Record<TaskStatus, string> = localized(() => ({
   pending: t('labels.pending'),
@@ -20,6 +20,14 @@ export const STATUS_HINT: Record<TaskStatus, string> = localized(() => ({
 export function agentLabel(kind: AgentKind): string {
   return agentDescriptor(kind).label
 }
+
+// Who wrote an entry of an agent's memory: the agent, the user, or the conversation that called it.
+export const MEMORY_ORIGIN_LABEL: Record<MemoryOrigin, string> = localized(() => ({
+  agent: t('labels.memoryOriginAgent'),
+  user: t('labels.memoryOriginUser'),
+  caller: t('labels.memoryOriginCaller'),
+  review: t('labels.memoryOriginReview')
+}))
 
 const SOURCE_FAILURE_TEXT: Record<SourceFailure, string> = localized(() => ({
   'not-configured': t('labels.notConfiguredOrNotSignedIn'),
@@ -98,9 +106,12 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'solution-not-accepted': t('Requirements.acceptRequired'),
   'review-feedback-required': t('Requirements.feedbackRequired'),
   'dsh-cli-missing': t('Readiness.missing'),
-  'dsh-version-incompatible': agentDescriptor('dsh', getLocale()).environment.outdated?.status ?? t('Readiness.incompatible-version'),
+  'dsh-standalone-cli-required': t('environmentText.standaloneCliRequired'),
+  'dsh-version-probe-failed': t('Readiness.probe-failed'),
   'dsh-runtime-install-failed': t('labels.dshRuntimeInstallFailed'),
   'dsh-runtime-missing': t('labels.dshRuntimeMissing'),
+  'squad-read-only-unsupported': t('squad.readOnlyUnsupported'),
+  'agent-read-only-unsupported': t('labels.agentReadOnlyUnsupported'),
   'squad-leader-read-only': t('squad.leaderReadOnly'),
   'squad-developer-required': t('squad.developerRequired'),
   'squad-member-duplicate': t('squad.memberDuplicate'),
@@ -156,7 +167,11 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'delegation-open': t('labels.delegationOpen'),
   'delegation-dirty': t('labels.delegationDirty'),
   'delegation-worktree-unavailable': t('labels.delegationWorktreeUnavailable'),
+  'agent-call-writing': t('labels.memberIsEditingHere'),
   'agent-call-resume-worktree': t('labels.worktreeCallNotResumable'),
+  'agent-call-redirect-not-running': t('labels.redirectNotRunning'),
+  'agent-call-redirect-read-only': t('labels.redirectReadOnly'),
+  'agent-call-redirect-parent-gone': t('labels.redirectParentGone'),
   'worktree-not-git': t('labels.eachProjectMustBeAGitRepositoryTo'),
   'worktree-locked': t('labels.lockedWithGitWorktreeLock'),
   'worktree-unreadable': t('labels.cannotReadItsGitStatus'),
@@ -192,7 +207,9 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'command-needs-shell': t('labels.thisWindowsCommandRequiresCmdAntumiStartsAgents'),
   'run-in-progress': t('labels.taskIsStartingPleaseWait'),
   'task-not-found': t('labels.taskNotFound'),
-  'session-not-found': t('labels.conversationNoLongerExists'),
+  'session-not-found': t('ChatDelivery.agentGone'),
+  'delegation-delivery-state-changed': t('DelegationDelivery.stateChanged'),
+  'chat-process-running': t('ChatDelivery.alreadyRunning'),
   'conversation-not-found': t('labels.conversationNotFound'),
   'conversation-running': t('labels.thisConversationSAgentIsStartingTryAgain'),
   'conversation-preparing': t('labels.theIssueIsStillBeingFetched'),
@@ -212,6 +229,10 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'skills-unavailable': t('labels.thisCoreHasNoSkillsLibrary'),
   'skills-invalid-url': t('labels.onlyHttpsGitRepositoryUrlsAreAccepted'),
   'skills-already-installed': t('labels.thisRepositoryIsAlreadyInstalled'),
+  'cc-switch-not-found': t('CcSwitchImport.notFound'),
+  'cc-switch-read-failed': t('CcSwitchImport.readFailed'),
+  'cc-switch-preview-expired': t('CcSwitchImport.expired'),
+  'cc-switch-selection-invalid': t('CcSwitchImport.invalidSelection'),
   'skills-none-found': t('labels.noUsableSkillsFoundSkillsNameSkillMd'),
   'skills-search-failed': t('labels.skillMarketSearchFailed'),
   'skills-unknown': t('labels.skillRepositoryNotFound'),
@@ -243,6 +264,8 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'chat-not-running': t('labels.thisConversationSAgentIsNotRunningIn'),
   'chat-session': t('labels.thisIsNotATerminalPanelShellAnd'),
   'chat-start-timeout': t('labels.agentStartupTimedOut'),
+  'chat-start-cancelled': t('labels.agentStartupCancelled'),
+  'chat-stop-timeout': t('labels.agentStopTimedOut'),
   'daemon-outdated': t('labels.runningDaemonIsTooOldForChatRestart'),
   'stage-not-found': t('labels.earlierChatHistoryNotFound'),
   'chat-option-invalid': t('labels.thisOptionIsUnavailableHere'),
@@ -272,6 +295,7 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'task-redone': t('labels.aSuccessorTaskAlreadyContinuesThisTaskIt'),
   'task-conversation': t('labels.thisConversationBelongsToATaskContinueFrom'),
   'managed-workspace': t('labels.conversationsWithoutAProjectRunInAntumiS'),
+  'conversation-project-fixed': t('labels.conversationProjectFixed'),
   'chat-unavailable': t('labels.thisCoreDoesNotSupportChat'),
   'dependencies-unfinished': t('labels.dependenciesAreUnfinishedOnlyPlanningIsAvailable'),
   'already-scheduled': t('labels.thisTaskIsAlreadyScheduled'),
@@ -307,12 +331,25 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'usage-limit-settled': t('labels.thisQuotaLimitEventIsAlreadySettled'),
   'usage-limit-busy': t('labels.retryingPleaseWait'),
   'usage-limit-not-found': t('labels.quotaLimitRecordNotFound'),
-  'usage-limit-retry-failed': t('labels.retryCouldNotResume')
+  'usage-limit-retry-failed': t('labels.retryCouldNotResume'),
+  'invalid-proxy-url': t('labels.invalidProxyUrl'),
+  'unsupported-protocol': t('labels.unsupportedProxyProtocol'),
+  'agent-proxy-unavailable': t('labels.agentProxyUnavailable'),
+  // An agent's memory: core's own words are written for the agent that hit the limit.
+  'memory-full': t('labels.memoryFull'),
+  'memory-pending-full': t('labels.memoryPendingFull', { count: MAX_PENDING_MEMORIES }),
+  'memory-too-long': t('labels.memoryTooLong', { count: MAX_MEMORY_CHARS }),
+  'memory-secret': t('labels.memorySecret'),
+  'memory-off': t('labels.memoryOff'),
+  'memory-not-found': t('labels.memoryNotFound'),
+  'memory-forget-held': t('labels.memoryForgetHeld'),
+  'memory-project-unreadable': t('labels.memoryProjectUnreadable')
 }))
 
 // Reasons whose message says what went wrong in the agent's own words, kept after the summary.
 const REASON_WITH_DETAIL: Record<string, string> = localized(() => ({
   'channel-project-not-recent': t('labels.channelProjectNotRecent'),
+  'channel-wecom-duplicate': t('labels.channelWecomDuplicate'),
   'channel-credential-invalid': t('labels.channelCredentialInvalid'),
   'pull-request-cut-loose-open': t('PullRequest.cutLooseOpen'),
   'skills-none-found': t('labels.noUsableSkillsFoundSkillsNameSkillMd'),
@@ -389,4 +426,28 @@ export function agoText(ms: number, now = Date.now()): string {
   const date = new Date(ms)
   const day = t('SourceInboxView.monthAndDay', { value1: date.getMonth() + 1, value2: date.getDate() })
   return date.getFullYear() === new Date(now).getFullYear() ? day : t('SourceInboxView._1782', { value1: date.getFullYear(), day: day })
+}
+
+export function channelProblemText(error: string): string {
+  switch (error) {
+    case 'channel-delivery-timeout': return t('AgentChannels.deliveryTimeout')
+    case 'channel-delivery-unconfirmed': return t('AgentChannels.deliveryUnconfirmed')
+    case 'channel-delivery-refused': return t('AgentChannels.deliveryRefused')
+    case 'channel-delivery-rate-limited': return t('AgentChannels.deliveryRateLimited')
+    case 'channel-delivery-offline': return t('AgentChannels.deliveryOffline')
+    case 'channel-delivery-no-token': return t('AgentChannels.deliveryNoToken')
+    case 'channel-connector-start-failed': return t('AgentChannels.connectorStartFailed')
+    case 'wecom-invalid-credentials': return t('AgentChannels.wecom-invalid-credentials')
+    case 'wecom-auth-timeout': return t('AgentChannels.wecom-auth-timeout')
+    case 'wecom-connection-replaced': return t('AgentChannels.wecom-connection-replaced')
+    case 'wecom-access-revoked': return t('AgentChannels.wecom-access-revoked')
+    case 'wecom-delivery-expired': return t('AgentChannels.wecom-delivery-expired')
+    case 'wecom-stream-expired': return t('AgentChannels.wecom-stream-expired')
+    case 'wecom-rate-limit': return t('AgentChannels.wecom-rate-limit')
+    case 'wecom-offline': return t('AgentChannels.wecom-offline')
+    case 'wecom-unconfirmed': return t('AgentChannels.wecom-unconfirmed')
+    case 'wecom-invalid-delivery': return t('AgentChannels.wecom-invalid-delivery')
+    case 'wecom-rejected': return t('AgentChannels.wecom-rejected')
+    default: return error
+  }
 }

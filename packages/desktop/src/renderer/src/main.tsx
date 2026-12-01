@@ -13,6 +13,9 @@ import { startPanelWindowHost } from './panel-window-host'
 import { startPanelWindowPage, thisPanelKind } from './panel-window-page'
 import { PanelWindow } from './components/PanelWindow'
 import { ConfirmDialog } from './components/ConfirmDialog'
+import { ContactAuthorDialog } from './components/ContactAuthor'
+import { WindowErrorBoundary } from './components/WindowErrorBoundary'
+import { ServerFolderDialog } from './components/ServerFolderDialog'
 import { SettingsPage } from './components/SettingsPage'
 import { applyTitleBar } from './desktop-bridge'
 import { startInboxSeen } from './inbox-news'
@@ -29,6 +32,7 @@ const popup = location.hash === '#request-popup'
 const panelKind = thisPanelKind()
 const settingsPreview = import.meta.env.DEV && location.hash === '#settings'
 if (settingsPreview) useCore.setState({ settingsOpen: true, settingsSection: 'appearance' })
+if (window.antumi?.platform) document.documentElement.dataset.platform = window.antumi.platform
 
 startUiLanguage()
 followPreferences()
@@ -66,7 +70,11 @@ if (!root) {
 }
 createRoot(root).render(
   <StrictMode>
-    {settingsPreview ? <div className="app"><SettingsPage /></div> : popup ? <RequestPopup /> : panelKind ? <PanelWindow kind={panelKind} /> : <App />}
-    <ConfirmDialog />
+    <WindowErrorBoundary>
+      {settingsPreview ? <div className="app"><SettingsPage /></div> : popup ? <RequestPopup /> : panelKind ? <PanelWindow kind={panelKind} /> : <App />}
+      <ConfirmDialog />
+      <ServerFolderDialog />
+    </WindowErrorBoundary>
+    <ContactAuthorDialog />
   </StrictMode>
 )

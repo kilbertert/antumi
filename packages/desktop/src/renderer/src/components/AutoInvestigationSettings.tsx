@@ -1,18 +1,21 @@
+import { SupportActions } from './ContactAuthor'
 import { useEffect, useId, useRef, useState } from 'react'
-import { AgentKind, AutoInvestigationConfig, ChatPermissionMode, agentDescriptor, type AutoInvestigationInfo, type AutoInvestigationRun, type ChatCatalog } from '@antumi/protocol'
+import { AgentKind, AutoInvestigationConfig, ChatPermissionMode, DEFAULT_INVESTIGATION_PROMPT, agentDescriptor, type AutoInvestigationInfo, type AutoInvestigationRun } from '@antumi/protocol'
 import { t, getLocale } from '../i18n'
 import { perform, selectConversation, useCore } from '../core-store'
 import { useInstalledAgents } from '../installed-agents'
 import { useOccludesBrowser } from '../browser-occlusion'
 import { agentLabel } from '../labels'
-import { resolveModel } from '../agent-models'
+import { resolveModel, useProviderCatalog } from '../agent-models'
 import { AgentModelPicker } from './AgentModelPicker'
-import { modeOptions, modeTone, startModes } from './ChatOptionsBar'
+import { effortLabel, modeLabel, modeOptions, modeTone, startModes, useAgentBackend } from './ChatOptionsBar'
 import { ChatPicker } from './ChatPicker'
 import { ProjectPicker } from './ProjectPicker'
+import { setPreference, usePreferences } from '../preferences'
 import { ProviderPicker } from './ProviderPicker'
-import { Toggle } from './SettingsControls'
-import { CloseIcon } from './icons'
+import { SettingsRow, Toggle } from './SettingsControls'
+import { SourceFixStatus } from './SourceFixStatus'
+import { AgentIcon, BoltIcon, ChevronRightIcon, CloseIcon } from './icons'
 
 const REASONS = {
   'daily-limit': 'AutoInvestigation.dailyLimitReached', 'agent-capacity': 'AutoInvestigation.capacity',
@@ -20,7 +23,7 @@ const REASONS = {
   'quota-exhausted': 'AutoInvestigation.quota', 'delivery-uncertain': 'AutoInvestigation.uncertain',
   'storage-failed': 'AutoInvestigation.storageFailed', 'user-input': 'AutoInvestigation.userInput',
   'already-handled': 'AutoInvestigation.alreadyHandled', 'conversation-deleted': 'AutoInvestigation.deleted',
-  'agent-exited': 'AutoInvestigation.exited'
+  'agent-exited': 'AutoInvestigation.exited', 'user-stopped': 'AutoInvestigation.stopped'
 } as const
 export function autoInvestigationReason(reason: string | null, message: string | null = null): string | null {
   if (!reason) return null
@@ -85,11 +88,12 @@ export function AutoInvestigationHistory({ provider, instance, onClose }: { prov
   return <dialog ref={dialog} className="auto-investigation-history" onCancel={(event) => { event.preventDefault(); onClose() }}>
     <header className="auto-investigation-history-header"><h3>{t('AutoInvestigation.history')}</h3><div className="toolbar"><button type="button" className="button ghost" disabled={busy} onClick={() => void load()}>{t('AutoInvestigation.refresh')}</button><button type="button" className="tool-button" aria-label={t('AutoInvestigation.close')} onClick={onClose}><CloseIcon /></button></div></header>
     <div className="auto-investigation-history-body">
-      {error && <p role="alert">{error} <button type="button" className="link-button" onClick={() => void load()}>{t('AutoInvestigation.retry')}</button></p>}
+      {error && <p role="alert">{error}<SupportActions error={error} /> <button type="button" className="link-button" onClick={() => void load()}>{t('AutoInvestigation.retry')}</button></p>}
       {items.length === 0 && !busy && !error && <p className="muted">{t('AutoInvestigation.empty')}</p>}
       {items.map((item) => <article key={item.id} className="auto-investigation-record">
         <div><a href={item.url} target="_blank" rel="noreferrer">{item.key}</a><span className="muted">{autoInvestigationStatus(item.status)}</span><time className="muted">{new Date(item.createdAt).toLocaleString(getLocale())}</time></div>
         <strong>{item.title}</strong>
+        {item.fix && <SourceFixStatus info={item.fix} />}
         {item.reason && <p className="muted">{autoInvestigationReason(item.reason, item.message)}</p>}
         <div className="toolbar">
           {item.conversationId && item.reason !== 'conversation-deleted' && <button type="button" className="button" onClick={() => { onClose(); selectConversation(item.conversationId!) }}>{t('AutoInvestigation.openConversation')}</button>}
@@ -103,6 +107,76 @@ export function AutoInvestigationHistory({ provider, instance, onClose }: { prov
   </dialog>
 }
 
+type CoordinatorConfig = Pick<AutoInvestigationConfig, 'agent' | 'modelProvider' | 'model' | 'effort' | 'permissionMode'>
+
+function CoordinatorDialog({ choice, installed, catalog, onChange, onClose, onApply }: {
+  choice: CoordinatorConfig
+  installed: readonly AgentKind[]
+  catalog: ReturnType<typeof useProviderCatalog>
+  onChange: (choice: CoordinatorConfig) => void
+  onClose: () => void
+  onApply: () => void
+}) {
+  const titleId = useId()
+  const dialog = useRef<HTMLDialogElement>(null)
+  const providerChanged = useRef(false)
+  const backend = useAgentBackend(choice.agent)
+  useOccludesBrowser()
+  useEffect(() => {
+    const element = dialog.current
+    element?.showModal()
+    return () => element?.close()
+  }, [])
+  const { agent } = choice
+  const descriptor = agent ? agentDescriptor(agent) : null
+  const mode = choice.permissionMode ?? descriptor?.discussionMode
+  const modes = agent ? startModes(agent, resolveModel(catalog, choice).model, backend) : []
+  const close = () => { dialog.current?.close(); onClose() }
+  return <dialog ref={dialog} className="modal source-coordinator-dialog" aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); close() }}>
+    <form className="modal-body" onSubmit={(event) => {
+      event.preventDefault()
+      if (!agent) return
+      if (providerChanged.current) setPreference('defaultProviders', { ...usePreferences.getState().defaultProviders, [agent]: choice.modelProvider ?? null })
+      dialog.current?.close()
+      onApply()
+    }}>
+      <header className="modal-header"><h2 id={titleId}>{t('SourceAutomation.configureCoordinator')}</h2><button type="button" className="icon-button modal-close" aria-label={t('BackdropPicker.close')} onClick={close}><CloseIcon /></button></header>
+      <div className="source-coordinator-fields">
+        <div className="modal-field">
+          <span className="modal-label">{t('SourceFix.coordinator')}</span>
+          <ChatPicker size="field" placement="below" label={t('SourceFix.coordinator')} placeholder={t('AutoInvestigation.chooseAgent')} value={agent ?? ''} options={[...new Set([...installed, ...(agent ? [agent] : [])])].map((item) => ({ value: item, label: agentLabel(item), icon: <AgentIcon agent={item} /> }))} onChange={(value) => {
+            const next = AgentKind.safeParse(value)
+            if (!next.success || next.data === agent) return
+            providerChanged.current = false
+            onChange({ agent: next.data, modelProvider: usePreferences.getState().defaultProviders[next.data] ?? undefined })
+          }} />
+        </div>
+        {agent && descriptor && descriptor.capabilities.modelProviders.length > 0 && <div className="modal-field">
+          <span className="modal-label">{t('ProviderPicker.provider')}</span>
+          <ProviderPicker size="field" placement="below" agent={agent} value={choice.modelProvider ?? null} remember={false} onChange={(value) => {
+            if (value === (choice.modelProvider ?? null)) return
+            providerChanged.current = true
+            onChange({ ...choice, modelProvider: value ?? undefined, model: undefined, effort: undefined })
+          }} />
+        </div>}
+        {agent && <div className="modal-field">
+          <span className="modal-label">{t('AgentModelPicker.model')}</span>
+          <AgentModelPicker size="field" catalog={catalog} choice={choice} onChange={(model) => onChange({ ...choice, model: model.model, effort: model.effort })} />
+        </div>}
+        {agent && mode && <div className="modal-field">
+          <span className="modal-label">{t('ChatHandoff.permissionMode')}</span>
+          <ChatPicker size="field" placement="below" label={t('ChatHandoff.permissionMode')} placeholder={t('ChatHandoff.permissionMode')} value={mode} options={modeOptions(agent, modes.includes(mode) ? modes : [mode, ...modes], modes)} tone={modeTone(mode)} onChange={(value) => {
+            const next = ChatPermissionMode.safeParse(value)
+            if (next.success) onChange({ ...choice, permissionMode: next.data })
+          }} />
+        </div>}
+      </div>
+      {agent && <p className="settings-field-hint">{t('AutoInvestigation.modeHint')}</p>}
+      <footer className="modal-footer"><button type="button" className="button ghost" onClick={close}>{t('ChatCommandSettings.cancel')}</button><button type="submit" className="button primary" disabled={!agent}>{t('SourceAutomation.applyCoordinator')}</button></footer>
+    </form>
+  </dialog>
+}
+
 export function AutoInvestigationSettings({ provider, instance, info, connected }: { provider: string; instance: string; info: AutoInvestigationInfo | undefined; connected: boolean }) {
   const id = useId()
   const rpc = useCore((s) => s.rpc)
@@ -111,25 +185,31 @@ export function AutoInvestigationSettings({ provider, instance, info, connected 
   const [draft, setDraft] = useState(saved)
   const [busy, setBusy] = useState(false)
   const [history, setHistory] = useState(false)
-  const [catalog, setCatalog] = useState<ChatCatalog | null>()
+  const [editing, setEditing] = useState<CoordinatorConfig | null>(null)
+  const selected = editing ?? draft
+  const catalog = useProviderCatalog(selected.agent, selected.modelProvider, draft.enabled && rpc?.features.includes('source-auto-investigation'))
+  const providerName = useCore((state) => state.modelProviders.find((entry) => entry.id === draft.modelProvider)?.name)
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved)
   const savedKey = JSON.stringify(saved)
   const lastSaved = useRef(savedKey)
   useEffect(() => {
     if (lastSaved.current !== savedKey) { lastSaved.current = savedKey; setDraft(saved) }
   }, [savedKey])
-  useEffect(() => {
-    if (!rpc || !draft.agent) { setCatalog(null); return }
-    let live = true
-    setCatalog(undefined)
-    rpc.call('conversations.chatCatalog', { agent: draft.agent, ...(draft.modelProvider ? { modelProvider: draft.modelProvider } : {}) })
-      .then((value) => { if (live) setCatalog(value) }, () => { if (live) setCatalog(null) })
-    return () => { live = false }
-  }, [rpc, draft.agent, draft.modelProvider])
   if (!rpc?.features.includes('source-auto-investigation')) return null
   // Unpicked, it only reads, as it did before the mode could be picked.
-  const mode = draft.agent ? draft.permissionMode ?? agentDescriptor(draft.agent).discussionMode : null
-  const modes = draft.agent ? startModes(draft.agent, resolveModel(catalog, { model: draft.model }).model) : []
+  const autoFix = draft.autoFix ?? { enabled: false }
+  const tasksSupported = rpc.features.includes('source-hub-tasks')
+  const coordinator = draft.agent ? agentDescriptor(draft.agent) : null
+  const model = resolveModel(selected.agent === draft.agent && selected.modelProvider === draft.modelProvider ? catalog : null, draft)
+  const coordinatorSummary = draft.agent && coordinator ? [
+    agentLabel(draft.agent),
+    coordinator.capabilities.modelProviders.length > 0 && (draft.modelProvider ? providerName ?? t('ProviderPicker.unavailable') : t('ProviderPicker.ownAccount', { value1: agentLabel(draft.agent) })),
+    model.model?.label ?? draft.model,
+    model.effort && effortLabel(model.effort),
+    modeLabel(draft.agent, draft.permissionMode ?? coordinator.discussionMode)
+  ].filter(Boolean).join(' · ') : t('AutoInvestigation.chooseAgent')
+  // An empty note is the default prompt, shown so it can be edited from.
+  const prompt = draft.note || DEFAULT_INVESTIGATION_PROMPT[getLocale()]
   const save = async () => {
     setBusy(true)
     const result = await perform((client) => client.call('sources.saveAutoInvestigation', { provider, instance, config: draft }))
@@ -139,30 +219,41 @@ export function AutoInvestigationSettings({ provider, instance, info, connected 
     }
     setBusy(false)
   }
-  return <section className="auto-investigation-settings">
-    <div className="auto-investigation-heading"><Toggle labelId={id} checked={draft.enabled} disabled={busy} onChange={(enabled) => setDraft((known) => ({ ...known, enabled, agent: known.agent ?? installed[0] ?? null }))} /><span id={id} className="settings-field-label">{t('AutoInvestigation.title')}</span></div>
-    <p className="settings-field-hint">{t('AutoInvestigation.hint')}</p>
+  return <section className="auto-investigation-settings source-automation-settings" aria-labelledby={id}>
+    <header className="source-automation-header">
+      <div><h3 id={id} className="source-settings-title"><BoltIcon />{t('AutoInvestigation.title')}</h3><p className="settings-field-hint">{t('AutoInvestigation.hint')}</p></div>
+      <div className="source-automation-actions"><button type="button" className="link-button" onClick={() => setHistory(true)}>{t('AutoInvestigation.history')}</button><Toggle labelId={id} checked={draft.enabled} disabled={busy} onChange={(enabled) => setDraft((known) => ({ ...known, enabled, agent: known.agent ?? installed[0] ?? null }))} /></div>
+    </header>
     {draft.enabled && <>
-      <div className="settings-field"><span className="settings-field-label">{t('AutoInvestigation.projects')}</span><ProjectPicker projects={draft.projectPaths.map((path) => ({ path, worktreePath: null }))} onChange={(projectPaths) => setDraft((known) => ({ ...known, projectPaths }))} locked={busy} /></div>
-      <div className="auto-investigation-options">
-        <ChatPicker size="field" label="Agent" placeholder={t('AutoInvestigation.chooseAgent')} value={draft.agent ?? ''} options={[...new Set([...installed, ...(draft.agent ? [draft.agent] : [])])].map((agent) => ({ value: agent, label: agentLabel(agent) }))} disabled={busy} onChange={(value) => {
-          const next = AgentKind.safeParse(value)
-          if (next.success) setDraft((known) => ({ ...known, agent: next.data, model: undefined, effort: undefined, modelProvider: undefined, permissionMode: undefined }))
-        }} />
-        {draft.agent && <ProviderPicker size="field" agent={draft.agent} value={draft.modelProvider ?? null} disabled={busy} onChange={(value) => setDraft((known) => ({ ...known, modelProvider: value ?? undefined, model: undefined, effort: undefined }))} />}
-        <AgentModelPicker size="field" catalog={catalog} choice={{ model: draft.model, effort: draft.effort }} disabled={busy} onChange={(choice) => setDraft((known) => ({ ...known, model: choice.model, effort: choice.effort }))} />
-        {draft.agent && mode && <ChatPicker size="field" label={t('ChatHandoff.permissionMode')} placeholder={t('ChatHandoff.permissionMode')} value={mode} options={modeOptions(draft.agent, modes.includes(mode) ? modes : [mode, ...modes], modes)} tone={modeTone(mode)} disabled={busy} onChange={(value) => {
-          const next = ChatPermissionMode.safeParse(value)
-          if (next.success) setDraft((known) => ({ ...known, permissionMode: next.data }))
-        }} />}
+      <ol className="source-automation-flow" aria-label={t('SourceAutomation.flow')}>
+        {(autoFix.enabled ? ['SourceAutomation.analyze', 'SourceAutomation.task', 'SourceAutomation.check', 'SourceAutomation.pr'] as const : ['SourceAutomation.analyze', 'SourceAutomation.findings'] as const).map((step) => <li key={step}><ChevronRightIcon /><span>{t(step)}</span></li>)}
+      </ol>
+      <div className="source-automation-controls">
+        <SettingsRow label={t('SourceFix.coordinator')} description={t(autoFix.enabled ? 'SourceFix.coordinatorHint' : 'SourceAutomation.agentHint')} control={() => (
+          <div className="source-coordinator-summary">
+            <span>{coordinatorSummary}</span>
+            <button type="button" className="button" aria-haspopup="dialog" aria-label={t('SourceAutomation.configureCoordinator')} disabled={busy} onClick={() => setEditing({ agent: draft.agent, modelProvider: draft.modelProvider, model: draft.model, effort: draft.effort, permissionMode: draft.permissionMode })}>{t('SourceAutomation.configure')}</button>
+          </div>
+        )} />
+        {tasksSupported && <SettingsRow label={t('SourceFix.enable')} description={t('SourceFix.enableHint')} control={(labelId) => <Toggle labelId={labelId} checked={autoFix.enabled} disabled={busy} onChange={(enabled) => setDraft((known) => ({ ...known, autoFix: { enabled } }))} />} />}
       </div>
-      <p className="settings-field-hint">{t('AutoInvestigation.modeHint')}</p>
-      <div className="settings-field"><label className="settings-field-label" htmlFor={`${id}-note`}>{t('AutoInvestigation.note')}</label><textarea id={`${id}-note`} className="input settings-textarea" rows={3} maxLength={100000} value={draft.note} onChange={(event) => setDraft((known) => ({ ...known, note: event.target.value }))} /></div>
-      <div className="settings-field"><label className="settings-field-label" htmlFor={`${id}-limit`}>{t('AutoInvestigation.limit')}</label><input id={`${id}-limit`} className="input auto-investigation-limit" type="number" min={1} max={100} value={draft.dailyLimit} onChange={(event) => { const value = Number(event.target.value); setDraft((known) => ({ ...known, dailyLimit: value })) }} /></div>
+      <div className="settings-field"><span className="settings-field-label">{t(autoFix.enabled ? 'SourceFix.projects' : 'AutoInvestigation.projects')}</span>{autoFix.enabled && <p className="settings-field-hint">{t('SourceAutomation.projectsHint')}</p>}<ProjectPicker projects={draft.projectPaths.map((path) => ({ path, worktreePath: null }))} onChange={(projectPaths) => setDraft((known) => ({ ...known, projectPaths }))} locked={busy} /></div>
+      <div className="settings-field">
+        <div className="source-automation-prompt-head"><label className="settings-field-label" htmlFor={`${id}-note`}>{t('AutoInvestigation.note')}</label>{draft.note && <button type="button" className="link-button" disabled={busy} onClick={() => setDraft((known) => ({ ...known, note: '' }))}>{t('AutoInvestigation.noteReset')}</button>}</div>
+        <p className="settings-field-hint">{t('AutoInvestigation.noteHint')}</p>
+        <textarea id={`${id}-note`} className="input settings-textarea" rows={6} maxLength={100000} value={prompt} disabled={busy} onChange={(event) => setDraft((known) => ({ ...known, note: event.target.value === DEFAULT_INVESTIGATION_PROMPT[getLocale()] ? '' : event.target.value }))} />
+      </div>
+      <div className="source-automation-limits" role="group" aria-label={t('SourceAutomation.limits')}>
+        <label className="source-automation-limit"><span className="settings-field-label">{t('AutoInvestigation.limit')}</span><span className="source-automation-number"><input className="input" type="number" inputMode="numeric" aria-label={t('AutoInvestigation.limit')} min={1} max={100} value={draft.dailyLimit} disabled={busy} onChange={(event) => { const dailyLimit = Number(event.target.value); setDraft((known) => ({ ...known, dailyLimit })) }} /><span>{t('SourceAutomation.perDay')}</span></span></label>
+      </div>
       {!connected && <p className="settings-field-hint">{t('AutoInvestigation.connectionHint')}</p>}
     </>}
     {info && <AutoInvestigationSummary info={info} />}
-    <div className="settings-form-footer"><button type="button" className="button ghost" onClick={() => setHistory(true)}>{t('AutoInvestigation.history')}</button><button type="button" className="button" disabled={busy || !dirty || !Number.isInteger(draft.dailyLimit) || draft.dailyLimit < 1 || draft.dailyLimit > 100 || (draft.enabled && (!draft.agent || !draft.projectPaths.length))} onClick={() => void save()}>{busy ? t('AutoInvestigation.saving') : t('AutoInvestigation.save')}</button></div>
+    <div className="settings-form-footer source-automation-footer">{dirty && <span className="settings-field-hint" role="status">{t('SourceAutomation.unsaved')}</span>}<button type="button" className="button primary" disabled={busy || !dirty || !Number.isInteger(draft.dailyLimit) || draft.dailyLimit < 1 || draft.dailyLimit > 100 || (draft.enabled && (!draft.agent || (!autoFix.enabled && !draft.projectPaths.length)))} onClick={() => void save()}>{busy ? t('AutoInvestigation.saving') : t('AutoInvestigation.save')}</button></div>
     {history && <AutoInvestigationHistory provider={provider} instance={instance} onClose={() => setHistory(false)} />}
+    {editing && <CoordinatorDialog choice={editing} installed={installed} catalog={catalog} onChange={setEditing} onClose={() => setEditing(null)} onApply={() => {
+      setDraft((known) => ({ ...known, ...editing }))
+      setEditing(null)
+    }} />}
   </section>
 }

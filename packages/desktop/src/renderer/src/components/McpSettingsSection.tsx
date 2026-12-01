@@ -1,3 +1,4 @@
+import { SupportActions } from './ContactAuthor'
 import { localized, t, tr } from '../i18n'
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import { AGENT_KINDS, agentDescriptor, McpServerName, sameMcpTarget, type AgentKind, type McpImportCandidate, type McpProbe, type McpServer, type McpServerInput } from '@antumi/protocol'
@@ -205,7 +206,7 @@ function ProbeResult({ probe }: { probe: McpProbe | 'running' | 'unavailable' })
   if (!probe.ok) {
     return (
       <div className="mcp-probe" data-ok="false">
-        <p className="settings-status" role="status">{tr('McpSettingsSection.connectionFailed', { value1: probe.error })}</p>
+        <p className="settings-status" role="status">{tr('McpSettingsSection.connectionFailed', { value1: probe.error })}<SupportActions error={probe.error ?? t('McpSettingsSection.connectionFailed', { value1: '' })} /></p>
         {probe.stderr && <pre className="mcp-probe-output">{probe.stderr}</pre>}
       </div>
     )
@@ -268,7 +269,7 @@ function ServerRow({ server, probe, onProbe, onEdit }: { server: McpServer; prob
   )
 }
 
-const SOURCE_TEXT: Record<AgentKind, string> = localized(() => ({ claude: '~/.claude.json', codex: t('McpSettingsSection.codexConfigToml'), cursor: '~/.cursor/mcp.json', opencode: 'opencode.json', pi: '~/.pi/agent/mcp.json', dsh: '~/.dsh/profiles/antumi/cordis.patch.yml', antigravity: '~/.gemini/config/mcp_config.json', zcode: '~/.zcode/cli/config.json', kimi: '~/.kimi-code/mcp.json', gemini: '~/.gemini/settings.json', codebuddy: '~/.codebuddy/.mcp.json', codearts: '~/.codeartsdoer/codearts_cli.json' }))
+const SOURCE_TEXT: Record<AgentKind, string> = localized(() => ({ claude: '~/.claude.json', codex: t('McpSettingsSection.codexConfigToml'), cursor: '~/.cursor/mcp.json', opencode: 'opencode.json', pi: '~/.pi/agent/mcp.json', dsh: '~/.dsh/profiles/antumi/cordis.patch.yml', antigravity: '~/.gemini/config/mcp_config.json', zcode: '~/.zcode/cli/config.json', kimi: '~/.kimi-code/mcp.json', gemini: '~/.gemini/settings.json', codebuddy: '~/.codebuddy/.mcp.json', codearts: '~/.codeartsdoer/codearts_cli.json', trae: '~/.trae/traecli.toml' }))
 
 // Servers the agents have in their own configuration, taken in under names the user can change.
 // Each goes to the chosen agents but the one it came from, which loads it already.
@@ -311,7 +312,7 @@ function ImportPanel({ onDone }: { onDone: (imported: string[]) => void }) {
   return (
     <SettingsGroup title={t('McpSettingsSection.importFromClaudeCodexCursor')} icon={<DownloadIcon />}>
     <div className="chat-command-form">
-      {failed ? <div className="settings-loading" role="status"><p>{t('McpSettingsSection.importFailed')}</p><button type="button" className="button" onClick={() => void load()}>{t('AppUpdate.retry')}</button></div> : candidates === null ? <p className="settings-empty" role="status">{t('McpSettingsSection.readingAgentConfigurations')}</p> : candidates.length === 0 ? <SettingsEmptyState icon={<PlugIcon />} title={t('McpSettingsSection.noImportTitle')} actions={<button type="button" className="button" onClick={() => void load()}>{t('AppUpdate.retry')}</button>}>{t('McpSettingsSection.noMcpServersInAnyAgentSUser')}</SettingsEmptyState> : (
+      {failed ? <div className="settings-loading" role="status"><p>{t('McpSettingsSection.importFailed')}<SupportActions error={t('McpSettingsSection.importFailed')} /></p><button type="button" className="button" onClick={() => void load()}>{t('AppUpdate.retry')}</button></div> : candidates === null ? <p className="settings-empty" role="status">{t('McpSettingsSection.readingAgentConfigurations')}</p> : candidates.length === 0 ? <SettingsEmptyState icon={<PlugIcon />} title={t('McpSettingsSection.noImportTitle')} actions={<button type="button" className="button" onClick={() => void load()}>{t('AppUpdate.retry')}</button>}>{t('McpSettingsSection.noMcpServersInAnyAgentSUser')}</SettingsEmptyState> : (
         <ul className="settings-project-list">
           {candidates.map((candidate) => {
             const key = keyOf(candidate)

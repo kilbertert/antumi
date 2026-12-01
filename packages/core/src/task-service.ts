@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto'
+import type { TaskReviewNotice } from '@antumi/protocol'
+import type { TaskCreationLink, TaskWriteLink } from './task-store'
 import type { AgentProfile } from '@antumi/protocol'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -34,6 +37,7 @@ import {
   type RepoStartOptions,
   type RpcParsedParams,
   type SourceSnapshot,
+  type SourceTaskProposal,
   type Task,
   type TaskChannelSource,
   type TaskLaunchOptions,
@@ -58,7 +62,7 @@ import type { WorktreeSetup } from './worktree-setup'
 import { normalizeRepoPath, prepareRefineWorkspace, prepareWorkspace, projectHead, removePlanningCheckouts, restartBranches, startOptions, withKnownWorktrees } from './workspace'
 import { FREED_ATTACHMENT_GRACE_MS, type AttachmentSweeper } from './attachment-sweep'
 
-export type TaskEvent = { type: 'changed'; task: Task; sourceOnly?: boolean } | { type: 'deleted'; id: string }
+export type TaskEvent = { type: 'changed'; task: Task; sourceOnly?: boolean; reviewNotice?: TaskReviewNotice } | { type: 'deleted'; id: string }
 
 // English words for a title's branch, from the task's agent; null when it gave none.
 // modelProvider: the one the task's agent runs on, which names the branch too.
@@ -68,7 +72,7 @@ export type BranchNamer = (agent: AgentKind, title: string, modelProvider: strin
 const SLUG_WAIT_MS = 10_000
 
 // What a task needs of its chat.
-export type TaskConversations = Pick<ConversationService, 'startForTask' | 'send' | 'markUnattended' | 'savePlan' | 'stopForTask' | 'deleteForTask' | 'get' | 'runUsage' | 'capacityAvailable' | 'validateStartOptions' | 'unattendedStartMode'>
+export type TaskConversations = Pick<ConversationService, 'startForTask' | 'send' | 'markUnattended' | 'savePlan' | 'stopForTask' | 'deleteForTask' | 'get' | 'runUsage' | 'capacityAvailable' | 'validateStartOptions' | 'pickedProvider' | 'unattendedStartMode'>
 
 export type TaskSquads = {
   preparing(id: string): boolean
@@ -81,6 +85,14 @@ export type TaskSquads = {
   awaiting(id: string): boolean
 }
 
+type TaskDraftSource = {
+  source: TaskSource
+  snapshot: SourceSnapshot
+  repos: SourceTaskProposal['repos']
+  check(): void
+  link: TaskCreationLink
+}
+
 export class TaskService {
   private sourcePrompt: ((task: Task, conversationId: string, text: string) => Promise<{ text: string; ref?: string }>) | null = null
   setSourcePrompt(enrich: (task: Task, conversationId: string, text: string) => Promise<{ text: string; ref?: string }>): void { this.sourcePrompt = enrich }
@@ -91,6 +103,13 @@ export class TaskService {
 
   private squads: TaskSquads | null = null
   setSquads(squads: TaskSquads): void { this.squads = squads }
+  // Told of every status change, after it is saved; it must not throw or block (source writeback).
+  private statusListener: ((before: Task, after: Task) => void) | undefined
+  setStatusListener(listener: (before: Task, after: Task) => void): void { this.statusListener = listener }
+  // What else is to be saved with a status change, in its transaction: the change and the note of
+  // it are there together after a crash, or neither is (source writeback's intents).
+  private statusJournal: ((before: Task, status: TaskStatus) => TaskWriteLink | null) | undefined
+  setStatusJournal(journal: (before: Task, status: TaskStatus) => TaskWriteLink | null): void { this.statusJournal = journal }
 
   private readonly launching = new Set<string>()
   private gitGuard: ((dirs: readonly string[]) => Promise<void>) | null = null
@@ -158,33 +177,42 @@ export class TaskService {
     return fileDiff(repo, file)
   }
 
-  create({ title, details, repos, dependsOn, agent, squadId }: RpcParsedParams<'tasks.create'>): Task {
+  private workspaceStarts: (taskId: string) => ReadonlyMap<string, string> = () => new Map()
+  setWorkspaceStarts(starts: (taskId: string) => ReadonlyMap<string, string>): void { this.workspaceStarts = starts }
+  async createLinkedTask(fields: Pick<Task, 'title' | 'details' | 'repos' | 'agent' | 'squadId'> & { images?: string[]; source?: Task['source']; sourceSnapshot?: Task['sourceSnapshot']; launch?: Task['launch']; dependsOn?: string[] }, link: TaskCreationLink): Promise<Task> {
+    const images = await this.resolveImages((fields.images ?? []).map((id) => ({ id, name: 'image' })))
+    const task = this.store.create(fields.title, { ...fields, images }, link)
+    this.projects.remember(fields.repos.map((repo) => repo.path))
+    return this.named(this.changed(task))
+  }
+
+  create({ title, details, repos, dependsOn, agent, squadId, launch }: RpcParsedParams<'tasks.create'>, images?: TaskImage[], draft?: TaskDraftSource): Task {
     // Validate before the row exists, so a bad repo path or id leaves nothing behind.
     const repoPaths = repos && [...new Set(repos.map(normalizeRepoPath))]
     // Nothing depends on a task that does not exist yet, so no loop is possible.
     const dependencyIds = dependsOn && this.resolveIds(dependsOn)
     const squadAgent = squadId ? this.requireSquads().agent(squadId) : undefined
-    const task = this.store.create(title)
-    if (repoPaths) {
-      this.projects.remember(repoPaths)
-    }
-    const patch: TaskPatch = {
-      details,
-      squadId,
-      agent: squadAgent ?? agent,
-      repos: repoPaths && withKnownWorktrees([], repoPaths),
-      dependsOn: dependencyIds
-    }
-    const hasFields = Object.values(patch).some((value) => value !== undefined)
-    return this.named(this.changed(hasFields ? this.store.update(task.id, patch) : task))
+    const repoOptions = new Map(draft?.repos.map((repo) => [normalizeRepoPath(repo.path), repo]))
+    const projects = repoPaths && withKnownWorktrees([], repoPaths).map((repo, index) => {
+      const options = repoOptions.get(repo.path)
+      return options ? { ...repo, startRef: options.startRef ?? null, reference: index > 0 && !!options.reference } : repo
+    })
+    draft?.check()
+    const task = this.store.create(title, {
+      details, squadId, agent: squadAgent ?? agent, repos: projects, dependsOn: dependencyIds, images,
+      launch: squadId ? undefined : launch, source: draft?.source, sourceSnapshot: draft?.snapshot
+    }, draft?.link)
+    if (repoPaths) this.projects.remember(repoPaths)
+    return this.named(this.changed(task))
   }
 
   // Synchronous and atomic: retries of a platform message keep the first task, even after restart.
-  createChannelTask({ title, details, repos, source }: { title: string; details: string; repos: string[]; source: TaskChannelSource }): Task {
+  // agent: the one new work takes here, so the task can be started from its card as it can in Antumi.
+  createChannelTask({ title, details, repos, source, agent = null }: { title: string; details: string; repos: string[]; source: TaskChannelSource; agent?: AgentKind | null }): Task {
     const existing = this.store.channelTask(source)
     if (existing) return existing
     const paths = [...new Set(repos.map(normalizeRepoPath))]
-    const task = this.store.create(title, { details, repos: withKnownWorktrees([], paths), channelSource: source })
+    const task = this.store.create(title, { details, repos: withKnownWorktrees([], paths), channelSource: source, agent })
     this.projects.remember(paths)
     return this.named(this.changed(task))
   }
@@ -219,10 +247,9 @@ export class TaskService {
   }
 
   // Images are checked before the task exists, so a bad one leaves nothing behind.
-  async createTask({ images, ...fields }: RpcParsedParams<'tasks.create'>): Promise<Task> {
+  async createTask({ images, ...fields }: RpcParsedParams<'tasks.create'>, draft?: TaskDraftSource): Promise<Task> {
     const resolved = await this.resolveImages(images ?? [])
-    const task = this.create(fields)
-    return resolved.length ? this.changed(this.store.update(task.id, { images: resolved })) : task
+    return this.create(fields, resolved, draft)
   }
 
   // Appended here rather than sent as a whole list, so images uploaded together all land.
@@ -524,13 +551,13 @@ export class TaskService {
     }
     if (!chats.capacityAvailable(agent, task.conversationId)) throw new Rejection('agent-capacity')
     return this.launchChat(task, async () => {
-      const launch = { ...task.launch, ...options, ...(profile?.modelProvider ? { modelProvider: profile.modelProvider } : {}) }
+      const launch = { ...task.launch, ...options, ...(task.conversationId ? { modelProvider: chats.get(task.conversationId).modelProvider ?? null } : {}), ...(profile?.modelProvider ? { modelProvider: profile.modelProvider } : {}) }
       // Unattended: the agent's own mode for how far the run may go, as its model takes it.
       const permissionMode = unattended ? await chats.unattendedStartMode(agent, unattended, launch.model, this.providerOf(task, launch)) : launch.permissionMode ?? 'plan'
       const modeBlocker = checkStartMode(dependencies, permissionMode)
       if (modeBlocker) throw new Rejection(modeBlocker)
       if (permissionMode === 'bypass' && !allowBypass && unattended !== 'bypass') throw new Rejection('chat-option-invalid', '全部放行需要先在设置中开启')
-      await chats.validateStartOptions(agent, { ...launch, permissionMode }, this.providerOf(task, launch))
+      await chats.validateStartOptions(agent, { ...launch, permissionMode: coordinator ? agentDescriptor(agent).readOnlyMode : permissionMode }, this.providerOf(task, launch))
       if (!unattended) this.changed(this.store.update(task.id, { launch: { ...launch, permissionMode } }))
       const images = await this.images(task)
       const imageIds = this.chatImageIds(task, images.prompt)
@@ -552,7 +579,7 @@ export class TaskService {
       }
       checkDependenciesNow()
       // The worktrees are kept before the agent starts, so a failed start is retried in the same trees.
-      const workspace = await prepareWorkspace(await this.withSlug(task), dependencies, this.worktreesRoot)
+      const workspace = await prepareWorkspace(await this.withSlug(task), dependencies, this.worktreesRoot, Date.now(), this.workspaceStarts(task.id))
       checkDependenciesNow()
       this.store.update(task.id, { repos: workspace.repos })
       const conversation = await chats.startForTask({ id: task.id, title: task.title, agent }, {
@@ -594,7 +621,25 @@ export class TaskService {
   // Readies a chat task's agent before a message goes to it: planning goes on read-only, work goes on
   // in the worktrees (laid out again, so one the user removed comes back), on the same session. A
   // finished task goes back to running, as continuing it does.
-  async resumeChat(id: string, allowBypass?: boolean): Promise<Task> {
+  checkResumeChat(id: string, conversationId: string): void {
+    const task = this.get(id)
+    if (task.conversationId !== conversationId) throw new Rejection('task-conversation')
+    const blocker = checkChatResume(task, this.dependenciesOf(task))
+    if (blocker) throw new Rejection(blocker)
+    if (this.isLaunching(id)) throw new Rejection('run-in-progress')
+  }
+
+  // Phone sends (including older apps) can only use an already prepared task chat.
+  checkChatSend(taskId: string, conversation: Pick<Conversation, 'id' | 'sessionId' | 'planOnly'>): void {
+    this.checkResumeChat(taskId, conversation.id)
+    const task = this.get(taskId)
+    if (!conversation.sessionId || (task.status === 'pending' ? !conversation.planOnly : task.status !== 'running' || conversation.planOnly)) {
+      throw new Rejection('task-chat-needs-resume', 'resume this chat from its task before sending')
+    }
+  }
+
+  // byUser: the user going on in the chat themselves (ConversationService.setSquadGuard).
+  async resumeChat(id: string, allowBypass?: boolean, byUser = false): Promise<Task> {
     const task = this.get(id)
     // Before its squad runs, the leader plans as any task's agent does.
     if (task.squadId && task.status !== 'pending') return this.requireSquads().resume(id, allowBypass)
@@ -606,7 +651,7 @@ export class TaskService {
     if (!task.agent) {
       throw new Rejection('invalid-task')
     }
-    return this.goOnChatting(task, dependencies, task.agent, allowBypass)
+    return this.goOnChatting(task, dependencies, task.agent, allowBypass, undefined, {}, byUser)
   }
 
   // Gives a chat task to another agent, which goes on at once from a handoff of what was said.
@@ -621,7 +666,8 @@ export class TaskService {
     if (blocker) throw new Rejection(blocker)
     // A task still being planned only plans, whoever takes it over.
     if (task.status === 'pending' && choice.permissionMode && choice.permissionMode !== 'plan') throw new Rejection('chat-option-invalid', 'a task being planned may only plan')
-    await chats.validateStartOptions(agent, choice, this.providerOf(task, {}))
+    const provider = choice.modelProvider === undefined ? this.providerOf(task, {}) : chats.pickedProvider(agent, choice.modelProvider)
+    await chats.validateStartOptions(agent, choice, provider)
     return this.goOnChatting(task, dependencies, agent, allowBypass, note, choice)
   }
 
@@ -632,7 +678,7 @@ export class TaskService {
   }
 
   // The agent is the task's from here on once it has started.
-  private async goOnChatting(task: Task, dependencies: readonly Task[], agent: AgentKind, allowBypass?: boolean, handoffNote?: string, choice: HandoffChoice = {}): Promise<Task> {
+  private async goOnChatting(task: Task, dependencies: readonly Task[], agent: AgentKind, allowBypass?: boolean, handoffNote?: string, { modelProvider: handoffProvider, ...choice }: HandoffChoice = {}, byUser = false): Promise<Task> {
     const chats = this.requireChats()
     if (!chats.capacityAvailable(agent, task.conversationId)) throw new Rejection('agent-capacity')
     return this.launchChat(task, async () => {
@@ -642,15 +688,15 @@ export class TaskService {
         const workspace = await prepareRefineWorkspace(task, dependencies, this.worktreesRoot, { refresh: false })
         await chats.startForTask({ id: task.id, title: task.title, agent }, {
           cwd: workspace.cwd, extraDirs: workspace.dirs.filter((dir) => dir !== workspace.cwd && !workspace.references.has(dir)), referenceDirs: [...workspace.references], planOnly: true, session: 'resume',
-          readable: images.readable, allowBypass, handoffNote, ...choice
+          readable: images.readable, allowBypass, handoffNote, handoffProvider, byUser, ...choice
         })
         return kept()
       }
       const setups = await this.trustedSetups(task)
-      const workspace = await prepareWorkspace(await this.withSlug(task), dependencies, this.worktreesRoot)
+      const workspace = await prepareWorkspace(await this.withSlug(task), dependencies, this.worktreesRoot, Date.now(), this.workspaceStarts(task.id))
       this.store.update(task.id, { repos: workspace.repos })
       const conversation = await chats.startForTask({ id: task.id, title: task.title, agent }, {
-        cwd: workspace.cwd, extraDirs: workspace.extraDirs, referenceDirs: workspace.referenceDirs, planOnly: false, session: 'resume', readable: images.readable, allowBypass, handoffNote, ...choice
+        cwd: workspace.cwd, extraDirs: workspace.extraDirs, referenceDirs: workspace.referenceDirs, planOnly: false, session: 'resume', readable: images.readable, allowBypass, handoffNote, handoffProvider, byUser, ...choice
       })
       // A worktree the user removed comes back without what setup put there; a failure shows in its tab.
       await this.setUp(conversation.id, workspace, setups)
@@ -716,7 +762,8 @@ export class TaskService {
     if (blocker) {
       throw new Rejection(blocker)
     }
-    return this.changed(this.save(task.id, { status: 'review', awaitingInput: false }))
+    const submitted = this.save(task.id, { status: 'review', awaitingInput: false })
+    return this.changed(submitted, { taskId: submitted.id, id: randomUUID() })
   }
 
   // Keeps the plan a task's read-only chat proposed, for when the task can run.
@@ -749,6 +796,10 @@ export class TaskService {
     if (!task) {
       return
     }
+    const provider = conversation.modelProvider ?? null
+    if ((task.launch.modelProvider ?? null) !== provider) {
+      this.changed(this.store.update(task.id, { launch: { ...task.launch, modelProvider: provider, model: null, effort: null } }))
+    }
     const turn = conversation.chat?.turn ?? null
     const waiting = this.settingUp.has(task.id) || this.delegationBusy?.(conversation.id) ? false : task.squadId && task.status !== 'pending' ? (this.squads?.awaiting(task.id) ?? false) : task.status === 'running' ? turn !== 'running' : task.status === 'pending' && (turn === 'idle' || turn === 'awaiting')
     if (task.awaitingInput !== waiting) {
@@ -772,7 +823,7 @@ export class TaskService {
 
   // A squad's leader plans the task with the user first, read-only, on its own model; the plan it
   // settles on is carried out when the squad starts (SquadService.start), by the same leader.
-  async planForSquad(id: string, choice: ModelChoice, brief: PlanBrief, profile?: AgentProfile): Promise<Task> {
+  async planForSquad(id: string, choice: ModelChoice & Pick<TaskLaunchOptions, 'modelProvider'>, brief: PlanBrief, profile?: AgentProfile): Promise<Task> {
     const chats = this.requireChats()
     const task = this.get(id)
     if (task.status !== 'pending') throw new Rejection('not-pending')
@@ -909,8 +960,8 @@ export class TaskService {
     return task.dependsOn.map((id) => this.store.get(id)).filter((dependency) => dependency !== null)
   }
 
-  private changed(task: Task): Task {
-    this.emit({ type: 'changed', task })
+  private changed(task: Task, reviewNotice?: TaskReviewNotice): Task {
+    this.emit({ type: 'changed', task, ...(reviewNotice && { reviewNotice }) })
     return task
   }
 
@@ -918,13 +969,19 @@ export class TaskService {
   // the record is secondary: failing to never fails the move itself.
   private save(id: string, patch: TaskPatch): Task {
     const before = this.store.get(id)
-    const after = this.store.update(id, patch.status && patch.status !== 'pending' ? { ...patch, autoRun: false } : patch)
+    const link = before && patch.status && patch.status !== before.status ? this.statusJournal?.(before, patch.status) ?? undefined : undefined
+    const after = this.store.update(id, patch.status && patch.status !== 'pending' ? { ...patch, autoRun: false } : patch, link)
     if (this.runs && before) {
       try {
         this.runs.transition(before, after, (run, endedAt) =>
           after.conversationId && this.chats ? this.chats.runUsage(after.conversationId, run.startedAt, endedAt) : null)
       } catch (error) {
         console.error('[antumi-core] recording the run failed:', error instanceof Error ? error.message : error)
+      }
+    }
+    if (before && before.status !== after.status) {
+      try { this.statusListener?.(before, after) } catch (error) {
+        console.error('[antumi-core] a status listener failed:', error instanceof Error ? error.message : error)
       }
     }
     return after

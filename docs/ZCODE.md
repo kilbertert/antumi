@@ -28,6 +28,7 @@ ZCode Protocol 是它桌面端私有的协议，`@zcode/shared` 没有发布，A
 | 模型、思考强度、斜杠命令 | `session/read` |
 | 发消息 | `v4/command` `sendText`；带图片时用旧的 `session/send`，按文件路径传图（V4 只收上传的字节） |
 | 插话 | `sendText` 带 `requestedDelivery: 'guide'`，ZCode 在下一个能插入的地方接住，接不住就在本轮结束后执行 |
+| 编辑最后一条消息 | `v4/command` `editUserQuery`（`target` 是那条用户消息的 `rowId` 和 `entityId`，带 `baseRevision`、`baseLogEpoch`）：截断并以新文本开新一轮；`workspaceMode: 'rewind'` 同时撤回那一轮改过的文件。只认最后一条，更早的消息改走 fork |
 | 停止 | `v4/command` `stop` |
 | 切换模式 / 模型 / 思考强度 | `switchCollaborationMode` / `switchModelConfig`，带当前 `revision`（过期会被拒绝） |
 | 审批 | ZCode 发 `interaction/requestPermission`，Antumi 回所选选项的 `response`（拒绝时回 `{ decision: 'deny', reason }`） |

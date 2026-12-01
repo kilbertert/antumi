@@ -5,6 +5,10 @@ import { TaskLaunchOptions, type ChatTurnActivity } from './chat'
 import { SourceSnapshot, TaskSource } from './source'
 import { TaskChannelSource } from './channel'
 
+// A live delivery event, with a new identity each time the task is handed in.
+export const TaskReviewNotice = z.object({ id: z.string().uuid(), taskId: z.string().uuid() })
+export type TaskReviewNotice = z.infer<typeof TaskReviewNotice>
+
 // pending: not handed to an agent yet · running: an agent works on it in the task's chat
 // review: handed in, and the user has not judged the result · done: the user accepted it,
 // or closed the task themselves · abandoned: cancelled, the user decided not to do it (before

@@ -84,34 +84,62 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The backend a Windows app installs into a WSL distro (docs/WSL.md). On the oldest runner there
-  # is: node-pty compiled against a newer glibc does not load in a distro with an older one.
-  wsl-backend:
+  # The backend the app installs on another Linux machine, a WSL distro or an SSH host (docs/WSL.md,
+  # docs/REMOTE.md), for each architecture a server may have. Compile on the supported baseline:
+  # node-pty compiled against a newer glibc does not load on a machine with an older one.
+  linux-backend:
     needs: verify
-    runs-on: ubuntu-22.04
+    name: Linux backend ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:20.04
     timeout-minutes: 20
+    env:
+      CC: gcc-10
+      CXX: g++-10
+      # node-gyp's gyp asks for Python 3.9 or later; the image's python3 is 3.8.
+      npm_config_python: /usr/bin/python3.9
+      DEBIAN_FRONTEND: noninteractive
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
     steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl xz-utils git python3.9 make gcc-10 g++-10
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
+      # The runner's user owns the checkout and the container runs as root: git refuses the folder
+      # in later steps (bundle-backend.mjs asks it for the commit) unless told it is safe.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # Node first: the image has no npm, which pnpm/action-setup needs to install itself. Asking
+      # setup-node for the pnpm cache would need pnpm to already be there, so this job goes without.
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-          cache: pnpm
+      - uses: pnpm/action-setup@v6
       - run: pnpm install --frozen-lockfile
-      - run: node packages/desktop/scripts/bundle-backend.mjs --platform linux --wsl
-      - run: node packages/desktop/scripts/pack-wsl-backend.mjs
+      # On this container's glibc, whatever the cache restored: bundle-backend.mjs checks the result.
+      - run: pnpm rebuild node-pty
+      - run: node packages/desktop/scripts/bundle-backend.mjs --platform linux --linux-backend
+      - run: node packages/desktop/scripts/pack-linux-backend.mjs
+      - run: node packages/desktop/scripts/smoke-linux-backend.mjs packages/desktop/build/linux-backend/backend-linux-${{ matrix.arch }}.tar.gz
       - uses: actions/upload-artifact@v7
         with:
-          name: wsl-backend
-          path: packages/desktop/build/wsl/
+          name: linux-backend-${{ matrix.arch }}
+          path: packages/desktop/build/linux-backend/
           if-no-files-found: error
           retention-days: 7
 
   build:
-    needs: [verify, wsl-backend]
+    needs: [verify, linux-backend]
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -147,11 +175,16 @@ jobs:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - if: matrix.platform == 'windows-x64'
-        uses: actions/download-artifact@v8
+      - if: runner.os == 'Linux'
+        run: pnpm rebuild node-pty
+      - uses: actions/download-artifact@v8
         with:
-          name: wsl-backend
-          path: packages/desktop/build/wsl
+          pattern: linux-backend-*
+          merge-multiple: true
+          path: packages/desktop/build/linux-backend
+      - if: runner.os == 'Linux'
+        name: Check the remote backend on Ubuntu 24.04
+        run: node packages/desktop/scripts/smoke-linux-backend.mjs packages/desktop/build/linux-backend/backend-linux-x64.tar.gz
       # electron-builder fetches Electron and its packaging tools from GitHub releases once, without
       # retrying; a 504 there failed a whole release, so the build gets a few spaced tries.
       - name: Build installer

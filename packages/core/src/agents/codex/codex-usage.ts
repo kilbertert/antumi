@@ -1,9 +1,7 @@
-import { readFile } from 'node:fs/promises'
-import path from 'node:path'
 import { z } from 'zod'
-import type { ResetCreditOutcome, ResetCredits, UsageWindow } from '@antumi/protocol'
-import { fetchUsageJson, parseJson, type UsageReading } from '../../usage-source'
-import { codexDefaultHome } from './codex-account'
+import type { AgentAuthentication, ResetCreditOutcome, ResetCredits, UsageWindow } from '@antumi/protocol'
+import { fetchUsageJson, type UsageReading } from '../../usage-source'
+import { readCodexAuth, type CodexTokens } from './codex-auth'
 
 // The endpoint behind Codex's /status; only ChatGPT sign-ins have plan limits.
 const USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage'
@@ -24,11 +22,6 @@ const SESSION_MINUTES = 300
 const WEEK_MINUTES = 10_080
 // Older Codex builds report window lengths a minute off.
 const WINDOW_TOLERANCE_MINUTES = 1
-
-// An API-key sign-in has `tokens: null`: it is billed per token and has no windows to show.
-const Auth = z.object({
-  tokens: z.object({ access_token: z.string().min(1), account_id: z.string().nullish() }).nullish()
-})
 
 const Window = z.object({
   used_percent: z.number(),
@@ -163,7 +156,7 @@ async function supplementResetCredits(
     return known
   }
   try {
-    return parseResetCredits(await fetchUsageJson(RESET_CREDITS_URL, headers)) ?? known ?? null
+    return parseResetCredits(await fetchUsageJson(RESET_CREDITS_URL, headers, undefined, undefined, 'codex')) ?? known ?? null
   } catch {
     return known ?? null
   }
@@ -171,18 +164,22 @@ async function supplementResetCredits(
 
 // home: an account's own folder; without one, the user's.
 async function readTokens(home?: string) {
-  const raw = await readFile(path.join(home ?? codexDefaultHome(), 'auth.json'), 'utf8').catch(() => null)
-  const auth = Auth.safeParse(parseJson(raw))
-  return auth.success ? auth.data.tokens : null
+  const auth = await readCodexAuth(home)
+  return auth?.type === 'chatgpt' ? auth.tokens : null
 }
 
 // Whether Codex has an account here, without asking the service anything.
 export async function hasCodexCredentials(home?: string): Promise<boolean> {
-  return (await readTokens(home)) !== null
+  return (await readCodexAuth(home)) !== null
+}
+
+export async function codexAuthentication(home?: string): Promise<AgentAuthentication> {
+  const auth = await readCodexAuth(home)
+  return auth ? { signedIn: true, authSource: auth.type === 'chatgpt' ? 'account' : 'native-provider' } : { signedIn: false }
 }
 
 // Sent as the Codex client, the one these endpoints serve; same headers as Orca.
-function codexHeaders(tokens: NonNullable<z.infer<typeof Auth>['tokens']>): Record<string, string> {
+function codexHeaders(tokens: CodexTokens): Record<string, string> {
   return {
     Authorization: `Bearer ${tokens.access_token}`,
     'User-Agent': 'codex-cli',
@@ -193,12 +190,13 @@ function codexHeaders(tokens: NonNullable<z.infer<typeof Auth>['tokens']>): Reco
 }
 
 export async function readCodexUsage(home?: string): Promise<UsageReading> {
-  const tokens = await readTokens(home)
-  if (!tokens) {
+  const auth = await readCodexAuth(home)
+  if (!auth) {
     return { signedIn: false }
   }
-  const headers = codexHeaders(tokens)
-  const usage = parseCodexUsage(await fetchUsageJson(USAGE_URL, headers))
+  if (auth.type === 'api-key') return { signedIn: true, windows: [], plan: null }
+  const headers = codexHeaders(auth.tokens)
+  const usage = parseCodexUsage(await fetchUsageJson(USAGE_URL, headers, undefined, undefined, 'codex'))
   return { signedIn: true, ...usage, resetCredits: await supplementResetCredits(usage.resetCredits, headers) }
 }
 
@@ -221,5 +219,5 @@ export async function useCodexResetCredit(requestId: string, creditId?: string, 
     throw new Error('Codex 没有登录')
   }
   const headers = { ...codexHeaders(tokens), 'Content-Type': 'application/json' }
-  return parseConsumeOutcome(await fetchUsageJson(CONSUME_URL, headers, JSON.stringify(consumeRequest(requestId, creditId)), CONSUME_TIMEOUT_MS))
+  return parseConsumeOutcome(await fetchUsageJson(CONSUME_URL, headers, JSON.stringify(consumeRequest(requestId, creditId)), CONSUME_TIMEOUT_MS, 'codex'))
 }

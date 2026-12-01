@@ -16,7 +16,8 @@ export const CommandAck = z.looseObject({
   status: z.string(),
   reasonCode: z.string().optional(),
   message: z.string().optional(),
-  result: z.looseObject({ type: z.string().optional(), sessionId: z.string().optional() }).optional()
+  // disposition: an accepted command may still be blocked by one of its guards (reasonCode).
+  result: z.looseObject({ type: z.string().optional(), sessionId: z.string().optional(), disposition: z.string().optional(), reasonCode: z.string().optional() }).optional()
 })
 
 // A topic frame as it comes over the wire: whole, or one fragment of a frame too large for one line.
@@ -84,6 +85,8 @@ export const TurnHeaderRow = z.looseObject({
 export const UserInputRow = z.looseObject({
   ...base,
   kind: z.literal('userInput'),
+  // The entity a command names the row by, with its rowId (editUserQuery's target).
+  entityId: z.string().optional(),
   text: z.string(),
   origin: z.string().optional(),
   guided: z.boolean().optional(),

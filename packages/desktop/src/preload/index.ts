@@ -13,7 +13,14 @@ contextBridge.exposeInMainWorld('antumi', {
   // Asks where to save a file the user chose to download, and writes it there.
   saveDownload: (payload: { name: string; base64: string }): Promise<unknown> => ipcRenderer.invoke('antumi:save-download', payload),
   appVersion: (): Promise<unknown> => ipcRenderer.invoke('antumi:app-version'),
+  wallpaperGet: (): Promise<unknown> => ipcRenderer.invoke('antumi:wallpaper-get'),
+  wallpaperPick: (): Promise<unknown> => ipcRenderer.invoke('antumi:wallpaper-pick'),
+  wallpaperSetFile: (path: string): Promise<unknown> => ipcRenderer.invoke('antumi:wallpaper-set-file', path),
+  wallpaperSetBytes: (bytes: Uint8Array): Promise<unknown> => ipcRenderer.invoke('antumi:wallpaper-set-bytes', bytes),
+  wallpaperClear: (): Promise<unknown> => ipcRenderer.invoke('antumi:wallpaper-clear'),
   visualizationCreate: (document: string): Promise<unknown> => ipcRenderer.invoke('antumi:visualization-create', document),
+  agentPreviewCreate: (reference: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:agent-preview-create', reference),
+  agentPreviewRemove: (host: string): Promise<unknown> => ipcRenderer.invoke('antumi:agent-preview-remove', host),
   visualizationRemove: (url: string): Promise<unknown> => ipcRenderer.invoke('antumi:visualization-remove', url),
   pluginPageCreate: (files: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:plugin-page-create', files),
   pluginPageRemove: (url: string): Promise<unknown> => ipcRenderer.invoke('antumi:plugin-page-remove', url),
@@ -31,7 +38,11 @@ contextBridge.exposeInMainWorld('antumi', {
     const named: unknown = path ? ipcRenderer.sendSync('antumi:backend-path', path) : path
     return typeof named === 'string' ? named : ''
   },
+  // Where a dropped file is on this machine, for main to put on the server when core runs there.
+  localPathForFile: (file: File): string => webUtils.getPathForFile(file),
+  putDropped: (path: string): Promise<unknown> => ipcRenderer.invoke('antumi:put-dropped', path),
   backendLocation: (): Promise<unknown> => ipcRenderer.invoke('antumi:backend-location'),
+  backendAccess: (): Promise<unknown> => ipcRenderer.invoke('antumi:backend-access'),
   setBackendLocation: (location: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:backend-location-set', location),
   openWithApps: (): Promise<unknown> => ipcRenderer.invoke('antumi:open-with-apps'),
   openWith: (path: string, app: string): Promise<unknown> => ipcRenderer.invoke('antumi:open-with', path, app),

@@ -3,7 +3,7 @@ import { crc32 } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import type { ChatItem } from '@antumi/protocol'
-import type { ChatRecord, ChatStageOptions } from '../../chat-driver'
+import { NO_FILES_TO_REWIND, type ChatRecord, type ChatStageOptions } from '../../chat-driver'
 import { parseChatRecord } from '../../chat-log'
 import { ZCodeAppServer } from './zcode-app-server'
 
@@ -359,5 +359,50 @@ describe('ZCode over its app-server', () => {
     receive(driver, { id: 'zcode-resume', error: { code: -32004, message: 'Session is not active and not persisted: sess_gone (fault.subscribe.sessionNotFound)' } })
     expect(driver.sessionLost()).toBe(true)
     expect(driver.failure()).toMatch(/没能恢复会话/)
+  })
+  it('edits the latest message in place with editUserQuery, putting its turn\'s files back when asked', () => {
+    const driver = opened()
+    const sent = sendText(driver, 'first try', 'r1')
+    const commandId = String(z.looseObject({ params: z.looseObject({ commandId: z.string() }) }).parse(sent).params.commandId)
+    receive(driver, { id: sent.id, result: { status: 'accepted' } })
+    receive(driver, topic('sess_1', { kind: 'deltas', deltas: [
+      { op: 'row.appended', row: { rowId: 1, kind: 'turnHeader', state: 'running', origin: 'userInput', sourceCommandId: commandId, startedAt: 1 } },
+      { op: 'row.appended', row: { rowId: 2, kind: 'userInput', entityId: 'ent-2', text: 'first try', origin: 'realUser', sourceCommandId: commandId } },
+      { op: 'row.appended', row: { rowId: 3, kind: 'assistantText', text: 'done', state: 'complete' } },
+      { op: 'row.upserted', row: { rowId: 1, kind: 'turnHeader', state: 'completed', origin: 'userInput', sourceCommandId: commandId, startedAt: 1, endedAt: 2 } }
+    ] }, 1, 2))
+    expect(driver.activity()).toBe('idle')
+    expect(driver.rewindTarget('r1')).toEqual({ rowId: 2, entityId: 'ent-2' })
+    expect(driver.rewindTarget('nope')).toBeNull()
+    const { frame, sends } = driver.rewindTo({ rowId: 2, entityId: 'ent-2' }, 'second try', true)
+    expect(sends).toBe(true)
+    expect(Sent.parse(frame).params).toMatchObject({ type: 'editUserQuery', payload: { target: { rowId: 2, entityId: 'ent-2' }, newText: 'second try', workspaceMode: 'rewind' }, baseRevision: 3, baseLogEpoch: 'e' })
+    driver.apply({ dir: 'out', at: 4, frame, ref: 'r2' })
+    // Its turn opens once ZCode has taken the edit: a guard may still block it.
+    expect(driver.items.get('u:r2')).toBeUndefined()
+    expect(driver.rewound(frame)).toBe('pending')
+    receive(driver, { id: Sent.parse(frame).id, result: { status: 'accepted', result: { type: 'editUserQuery', disposition: 'started' } } })
+    expect(driver.rewound(frame)).toBeNull()
+    expect(driver.items.get('u:r2')).toMatchObject({ kind: 'user', text: 'second try' })
+    expect(driver.activity()).toBe('running')
+    expect(() => driver.rewindTo({ rowId: 2, entityId: 'ent-2' }, 'again', false)).toThrow(expect.objectContaining({ reason: 'chat-busy' }))
+  })
+
+  it('says why ZCode would not edit a message, and ends the turn the edit opened', () => {
+    const driver = opened()
+    const { frame } = driver.rewindTo({ rowId: 2, entityId: 'ent-2' }, 'older', false)
+    expect(Sent.parse(frame).params).toMatchObject({ payload: { workspaceMode: 'preserve' } })
+    driver.apply({ dir: 'out', at: 4, frame, ref: 'r2' })
+    receive(driver, { id: Sent.parse(frame).id, result: { status: 'rejected', reasonCode: 'guard.latestQueryEditOnly', message: '不是最后一轮 real user query' } })
+    expect(driver.rewound(frame)).toBe('不是最后一轮 real user query')
+    expect(driver.activity()).toBe('idle')
+    expect(driver.items.get('u:r2')).toBeUndefined()
+    // Accepted, but with no files of that turn to put back.
+    const { frame: blocked } = driver.rewindTo({ rowId: 2, entityId: 'ent-2' }, 'older', true)
+    driver.apply({ dir: 'out', at: 5, frame: blocked, ref: 'r3' })
+    receive(driver, { id: Sent.parse(blocked).id, result: { status: 'accepted', result: { type: 'editUserQuery', disposition: 'blocked', reasonCode: 'guard.workspaceRewindUnavailable' } } })
+    expect(driver.rewound(blocked)).toBe(NO_FILES_TO_REWIND)
+    expect(driver.activity()).toBe('idle')
+    expect(() => driver.rewindTo({ rowId: 2 }, 'x', false)).toThrow(expect.objectContaining({ reason: 'rewind-unsupported' }))
   })
 })

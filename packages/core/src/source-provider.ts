@@ -1,5 +1,5 @@
 import type { SourceCommentState, SourceCommentOptions, SourceCommentPage } from '@antumi/protocol'
-import type { LoginNotice, LoginPrompt, SettingField, SourceIssue } from '@antumi/protocol'
+import type { LoginNotice, LoginPrompt, SettingField, SourceCommentResult, SourceIssue, SourceStatusResult, SourceTransitions, WritebackRuleHints, WritebackType } from '@antumi/protocol'
 
 // The seam a task source plugs into. Core owns everything around it (settings and credential
 // storage, polling, the inbox, turning issues into tasks); a provider only talks to its tracker.
@@ -35,6 +35,18 @@ export type SourceProvider = {
   comments?(settings: SourceSettings, credential: SourceCredential, key: string, signal: AbortSignal, options: SourceCommentOptions): Promise<SourceCommentPage>
   // An image a comment names by id; core checks it as it does the issue's images.
   image?(settings: SourceSettings, credential: SourceCredential, key: string, id: string, signal: AbortSignal): Promise<{ name: string; bytes: Uint8Array }>
+  // Writing back to the issue (writeback: 1): the statuses it can move to now, a move by an id
+  // transitions gave, and a comment. See docs/SOURCE-WRITEBACK.md.
+  readonly writeback?: 1
+  // With writeback: false when the tracker takes no comments, only status moves.
+  readonly writebackComment?: false
+  // How settings offer each stage's status; a stage set to false has none on this tracker.
+  readonly writebackRules?: WritebackRuleHints
+  // With writeback: the issue types the tracker has, where they are fixed, each with its own stages.
+  readonly writebackTypes?: readonly WritebackType[]
+  transitions?(settings: SourceSettings, credential: SourceCredential, key: string, signal: AbortSignal): Promise<SourceTransitions>
+  transition?(settings: SourceSettings, credential: SourceCredential, key: string, id: string, signal: AbortSignal): Promise<SourceStatusResult>
+  comment?(settings: SourceSettings, credential: SourceCredential, key: string, comment: { markdown: string; writeId: string }, signal: AbortSignal): Promise<SourceCommentResult>
   // One attachment's bytes, read only when asked: these run to tens of megabytes and are often
   // never opened, so they are not part of the snapshot.
   // progress: bytes read so far and the expected total, for a download long enough to report on.

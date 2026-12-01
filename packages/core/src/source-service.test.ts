@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { AutoInvestigationConfig, Conversation, type SourceDescriptor, type SourceInbox, type SourceIssue } from '@antumi/protocol'
+import { agentDescriptor, AutoInvestigationConfig, Conversation, DEFAULT_INVESTIGATION_PROMPT, type SourceDescriptor, type SourceInbox, type SourceIssue } from '@antumi/protocol'
 import { AttachmentStore } from './attachment-store'
 import { CredentialStore } from './credential-store'
 import { fakeConnection, until, type FakeConnection } from './fake-connection'
@@ -196,6 +196,98 @@ describe('SourceService', () => {
       return finished?.flowId === flowId ? finished : undefined
     })
   }
+
+  it('writes back only through a provider that can, and keeps its rules when settings are saved', async () => {
+    await service.saveSettings({ provider: 'demo', instance: 'default', settings: { site: 'https://demo.test' } })
+    await signIn()
+    const source = { provider: 'demo', instance: 'default', name: 'Demo', key: 'D-1', url: 'https://demo.test/issues/D-1' }
+    expect(service.writer(source)).toBeNull()
+    await expect(service.saveWriteback('demo', 'default', { start: { status: 'Doing' }, review: { status: '', comment: true }, done: { status: '', comment: false }, guidance: '' })).rejects.toThrow()
+    const moved: string[] = []
+    Object.assign(demo, { writeback: 1 })
+    demo.transitions = async () => ({ status: 'Open', statusCategory: 'todo', options: [{ id: 'go', name: 'Doing', category: 'doing' }, { id: '', name: 'bad', category: 'doing' }] })
+    demo.transition = async (_settings, _credential, key, id) => { moved.push(`${key}:${id}`); return { status: 'Doing', statusCategory: 'doing' } }
+    demo.comment = async () => ({ id: '7', url: null })
+    const descriptor = await service.saveWriteback('demo', 'default', { start: { status: 'Doing' }, review: { status: '', comment: true }, done: { status: '', comment: false }, guidance: '' })
+    expect(descriptor.writeback).toBe(true)
+    expect(descriptor.instances[0]?.writeback?.start.status).toBe('')
+    await service.saveSettings({ provider: 'demo', instance: 'default', settings: { site: 'https://demo.test', query: 'all' } })
+    expect(service.writebackRules('demo', 'default').review.comment).toBe(false)
+    const writer = service.writer(source)
+    // An answer that does not fit, an empty id here, is refused like any other.
+    await expect(writer?.transitions()).rejects.toThrow()
+    expect(await writer?.transition('go')).toEqual({ status: 'Doing', statusCategory: 'doing' })
+    expect(moved).toEqual(['D-1:go'])
+  })
+
+  it('keeps lanes and options a client from before them does not send, and rules an issue by its type', async () => {
+    await service.saveSettings({ provider: 'demo', instance: 'default', settings: { site: 'https://demo.test' } })
+    Object.assign(demo, { writeback: 1, writebackTypes: [{ id: 'pr', label: 'Pull Request', mode: 'off' }, { id: 'bug', label: 'Bug', mode: 'on', rules: { done: false } }] })
+    demo.transitions = async () => ({ status: 'Open', statusCategory: 'todo', options: [] })
+    demo.transition = async () => ({ status: 'Doing', statusCategory: 'doing' })
+    demo.comment = async () => ({ id: '7', url: null })
+    const own = { start: { status: 'Doing' }, review: { status: '', comment: true }, done: { status: 'Closed', comment: false }, guidance: '' }
+    const lanes = [{ typeId: 'bug', name: 'Bug', mode: 'on' as const, review: { status: 'Resolved', comment: true }, done: { status: 'Closed', comment: false } }]
+    expect(service.writebackWanted('demo', 'default', 'start')).toBe(false)
+    const descriptor = await service.saveWriteback('demo', 'default', own, lanes, { dryRun: true, sharedCounts: false })
+    expect(descriptor.writebackTypes?.map((type) => type.id)).toEqual(['pr', 'bug'])
+    expect(descriptor.instances[0]).toMatchObject({ writebackLanes: lanes, writebackOptions: { dryRun: true } })
+    // An older client saves the source's own rules alone, and settings: neither loses the rest.
+    await service.saveWriteback('demo', 'default', { ...own, start: { status: 'Started' } })
+    await service.saveSettings({ provider: 'demo', instance: 'default', settings: { site: 'https://demo.test', query: 'all' } })
+    expect(service.writebackFor('demo', 'default', { type: { id: 'bug', name: 'Bug' } })).toMatchObject({
+      lane: 'bug', off: false, options: { dryRun: true },
+      // The bug's lane, held to what the tracker says a bug can do: no closing stage.
+      rules: { start: { status: '' }, review: { status: 'Resolved', comment: true }, done: { status: '', comment: false } }
+    })
+    expect(service.writebackFor('demo', 'default', { type: { id: 'pr', name: 'Pull Request' } }).off).toBe(true)
+    expect(service.writebackFor('demo', 'default', {})).toMatchObject({ lane: '*', off: true, rules: { done: { status: '' } } })
+    expect(service.writebackWanted('demo', 'default', 'start')).toBe(false)
+    await expect(service.saveWriteback('demo', 'default', own, [...lanes, ...lanes])).rejects.toThrow()
+  })
+
+  it('persists independent type rules and leaves unconfigured types off after reloading', async () => {
+    await service.saveSettings({ provider: 'demo', instance: 'default', settings: { site: 'https://demo.test' } })
+    Object.assign(demo, { writeback: 1 })
+    demo.transitions = async () => ({ status: 'Open', statusCategory: 'todo', options: [] })
+    demo.transition = async () => ({ status: 'Done', statusCategory: 'done' })
+    demo.comment = async () => ({ id: '7', url: null })
+    const common = { start: { status: 'Old common' }, review: { status: 'Old close', comment: true }, done: { status: '', comment: false }, guidance: 'Include verification' }
+    await service.saveWriteback('demo', 'default', common, [
+      { typeId: 'bug', name: 'Bug', mode: 'on', review: { status: 'Resolved', comment: true } },
+      { typeId: 'task', name: 'Task', mode: 'on', review: { status: 'Done', comment: true } }
+    ])
+    await config.load()
+    expect(config.get('demo', 'default')?.writeback).toEqual({ start: { status: '' }, review: { status: '', comment: false }, done: { status: '', comment: false }, guidance: 'Include verification' })
+    expect(service.writebackFor('demo', 'default', { type: { id: 'bug', name: 'Bug' } }).rules.review.status).toBe('Resolved')
+    expect(service.writebackFor('demo', 'default', { type: { id: 'task', name: 'Task' } }).rules.review.status).toBe('Done')
+    expect(service.writebackFor('demo', 'default', { type: { id: 'story', name: 'Story' } }).off).toBe(true)
+    expect(service.writebackWanted('demo', 'default', 'review')).toBe(true)
+    expect(service.writebackWanted('demo', 'default', 'start')).toBe(false)
+  })
+
+  it('never executes old common rules, even for known or newly discovered types', async () => {
+    await config.save({ provider: 'demo', instance: 'default', enabled: true, settings: { site: 'https://demo.test' },
+      writeback: { start: { status: 'Doing' }, review: { status: 'Done', comment: true }, done: { status: 'Closed', comment: true }, guidance: 'Keep the verification steps' } })
+    expect(service.writebackWanted('demo', 'default', 'review')).toBe(false)
+    for (const facts of [{}, { type: { id: 'bug', name: 'Bug' } }, { type: { id: 'new-type', name: 'New type' } }]) {
+      expect(service.writebackFor('demo', 'default', facts)).toMatchObject({ off: true, rules: { start: { status: '' }, review: { status: '', comment: false }, guidance: 'Keep the verification steps' } })
+    }
+  })
+
+  it('applies what the plugin says of its stages: no status where it has none, no comment where it takes none', async () => {
+    await service.saveSettings({ provider: 'demo', instance: 'default', settings: { site: 'https://demo.test' } })
+    await signIn()
+    Object.assign(demo, { writeback: 1, writebackComment: false, writebackRules: { start: false, done: { presets: [{ value: 'completed', label: 'Close as completed' }], custom: false } } })
+    demo.transitions = async () => ({ status: 'open', statusCategory: 'todo', options: [] })
+    demo.transition = async () => ({ status: 'completed', statusCategory: 'done' })
+    const descriptor = await service.saveWriteback('demo', 'default', { start: { status: 'In Progress' }, review: { status: '', comment: true }, done: { status: 'completed', comment: true }, guidance: '' })
+    expect(descriptor.writebackComments).toBe(false)
+    expect(descriptor.writebackRules?.start).toBe(false)
+    expect(descriptor.instances[0]?.writeback).toEqual({ start: { status: '' }, review: { status: '', comment: false }, done: { status: '', comment: false }, guidance: '' })
+    expect(service.writebackRules('demo', 'default').done.status).toBe('')
+    expect(service.writer({ provider: 'demo', instance: 'default', name: 'Demo', key: 'D-1', url: 'https://demo.test/issues/D-1' })?.comments).toBe(false)
+  })
 
   it('reuses credentials internally without exposing their payloads in the source list', async () => {
     await config.save({ provider: 'demo', instance: 'default', enabled: false, settings: { site: 'https://demo.test' } })
@@ -742,7 +834,7 @@ describe('SourceService', () => {
       validate: async () => {}, available: () => null, capacity: () => true,
       getConversation: (id) => fixture.rows.get(id) ?? null,
       idle: () => false, receipt: () => null,
-      launch: async (run) => { await service.investigate(run.provider, run.instance, run.key, { agent: 'cursor', projectPaths: ['/code/app'], note: run.config?.note }, run.id) },
+      launch: async (run) => { await service.investigate(run.provider, run.instance, run.key, { agent: 'cursor', projectPaths: ['/code/app'], note: run.config?.note, ...(run.config?.permissionMode ? { permissionMode: run.config.permissionMode, allowBypass: run.config.permissionMode === 'bypass' } : {}) }, run.id) },
       retry: async (run) => { await service.retryInvestigation(run.id, true) },
       changed: () => {}
     }, () => clock)
@@ -752,6 +844,56 @@ describe('SourceService', () => {
     await automatic.tick()
     return fixture
   }
+
+  it('creates a pending task from a reviewed draft with its source snapshot and checks for competing imports', async () => {
+    const fixture = await automaticSetup()
+    demo.issues.push(issue('D-4'), issue('D-5'))
+    clock += 15 * 60_000
+    await service.refresh('demo', 'default')
+    for (const [index, action] of ['create', 'import'].entries()) {
+      await automatic!.tick()
+      const { id } = await until(() => fixture.begun[index])
+      const source = fixture.rows.get(id)!.source!
+      automatic!.takeover(id)
+      await automatic!.proposeTask(id, {
+        title: 'Draft', details: 'Draft details', agent: 'claude',
+        repos: [{ path: '/code/app', startRef: 'HEAD' }, { path: '/code/reference', reference: true }]
+      })
+      const draft = automatic!.taskDraft(id)!
+      const context = await service.taskDraftContext(automatic!.pending(id)!, source)
+      const create = () => tasks.createTask({
+        title: 'Reviewed draft', details: 'Edited details', agent: 'codex',
+        repos: draft.task.repos.map(({ path }) => path)
+      }, { ...context, repos: draft.task.repos, link: automatic!.draftLink(id, draft.id) })
+      if (action === 'import') {
+        await service.import('demo', 'default', source.key, null)
+        await expect(create()).rejects.toMatchObject({ reason: 'source-already-imported' })
+        expect(store.list()).toHaveLength(2)
+      } else {
+        await expect(create()).resolves.toMatchObject({
+          source, sourceSnapshot: { markdown: expect.stringContaining(source.key) },
+          title: 'Reviewed draft', details: 'Edited details', agent: 'codex', status: 'pending',
+          repos: [{ startRef: 'HEAD' }, { reference: true }]
+        })
+        expect(automatic!.taskDraft(id)).toBeNull()
+      }
+    }
+  })
+
+  it('runs an automatic investigation in its picked mode, told by its prompt and how to open a task', async () => {
+    const fixture = await automaticSetup()
+    await service.saveAutoInvestigation('demo', 'default', AutoInvestigationConfig.parse({ enabled: true, agent: 'cursor', projectPaths: ['/code/app'], permissionMode: 'bypass', autoFix: { enabled: true } }))
+    demo.issues.push(issue('D-4'))
+    clock += 15 * 60_000
+    await service.refresh('demo', 'default')
+    await automatic!.tick()
+    await until(() => fixture.begun[0])
+    expect(fixture.opened[0]?.start).toMatchObject({ permissionMode: 'bypass' })
+    expect(fixture.opened[0]?.start).not.toHaveProperty('readOnly')
+    expect(fixture.begun[0]?.note).toContain(DEFAULT_INVESTIGATION_PROMPT['zh-CN'])
+    expect(fixture.begun[0]?.note).toContain('source_task_create')
+    expect(store.list()).toEqual([])
+  })
 
   it('automatically starts only newly discovered raw issues with a stable conversation and instruction reference', async () => {
     const fixture = await automaticSetup()
@@ -763,7 +905,8 @@ describe('SourceService', () => {
     await until(() => fixture.begun.length > 0 ? true : undefined)
     const record = automatic!.store.runs()[0]!
     expect(fixture.opened).toHaveLength(1)
-    expect(fixture.begun[0]).toMatchObject({ id: record.id, note: '先找相关测试', ref: `auto-investigate:${record.id}` })
+    expect(fixture.begun[0]).toMatchObject({ id: record.id, ref: `auto-investigate:${record.id}` })
+    expect(fixture.begun[0]?.note).toMatch(/^先找相关测试\n\n## 和 Antumi 的配合\n\n这个来源不允许自动新建任务/)
     expect(service.inbox('demo', 'default').items.find((item) => item.key === 'D-4')).toMatchObject({ conversationId: record.id, autoInvestigation: { id: record.id } })
     expect(service.list()[0]?.instances[0]?.autoInvestigation?.config.enabled).toBe(true)
     clock += 15 * 60_000
@@ -800,7 +943,8 @@ describe('SourceService', () => {
     await service.retryInvestigation(run.id)
     await until(() => fixture.begun.length > 0 ? true : undefined)
     expect(automatic!.pending(run.id)?.status).toBe('handed-over')
-    expect(fixture.begun[0]).toMatchObject({ id: run.id, note: '先找相关测试' })
+    expect(fixture.begun[0]).toMatchObject({ id: run.id })
+    expect(fixture.begun[0]?.note).toMatch(/^先找相关测试\n\n.*不允许自动新建任务/s)
   })
 
 

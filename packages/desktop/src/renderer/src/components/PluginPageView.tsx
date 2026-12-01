@@ -1,3 +1,4 @@
+import { SupportActions } from './ContactAuthor'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { MAX_PLUGIN_PAGE_PARAMS, PLUGIN_PAGE_SCHEME, PluginPageFrameMessage, pluginPageState, type PluginPageHostMessage } from '@antumi/protocol'
 import { leavePluginPage, useCore } from '../core-store'
@@ -140,7 +141,7 @@ export function PluginPageView({ plugin, page, visible = true }: PluginPageRef &
     }
     window.addEventListener('message', onMessage)
     const observer = new MutationObserver(() => sendTheme.current?.())
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette', 'data-backdrop', 'style'] })
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette', 'data-backdrop', 'data-backdrop-scope', 'style'] })
     const appearance = window.matchMedia('(prefers-color-scheme: dark)')
     const onAppearance = () => sendTheme.current?.()
     appearance.addEventListener('change', onAppearance)
@@ -163,7 +164,7 @@ export function PluginPageView({ plugin, page, visible = true }: PluginPageRef &
     <div ref={typefaceProbe} className="chat-view plugin-page-typeface" data-width={width} {...typeface} aria-hidden="true" />
     {!supported ? <div className="detail-empty"><div className="detail-empty-body">{t('PluginPage.unavailable')}</div></div>
       : error ? <div className="detail-empty" role="alert"><div className="detail-empty-body">
-        <span>{t('PluginPage.failed', { message: error })}</span>
+        <span>{t('PluginPage.failed', { message: error })}</span><SupportActions error={error} />
         <button type="button" className="button" onClick={() => setGeneration((n) => n + 1)}>{t('PluginPage.retry')}</button>
       </div></div>
       : !src ? <div className="detail-empty" role="status"><div className="detail-empty-body">{t('PluginPage.loading')}</div></div>

@@ -1,6 +1,6 @@
 import { mkdir, rm } from 'node:fs/promises'
 import path from 'node:path'
-import { app, net, session, shell, WebContentsView, type DownloadItem, type Event, type WebContents } from 'electron'
+import { app, net, session, shell, WebContentsView, type DownloadItem, type Event, type Session, type WebContents } from 'electron'
 import { chromium } from 'playwright-core'
 import { BROWSER_HOST_PROTOCOL_VERSION, writePrivateJson, type BrowserHostResult } from '@antumi/protocol/node'
 import { BROWSER_VIEWPORT, normalizeBrowserUrl, type BrowserNavigateTo, type BrowserStatus, type BrowserViewport } from '@antumi/protocol'
@@ -10,12 +10,12 @@ import { HostGate } from './host-gate'
 import { startHostServer, type HostServer } from './host-server'
 import { startTabProxy } from './tab-cdp-proxy'
 import { TabRegistry, type Tab } from './tabs'
-import { chromeUserAgent } from './user-agent'
-import { applyViewport } from './viewport'
+import { chromeUserAgent, mobileClientHints, mobileRequestHeaders, mobileUserAgent, siteUserAgent, type SiteUserAgent } from './user-agent'
+import { applyViewport, deviceOf } from './viewport'
 import type { WindowSlot } from './window-slot'
 import { bindBrowserShortcuts } from './browser-shortcuts'
 import { BrowserCapture } from './browser-capture'
-import { BrowserDownloads } from './browser-downloads'
+import { BrowserDownloads, type DownloadMirror } from './browser-downloads'
 import { UserInputs } from './user-input'
 import { pluginSessionRequest } from './plugin-session-request'
 
@@ -26,6 +26,63 @@ const NAVIGATION_TIMEOUT_MS = 35_000
 const READY: BrowserStatus = { state: 'ready', running: true }
 
 type Navigation = BrowserHostResult<'navigate'>
+
+// Requests that may need another name: Google's, and what its sign-in loads from elsewhere.
+const GOOGLE_REQUESTS = ['*://google.com/*', '*://*.google.com/*', '*://accounts.youtube.com/*', '*://*.gstatic.com/*', '*://*.googleusercontent.com/*']
+
+// A session's names for itself, one a siteUserAgent. A tab's pages take theirs through
+// followSiteUserAgent; requests to Google say Chrome here, and every request from a tab on Google's
+// sign-in says Android, so a page never contradicts itself. Set up once a session: Electron keeps
+// one header listener per session.
+const sessionAgents = new WeakMap<Session, Record<SiteUserAgent, string>>()
+function siteUserAgents(target: Session): Record<SiteUserAgent, string> {
+  const known = sessionAgents.get(target)
+  if (known) return known
+  const own = target.getUserAgent()
+  const agents = { own, chrome: chromeUserAgent(own, process.versions.chrome), android: mobileUserAgent(process.versions.chrome, true) }
+  sessionAgents.set(target, agents)
+  const hints = mobileClientHints(process.versions.chrome, true)
+  target.webRequest.onBeforeSendHeaders({ urls: GOOGLE_REQUESTS }, (request, callback) => {
+    if (request.webContents?.getUserAgent() === agents.android) callback({ requestHeaders: mobileRequestHeaders(request.requestHeaders, agents.android, hints) })
+    else if (siteUserAgent(request.url) !== 'own') callback({ requestHeaders: { ...request.requestHeaders, 'User-Agent': agents.chrome } })
+    else callback({})
+  })
+  return agents
+}
+
+// What a page reads as navigator.userAgent follows the site it is on, set as each navigation starts.
+// A redirect across that line (V2EX's 「Sign in with Google」) is started again instead: changing
+// the user agent mid-redirect trips a Chromium check that takes the whole app down, and changing
+// it once the redirect is under way makes Chromium reload the page it came from.
+// heldAtSize: whether the tab is held at a phone's or a tablet's size, which already passes for
+// Android (applyViewport) and keeps doing so.
+function followSiteUserAgent(contents: WebContents, heldAtSize: () => boolean): void {
+  const agents = siteUserAgents(contents.session)
+  const become = (agent: string) => {
+    const wasAndroid = contents.getUserAgent() === agents.android
+    contents.setUserAgent(agent)
+    // navigator.userAgentData, which only the debugger sets.
+    if ((agent !== agents.android && !wasAndroid) || heldAtSize() || !contents.debugger.isAttached()) return
+    void contents.debugger.sendCommand('Emulation.setUserAgentOverride', agent === agents.android
+      ? { userAgent: agent, platform: 'Linux armv8l', userAgentMetadata: mobileClientHints(process.versions.chrome, true) }
+      : { userAgent: '' }).catch(() => {})
+  }
+  contents.on('did-start-navigation', (details) => {
+    if (!details.isMainFrame || details.isSameDocument) return
+    const agent = agents[siteUserAgent(details.url)]
+    if (contents.getUserAgent() !== agent) become(agent)
+  })
+  contents.on('will-redirect', (details) => {
+    const agent = agents[siteUserAgent(details.url)]
+    if (!details.isMainFrame || contents.getUserAgent() === agent) return
+    details.preventDefault()
+    setImmediate(() => {
+      if (contents.isDestroyed()) return
+      become(agent)
+      contents.loadURL(details.url).catch(() => {})
+    })
+  })
+}
 
 export type BrowserHost = {
   server: HostServer
@@ -38,9 +95,16 @@ export type BrowserHost = {
 // over each tab's own CDP proxy, and shown to the user by the window slot. Core connects over the
 // host server, finding it through the host file, and keeps every policy; this only does.
 // confirmLeave: asks the user, there and then, whether to leave a page that asks before it is left.
-export async function startBrowserHost(slot: WindowSlot, hostFile: string, confirmLeave: () => boolean): Promise<BrowserHost> {
+// remote: when the backend runs on a server (docs/REMOTE.md 内置浏览器), where tabs go out, so a page
+// reaches what that machine does, its localhost included (plugin pages keep this machine's way
+// out), and how a finished download is put there for core to read.
+export type BrowserServer = { proxy: string | null; mirror: DownloadMirror | null }
+
+export async function startBrowserHost(slot: WindowSlot, hostFile: string, confirmLeave: () => boolean, remote: BrowserServer | null = null): Promise<BrowserHost> {
   const tabSession = session.fromPartition(PARTITION)
-  tabSession.setUserAgent(chromeUserAgent(tabSession.getUserAgent(), process.versions.chrome))
+  // Chromium sends loopback addresses past any proxy unless told not to.
+  if (remote?.proxy) await tabSession.setProxy({ proxyRules: remote.proxy, proxyBypassRules: '<-loopback>' })
+  siteUserAgents(tabSession)
   const views = new Map<string, WebContentsView>()
   const captures = new Map<string, BrowserCapture>()
   const pluginPartitions = new Map<string, string>()
@@ -49,7 +113,7 @@ export async function startBrowserHost(slot: WindowSlot, hostFile: string, confi
   let closing = false
 
   const registry = new TabRegistry(() => server?.emit({ event: 'tabs', tabs: registry.list() }))
-  const downloads = new BrowserDownloads(path.join(app.getPath('downloads'), 'Antumi'), (downloads) => server?.emit({ event: 'downloads', downloads }))
+  const downloads = new BrowserDownloads(path.join(app.getPath('downloads'), 'Antumi'), (downloads) => server?.emit({ event: 'downloads', downloads }), remote?.mirror ?? null)
   const tabOf = (webContentsId: number) => registry.all().find((tab) => views.get(tab.id)?.webContents.id === webContentsId) ?? null
   const onDownload = (_event: Event, item: DownloadItem, contents: WebContents) => {
     const tab = tabOf(contents.id)
@@ -101,6 +165,7 @@ export async function startBrowserHost(slot: WindowSlot, hostFile: string, confi
     view.setBounds({ x: 0, y: 0, ...BROWSER_VIEWPORT })
     const contents = view.webContents
     gate.install(contents.session)
+    followSiteUserAgent(contents, () => deviceOf(tabOf(contents.id)?.viewport ?? null) !== 'desktop')
     await contents.loadURL('about:blank')
     let proxy = await startTabProxy(contents)
     let browser = await chromium.connectOverCDP(proxy.endpoint).catch((error: unknown) => {
@@ -248,7 +313,7 @@ export async function startBrowserHost(slot: WindowSlot, hostFile: string, confi
     'plugin.session': async ({ key, site, request }) => {
       const partition = `persist:antumi-plugin-${key}`
       const current = session.fromPartition(partition)
-      current.setUserAgent(chromeUserAgent(current.getUserAgent(), process.versions.chrome))
+      siteUserAgents(current)
       if (request.action === 'disconnect') {
         for (const controller of pluginRequests.get(key) ?? []) controller.abort()
         await Promise.all(registry.all().filter((tab) => pluginPartitions.get(tab.id) === partition).map((tab) => tab.attachment.close()))

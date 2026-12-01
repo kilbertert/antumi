@@ -1,16 +1,17 @@
 import { t, tr } from '../i18n'
 import { useCallback, useState, type FormEvent } from 'react'
-import { MAX_TASK_REPOS, type TaskRepo } from '@antumi/protocol'
+import { MAX_TASK_REPOS, type TaskRepo, type ProjectChoice } from '@antumi/protocol'
 import { perform, useCore } from '../core-store'
 import { canPickFolder, pickFolder } from '../desktop-bridge'
 import { ContextMenu, MenuItem, menuPoint, type MenuPoint } from './ContextMenu'
 import { Popover } from './Popover'
-import { FolderIcon } from './icons'
+import { ChevronDownIcon, ChevronRightIcon, FolderIcon } from './icons'
 import { ProjectIcon } from './ProjectIcon'
+import { projectName } from '../project-names'
+import { availableProjects, useRecentProjectChoices, useProjectDescriptions } from '../project-choices'
+import { ProjectChoiceLabel, projectChoiceTitle } from './ProjectChoiceLabel'
 
-export function projectName(projectPath: string): string {
-  return projectPath.split(/[\\/]/).filter(Boolean).at(-1) ?? projectPath
-}
+export { projectName }
 
 export function projectNames(paths: readonly string[]): string {
   return paths.length ? paths.map(projectName).join('、') : t('ProjectPicker.noProject')
@@ -70,43 +71,48 @@ function PathForm({ onSubmit }: { onSubmit: (projectPath: string) => void }) {
 
 function ProjectMenu({
   recent,
+  selected,
   onAdd,
   onBrowse,
   onForget,
-  onClose
+  onClose,
+  above
 }: {
-  recent: readonly string[]
+  recent: readonly ProjectChoice[]
+  selected: readonly string[]
   onAdd: (projectPath: string) => void
   onBrowse: () => void
   onForget: (projectPath: string) => void
   onClose: () => void
+  above: boolean
 }) {
   const location = useProjectLocation()
+  const [copiesOpen, setCopiesOpen] = useState(false)
+  const { sources, copies } = availableProjects(recent, selected)
+  const rows = (choices: readonly ProjectChoice[]) => choices.map((choice) => (
+    <li key={choice.path} className="menu-row">
+      <button type="button" className="menu-item" title={projectChoiceTitle(choice)} onClick={() => onAdd(choice.path)}>
+        <ProjectChoiceLabel choice={choice} location={location(choice.path)} />
+      </button>
+      <button type="button" className="icon-button"
+        title={t('ProjectPicker.removeFromRecentProjectsExistingTasksAndConversations')}
+        aria-label={t('ProjectPicker.removeFromRecentProjects', { value1: projectName(choice.path) })}
+        onClick={() => onForget(choice.path)}>×</button>
+    </li>
+  ))
   return (
-    <Popover label={t('ProjectPicker.addProject')} onClose={onClose}>
+    <Popover label={t('ProjectPicker.addProject')} onClose={onClose} side={above ? 'above' : 'below'}>
       {recent.length > 0 && (
         <>
           <div className="menu-label">{t('ProjectPicker.recent')}</div>
-          <ul className="menu-list">
-            {recent.map((projectPath) => (
-              <li key={projectPath} className="menu-row">
-                <button type="button" className="menu-item" title={projectPath} onClick={() => onAdd(projectPath)}>
-                  <ProjectIcon path={projectPath} />
-                  <span className="menu-item-name">{projectName(projectPath)}</span>
-                  <span className="menu-item-path project-location">{location(projectPath)}</span>
-                </button>
-                <button
-                  type="button"
-                  className="icon-button"
-                  title={t('ProjectPicker.removeFromRecentProjectsExistingTasksAndConversations')}
-                  aria-label={t('ProjectPicker.removeFromRecentProjects', { value1: projectName(projectPath) })}
-                  onClick={() => onForget(projectPath)}
-                >
-                  ×
-                </button>
-              </li>
-            ))}
-          </ul>
+          <ul className="menu-list">{rows(sources)}</ul>
+          {copies.length > 0 && <>
+            <button type="button" className="menu-item project-copies-toggle" aria-expanded={copiesOpen}
+              onClick={() => setCopiesOpen(!copiesOpen)}>
+              <ChevronRightIcon /><span>{t('ProjectChoices.worktree')}</span><span className="project-copies-count">{copies.length}</span>
+            </button>
+            {copiesOpen && <ul className="menu-list">{rows(copies)}</ul>}
+          </>}
           <div className="menu-separator" />
         </>
       )}
@@ -129,7 +135,8 @@ export function ProjectPicker({
   locked = false,
   primaryLocked = false,
   maxProjects = MAX_TASK_REPOS,
-  compact = false
+  compact = false,
+  dock
 }: {
   projects: readonly ProjectEntry[]
   onChange: (paths: string[]) => void
@@ -137,14 +144,19 @@ export function ProjectPicker({
   primaryLocked?: boolean
   maxProjects?: number
   compact?: boolean
+  dock?: { label: string; hint?: string }
 }) {
-  // Open menu → the recent projects it offers; null while closed.
-  const [menu, setMenu] = useState<string[] | null>(null)
-  const close = useCallback(() => setMenu(null), [])
+  const [open, setOpen] = useState(false)
+  if (dock && locked && open) setOpen(false)
+  const choices = useRecentProjectChoices(open)
+  const [forgotten, setForgotten] = useState<readonly string[]>([])
+  const recent = choices.filter((choice) => !forgotten.includes(choice.path) && (!choice.source || !forgotten.includes(choice.source)))
+  const close = useCallback(() => setOpen(false), [])
   // An additional project's right-click menu, which makes it the primary one.
-  const [projectMenu, setProjectMenu] = useState<{ path: string; at: MenuPoint } | null>(null)
+  const [projectMenu, setProjectMenu] = useState<{ path: string; at: MenuPoint; anchor: HTMLElement } | null>(null)
   const closeProjectMenu = useCallback(() => setProjectMenu(null), [])
   const paths = projects.map((project) => project.path)
+  const descriptions = useProjectDescriptions(paths)
   const promotable = !locked && !primaryLocked
   const promote = (projectPath: string) => {
     setProjectMenu(null)
@@ -152,34 +164,24 @@ export function ProjectPicker({
   }
 
   const add = (projectPath: string) => {
-    setMenu(null)
+    setOpen(false)
     onChange([...paths, projectPath])
   }
 
-  const browse = async (recent: readonly string[]) => {
-    setMenu(null)
-    const picked = await pickFolder(recent[0] ? parentDir(recent[0]) : undefined)
+  const browse = async (recent: readonly ProjectChoice[]) => {
+    setOpen(false)
+    const picked = await pickFolder(recent[0] ? parentDir(recent[0].source ?? recent[0].path) : undefined)
     if (picked) {
       add(picked)
     }
   }
 
-  const open = async () => {
-    const recent = ((await perform((rpc) => rpc.call('projects.recent', {}))) ?? []).filter(
-      (projectPath) => !paths.includes(projectPath)
-    )
-    // Nothing to choose from yet: go straight to the folder dialog.
-    if (recent.length === 0 && canPickFolder()) {
-      await browse(recent)
-    } else {
-      setMenu(recent)
-    }
-  }
-
   const forget = async (projectPath: string) => {
-    if (await perform((rpc) => rpc.call('projects.forget', { path: projectPath }))) {
-      setMenu((current) => current?.filter((entry) => entry !== projectPath) ?? null)
-    }
+    const removed = recent.filter((choice) => choice.path === projectPath || choice.source === projectPath)
+    if (await perform(async (rpc) => {
+      for (const choice of removed) await rpc.call('projects.forget', { path: choice.path })
+      return true
+    })) setForgotten((known) => [...known, projectPath, ...removed.map((choice) => choice.path)])
   }
 
   return (
@@ -193,17 +195,19 @@ export function ProjectPicker({
           title={[
             index === 0 ? t('ProjectPicker.primaryProject', { value1: project.path }) : project.path,
             project.worktreePath && `worktree：${project.worktreePath}`,
+            descriptions[index]?.worktree && projectChoiceTitle(descriptions[index]),
             promotable && index > 0 && t('ProjectPicker.rightClickToMakePrimary'),
             !locked && primaryLocked && index === 0 && t('ProjectPicker.primaryProjectIsFixedAfterTheConversationStarts')
           ].filter(Boolean).join('\n')}
           onContextMenu={promotable && index > 0 ? (event) => {
             event.preventDefault()
-            setProjectMenu({ path: project.path, at: menuPoint(event) })
+            setProjectMenu({ path: project.path, at: menuPoint(event), anchor: event.currentTarget })
           } : undefined}
         >
           <span className="chip-main chip-static">
             <ProjectIcon path={project.path} />
             <span className="project-name">{projectName(project.path)}</span>
+            {descriptions[index]?.worktree && <span className="project-copy-badge">{t('ProjectChoices.copy')}</span>}
             {index === 0 && <span className="visually-hidden">{t('ProjectPicker.primaryProject_1427')}</span>}
           </span>
           {!locked && !(primaryLocked && index === 0) && (
@@ -220,35 +224,40 @@ export function ProjectPicker({
         </span>
       ))}
       {projectMenu && (
-        <ContextMenu at={projectMenu.at} label={t('GitInspector.actionsFor', { value1: projectName(projectMenu.path) })} onClose={closeProjectMenu}>
+        <ContextMenu at={projectMenu.at} anchor={projectMenu.anchor} label={t('GitInspector.actionsFor', { value1: projectName(projectMenu.path) })} onClose={closeProjectMenu}>
           <MenuItem label={t('ProjectPicker.makePrimaryProject')} onSelect={() => promote(projectMenu.path)} />
         </ContextMenu>
       )}
-      {!locked && paths.length < maxProjects && (
-        <span className="menu-anchor">
+      {(!locked || dock) && paths.length < maxProjects && (
+        <span className="menu-anchor" title={dock?.hint}>
           <button
             type="button"
-            className="chip chip-add-button"
+            className={dock ? 'chat-projects' : 'chip chip-add-button'}
             aria-haspopup="dialog"
-            aria-expanded={menu !== null}
-            onClick={() => (menu ? setMenu(null) : void open())}
+            aria-expanded={open}
+            disabled={locked}
+            onClick={() => setOpen(!open)}
           >
-            {compact && paths.length === 0 ? (
+            {dock ? (
+              <><FolderIcon /><span className="chat-projects-name">{dock.label}</span><ChevronDownIcon /></>
+            ) : compact && paths.length === 0 ? (
               <>{tr('ProjectPicker.noProject_1431', { value1: <FolderIcon /> })}</>
             ) : t('ProjectPicker.addProject_1432')}
           </button>
-          {menu && (
+          {open && (
             <ProjectMenu
-              recent={menu}
+              recent={recent}
+              selected={paths}
               onAdd={add}
-              onBrowse={() => void browse(menu)}
+              onBrowse={() => void browse(recent)}
               onForget={(projectPath) => void forget(projectPath)}
               onClose={close}
+              above={Boolean(dock)}
             />
           )}
         </span>
       )}
-      {locked && projects.length === 0 && <span className="muted">{t('ProjectPicker.notSet')}</span>}
+      {!dock && locked && projects.length === 0 && <span className="muted">{t('ProjectPicker.notSet')}</span>}
     </div>
   )
 }

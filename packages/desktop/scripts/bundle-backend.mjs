@@ -2,11 +2,12 @@
 // each, run by Electron's binary as plain Node (ELECTRON_RUN_AS_NODE), so users need no Node
 // install. node-pty stays external: its prebuilt binding is copied beside the bundles.
 import { execFileSync } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { assertLinuxBindingCompatible } from './linux-binding-compatibility.mjs'
 
 const desktop = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
 const repo = path.resolve(desktop, '../..')
@@ -21,11 +22,11 @@ cpSync(path.join(repo, 'packages/dsh-runtime/dist/runtime.tgz'), path.join(out, 
 // Some bundled CJS dependencies call require() at runtime; give the ESM output one.
 const banner = `import { createRequire as __antumiRequire } from 'node:module';\nconst require = __antumiRequire(import.meta.url);\n`
 
-// With --wsl, the two programs only a backend inside a WSL distro has, which a Windows app runs
-// there (docs/WSL.md): the tunnel helper, and what tells it which of daemon and core to start. No
-// app's own backend carries them.
-const forWsl = process.argv.includes('--wsl')
-  ? [['wsl-tunnel', 'packages/core/src/wsl-tunnel-main.ts'], ['backend-control', 'packages/core/src/backend-control-main.ts']]
+// With --linux-backend, the two programs only a backend on another Linux machine has, which the app
+// runs there (docs/WSL.md, docs/REMOTE.md): the tunnel helper, and what tells it which of daemon
+// and core to start. No app's own backend carries them.
+const forLinuxBackend = process.argv.includes('--linux-backend')
+  ? [['backend-tunnel', 'packages/core/src/backend-tunnel-main.ts'], ['backend-control', 'packages/core/src/backend-control-main.ts']]
   : []
 
 for (const [name, entry] of [
@@ -37,9 +38,10 @@ for (const [name, entry] of [
   ['gateway', 'packages/core/src/gateway-main.ts'],
   // The channel gateway, likewise (channel-service.ts): the chat platforms' connections.
   ['channel-gateway', 'packages/core/src/channel-gateway-main.ts'],
+  ['wechat-ilink', 'packages/core/src/wechat-ilink-main.ts'],
   // CodeArts' bridge, which an agent stage runs (codearts-bridge-command.ts).
   ['codearts-bridge', 'packages/core/src/codearts-bridge-main.ts'],
-  ...forWsl
+  ...forLinuxBackend
 ]) {
   await build({
     entryPoints: [path.join(repo, entry)],
@@ -90,6 +92,13 @@ for (const piece of ['package.json', 'lib', ...prebuilds]) {
 for (const piece of prebuilds) {
   const helper = path.join(ptyOut, piece, 'spawn-helper')
   if (existsSync(helper)) chmodSync(helper, 0o755)
+}
+
+// A cached binding may have been compiled on a newer Linux than this package supports.
+if (platform === 'linux') {
+  const binding = path.join(ptyOut, 'build/Release/pty.node')
+  assertLinuxBindingCompatible(readFileSync(binding), forLinuxBackend.length > 0)
+  createRequire(import.meta.url)(binding)
 }
 
 const commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
