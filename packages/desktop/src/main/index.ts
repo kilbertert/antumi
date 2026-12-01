@@ -10,7 +10,8 @@ import { AGENT_PREVIEW_SCHEME } from '../shared/agent-preview'
 import { applicationMenu } from './application-menu'
 import type { BackendFileRead } from './linux-backend/backend-elsewhere'
 import { ShortcutAction, ShortcutSettings } from '../shared/keyboard-shortcuts'
-import { ensureBackend, stopBackendForInstall } from './backend'
+import { readCoreEndpoint } from '@antumi/protocol/node'
+import { ensureBackend } from './backend'
 import { AppBackend } from './app-backend'
 import { BackendLocation } from '../shared/backend-location'
 import { popupWindowOptions, RequestPopup } from './request-popup'
@@ -96,6 +97,38 @@ function previewResponse(real: string, body: Buffer, source = `${PREVIEW_SCHEME}
   return new Response(content, { headers: { 'content-type': type, 'content-security-policy': previewPolicy(source), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } })
 }
 
+// The same URL, read on the far side: core owns that filesystem, and files.read is the call the
+// chat already trusts for text. One connection is kept and reopened on failure, because core
+// restarts change the port and token in core.json.
+let previewRpc: { url: string; connection: Awaited<ReturnType<typeof connectRpc>> } | null = null
+async function remotePreviewRpc() {
+  const endpoint = await readCoreEndpoint()
+  if (!endpoint) return null
+  const url = coreUrl(endpoint)
+  if (previewRpc?.url === url) return previewRpc.connection
+  const connection = await connectRpc(url)
+  previewRpc = { url, connection }
+  return connection
+}
+
+async function serveRemotePreview(path: string): Promise<Response> {
+  try {
+    const rpc = await remotePreviewRpc()
+    if (!rpc) return new Response('not found', { status: 404 })
+    // The file's own folder is the root it is allowed from; a path outside it is refused by core.
+    const roots = [dirname(path)]
+    const read = await rpc.call('files.read', { roots, path })
+    if (read.kind !== 'text') return new Response('not found', { status: 404 })
+    const type = PREVIEW_TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream'
+    // Only text arrives this way; an image extension would be mislabelled as text, so say so.
+    if (!type.startsWith('text/') && type !== 'application/json' && type !== 'image/svg+xml') return new Response('not found', { status: 404 })
+    const content = type.startsWith('text/html') ? previewHtml(read.text) : read.text
+    return new Response(content, { headers: { 'content-type': type, 'content-security-policy': previewPolicy(`${PREVIEW_SCHEME}:`), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } })
+  } catch {
+    return new Response('not found', { status: 404 })
+  }
+}
+
 async function servePreview(request: Request): Promise<Response> {
   const url = new URL(request.url)
   const named = decodeURIComponent(url.pathname)
@@ -108,6 +141,9 @@ async function servePreview(request: Request): Promise<Response> {
   }
   // A Windows path comes as /C:/x (see urlPath in the renderer).
   const spelled = process.platform === 'win32' && /^\/[a-zA-Z]:\//.test(named) ? named.slice(1) : named
+  // A remote backend's files are not on this machine; they are read through core instead (the
+  // binary side of the gap is docs/REMOTE-CORE.md §4.4).
+  if (backend.isRemote()) return serveRemotePreview(spelled)
   // A file of a backend in WSL is read where this machine reaches it.
   const path = backend.fromBackendPath(spelled)
   if (!path || !isAbsolute(path)) return new Response('not found', { status: 404 })
@@ -429,6 +465,9 @@ ipcMain.handle('antumi:wallpaper-clear', async (event) => {
 
 ipcMain.handle('antumi:core-endpoint', () => backend.coreEndpoint())
 
+// Remote mode's failure is not a local core the user can start, so it has to say its own reason.
+ipcMain.handle('antumi:remote-problem', () => backend.remoteProblem())
+
 // Where the backend runs, and the choice of it for the next start: the app talks to one backend
 // for as long as it runs, so a new choice restarts it.
 ipcMain.handle('antumi:backend-location', () => backend.state())
@@ -465,12 +504,12 @@ ipcMain.on('antumi:backend-path', (event, path: unknown) => {
 
 // A folder or file the user picked, as core names it. One a backend in WSL cannot reach (another
 // distro's, a network share), or any on this machine for a backend that has no path to them (a
-// server), is said so rather than handed over as a path that leads nowhere.
+// server or remote host), is said so rather than handed over as a path that leads nowhere.
 function picked(window: BrowserWindow | null, path: string | undefined): string | null {
   if (!path) return null
   const named = backend.toBackendPath(path)
   if (named) return named
-  const message = backend.files()
+  const message = backend.files() || backend.isRemote()
     ? uiText('Antumi runs on another machine, which cannot reach the files of this computer', 'Antumi 运行在另一台机器上，访问不到这台电脑上的文件')
     : uiText('This place cannot be reached from the WSL distro Antumi runs in', '运行 Antumi 的 WSL 发行版访问不到这个位置')
   const options = { type: 'warning' as const, message, detail: path }
@@ -752,9 +791,9 @@ const updater = app.isPackaged || updateApi ? new AppUpdater({
 // The installer then runs silently into the same folder (--updated keeps it an update) and starts
 // the new version when done (--force-run).
 async function installOnWindows(installer: string): Promise<void> {
-  const backend = await stopBackendForInstall()
-  if (!backend.stopped) {
-    if (backend.blockers) throw new InstallBlocked(backend.blockers)
+  const stopped = await backend.stopForInstall()
+  if (!stopped.stopped) {
+    if (stopped.blockers) throw new InstallBlocked(stopped.blockers)
     // Part of it may have gone before the rest would not: bring back what is missing.
     void ensureBackend()
     throw new Error('backend-unresponsive')
@@ -856,13 +895,18 @@ void app.whenReady().then(async () => {
       mirror: files ? async (local: string) => { const put = await files.put(local, 'downloads'); return put.kind === 'ok' ? put.path : null } : null
     }
   }
-  void backend.start().then(browserServer).catch(() => null).then((remote) => startBrowserHost(slot, backend.browserHostFile(), confirmLeavePage, remote).then(
-    (host) => {
-      browserHost = host
-      backend.browserHostStarted(host.server)
-    },
-    (error: unknown) => console.error('[antumi] the browser host did not start', error)
-  ))
+  void backend.start().then(() => {
+    // Remote mode: the host still runs here, but the file that announces it would land in this
+    // machine's home, which the remote core never reads (docs/REMOTE-CORE.md §4.3).
+    if (backend.isRemote()) return
+    return browserServer().catch(() => null).then((remote) => startBrowserHost(slot, backend.browserHostFile(), confirmLeavePage, remote).then(
+      (host) => {
+        browserHost = host
+        backend.browserHostStarted(host.server)
+      },
+      (error: unknown) => console.error('[antumi] the browser host did not start', error)
+    ))
+  })
   // A failed check is only logged: the next tick tries again.
   setInterval(
     () => void backend.replaceOldDaemon().catch((error: unknown) => console.error('[antumi] the old daemon was not replaced', error)),
