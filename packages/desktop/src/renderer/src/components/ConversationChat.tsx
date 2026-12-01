@@ -58,7 +58,7 @@ import { InvestigationPreparing } from './InvestigationPreparing'
 import { InvestigationReference } from './InvestigationReference'
 import { TranslateButton, useTranslated } from './TranslateButton'
 import { ChatFind, useChatFindState, type ChatHistoryResult } from './ChatFind'
-import { ArrowDownIcon, ChevronDownIcon, ChevronRightIcon, FileChangesIcon, AgentIcon, ForkIcon, PencilIcon } from './icons'
+import { ArrowDownIcon, ChevronDownIcon, ChevronRightIcon, EnterIcon, FileChangesIcon, AgentIcon, ForkIcon, PencilIcon } from './icons'
 import { StopBackground } from '../background-work'
 import { activityOf } from '../chat-activity'
 import { ChatActivityStep } from './ChatActivityStep'
@@ -212,14 +212,17 @@ function EditButton({ conversationId, item }: { conversationId: string; item: Us
   )
 }
 
-function EditInComposerButton({ conversationId, message, local = false }: {
-  conversationId: string; message: Pick<UserItem, 'text' | 'images' | 'references'> & { ref?: string }; local?: boolean
+// The message back in the input, to change and send as a new one. icon: among a message's icons,
+// in place of the words a failed send's row shows.
+function EditInComposerButton({ conversationId, message, local = false, icon = false }: {
+  conversationId: string; message: Pick<UserItem, 'text' | 'images' | 'references'> & { ref?: string }; local?: boolean; icon?: boolean
 }) {
   const surface = useChatSurface()
   const editing = useMessageEdit(conversationId)
   if (surface.sendBlocker || editing) return null
+  const look = icon ? { className: 'copy-button fork-button', 'aria-label': t('ConversationChat.editAndSendTooltip'), 'data-tooltip': t('ConversationChat.editAndSendTooltip') } : { className: 'link-button' }
   return (
-    <button type="button" className="link-button" onClick={(event) => {
+    <button type="button" {...look} onClick={(event) => {
       if (event.detail > 1) return
       if (local) {
         const current = useChatDeliveries.getState()[conversationId]?.find((entry) => entry.ref === message.ref)
@@ -228,7 +231,7 @@ function EditInComposerButton({ conversationId, message, local = false }: {
         discardChatDelivery(conversationId, current.ref)
       } else if (!editInComposer(conversationId, message)) return
       focusChatInput(conversationId)
-    }}>{t('ChatDelivery.editAndSend')}</button>
+    }}>{icon ? <EnterIcon /> : t('ChatDelivery.editAndSend')}</button>
   )
 }
 
@@ -239,8 +242,8 @@ function UserMessageFooter({ conversationId, item }: { conversationId: string; i
       {retry && <RetryTurnButton conversationId={conversationId} item={retry} inline />}
       <span className="chat-user-secondary-actions">
         <MessageTime at={item.at} />
-        {(saidText(item.text) || item.images.length > 0) && <EditInComposerButton conversationId={conversationId} message={item} />}
         {saidText(item.text) && <CopyButton text={withoutQuoteMarkers(saidText(item.text))} label={t('ConversationChat.copyMessage')} />}
+        {(saidText(item.text) || item.images.length > 0) && <EditInComposerButton conversationId={conversationId} message={item} icon />}
         <EditButton conversationId={conversationId} item={item} />
         <ForkButton item={item} />
       </span>

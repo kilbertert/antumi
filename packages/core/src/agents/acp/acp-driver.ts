@@ -36,7 +36,7 @@ const Initialized = z.looseObject({
 const Content = z.looseObject({ type: z.string(), text: z.string().optional(), data: z.string().optional() })
 const Update = z.looseObject({
   sessionUpdate: z.string(), content: z.unknown().optional(), toolCallId: z.string().optional(), name: z.string().optional(), title: z.string().optional(), kind: z.string().optional(),
-  status: z.string().optional(), rawInput: z.unknown().optional(), rawOutput: z.unknown().optional(), locations: z.array(z.looseObject({ path: z.string(), line: z.number().optional() })).optional(),
+  messageId: z.string().optional(), status: z.string().optional(), rawInput: z.unknown().optional(), rawOutput: z.unknown().optional(), locations: z.array(z.looseObject({ path: z.string(), line: z.number().optional() })).optional(),
   entries: z.array(z.looseObject({ content: z.string(), status: z.string() })).optional(), currentModeId: z.string().optional(), configOptions: AcpConfigs.optional(),
   availableCommands: z.array(z.looseObject({ name: z.string(), description: z.string(), kind: z.string().optional(), input: z.looseObject({ hint: z.string().optional() }).nullish() })).optional()
 })
@@ -119,6 +119,9 @@ const PermissionOutcome = z.looseObject({ outcome: z.looseObject({ outcome: z.st
 type Pending = { rawId: string | number; itemId: string; kind: 'permission' | 'permissionQuestion' | 'question' | 'formQuestion' | 'plan'; options?: z.infer<typeof Permission>['options']; planRunMode?: ChatPermissionMode; multiple?: ReadonlySet<string> }
 const FORM = 'elicitation/create'
 type Request = { method: string; params: unknown }
+// A user message as the agent's session holds it: its text, and the agent's own messages just before
+// and after it, by the ids its chunks carry (null: none seen in this stage).
+export type AcpPlacement = { text: string; after: string | null; reply: string | null }
 type Steering = Omit<ChatQueued, 'held'> & { turnRef: string | null; strict: boolean; steerBy: AcpSteer }
 type ThoughtLevel = { id: string; name: string; values: AcpOptionValue[] }
 
@@ -181,6 +184,10 @@ export class AcpDriver implements ChatDriver {
   // and their answers (null: done).
   private readonly userMessages = new Map<string, string>()
   private readonly rewinds = new Map<string, string | null | 'pending'>()
+  // Where each user message went among the agent's own messages, by ref, for an agent whose session
+  // is taken back from outside (AgentAdapter.session.rewind.outside); the agent's latest message.
+  private readonly placements = new Map<string, AcpPlacement>()
+  private lastReply: string | null = null
   private session: string | null = null
   private exited = false
   private startError: string | null = null
@@ -336,7 +343,7 @@ export class AcpDriver implements ChatDriver {
   providerSessionId(): string | null { return this.session }
   canSteer(): boolean { return Boolean(this.steerBy && this.session && this.turn && !this.stopping && !(this.steerBy.mode === 'takeover' && this.pending.size > 0)) }
 
-  rewindTarget(ref: string): unknown { return this.dialect.rewind ? this.userMessages.get(ref) ?? null : null }
+  rewindTarget(ref: string): unknown { return this.dialect.rewind ? this.userMessages.get(ref) ?? null : this.placements.get(ref) ?? null }
 
   rewindTo(target: unknown, _text: string, files: boolean): { frame: unknown; sends: boolean } {
     const rewind = this.dialect.rewind
@@ -594,6 +601,7 @@ export class AcpDriver implements ChatDriver {
         this.turnCostReported = false
         this.items.put({ id: `u:${eventRef}`, kind: 'user', text, images: [...images] }, at)
         this.messages.push({ role: 'user', text: messageText(text, images), eventKey: `chat:${eventRef}:user`, complete: false })
+        this.place(eventRef, text)
       }
       return
     }
@@ -657,6 +665,21 @@ export class AcpDriver implements ChatDriver {
     this.queue.sent(message.ref)
     this.items.put({ id: `u:${message.ref}`, kind: 'user', text: message.text, images: message.images, steer: true }, at)
     this.messages.push({ role: 'user', text: messageText(message.text, message.images), eventKey: `chat:${message.ref}:user`, complete: false })
+    this.place(message.ref, message.text)
+  }
+
+  // A message sent again under its ref (a retry) keeps where it first went: taking it back from
+  // there takes the attempts after it too.
+  private place(ref: string, text: string): void {
+    if (!this.placements.has(ref)) this.placements.set(ref, { text, after: this.lastReply, reply: null })
+  }
+
+  // A thought's id names its message and the part (msg_…:reasoning:0).
+  private replied(messageId: string): void {
+    const id = messageId.split(':', 1)[0] ?? messageId
+    this.lastReply = id
+    // A message taken into the running turn may land while the reply it interrupts is still going.
+    for (const placement of this.placements.values()) if (placement.reply === null && placement.after !== id) placement.reply = id
   }
 
   private receive(frame: Frame, at: number): void {
@@ -1015,6 +1038,7 @@ export class AcpDriver implements ChatDriver {
       return
     }
     if (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') {
+      if (update.messageId) this.replied(update.messageId)
       const text = Content.safeParse(update.content).data?.text ?? ''
       const kind = update.sessionUpdate === 'agent_message_chunk' ? 'assistant' : 'reasoning'
       const previous = this.turn.block ? this.items.get(this.turn.block) : undefined

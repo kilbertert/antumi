@@ -1,4 +1,4 @@
-import type { AgentAuthentication, AgentCliInstallation, AgentKind, ChatCatalog, ChatModel, ChatPermissionMode, EnvironmentCheck, KnowledgeBase } from '@antumi/protocol'
+import type { AgentAuthentication, AgentCliInstallation, AgentKind, ChatCatalog, ChatModel, ChatPermissionMode, EnvironmentCheck, FileRewind, KnowledgeBase } from '@antumi/protocol'
 import type { AgentCommand, AgentMcpServer, McpServer } from '../agent-command'
 import type { ChatDriver, ChatPreferences, ChatStageOptions } from '../chat-driver'
 import type { ResetCreditUse, UsageSource } from '../usage-source'
@@ -94,6 +94,19 @@ export type QuickCommand = { command: string; args: string[]; stdin: string | nu
 // How long an agent is given to obey a cancel, then a TERM, before it is stopped harder.
 export type CancelGrace = { cancelGraceMs: number; termGraceMs: number }
 
+// The agent's session as it is taken back outside its process: its id, and the folder it ran in.
+export type RewindSession = { providerSessionId: string; cwd: string }
+
+// Takes a session back without its process (AgentAdapter.session.rewind.outside). find turns what the
+// driver's rewindTarget named into the agent's own message, or throws a Rejection saying why it cannot;
+// preview says what putting the files back would change, changing nothing; rewind takes the session
+// back to just before the message, its files too where asked, and says what of them it put back.
+export type SessionRewind = {
+  find(at: RewindSession, target: unknown): Promise<string>
+  preview(at: RewindSession, messageId: string): Promise<FileRewind>
+  rewind(at: RewindSession, messageId: string, files: boolean): Promise<FileRewind>
+}
+
 // The stage an adapter's launch steps act for.
 export type AgentStage = { sessionsRoot: string; conversationId: string; stageId: string; planOnly: boolean }
 
@@ -144,8 +157,9 @@ export interface AgentAdapter {
     nativeFork: 'any' | 'latest' | 'none'
     // Takes its own session back to just before one of the user's messages and goes on in it (the
     // driver's rewindTo): any of them, or only the latest; files: putting back what it changed too.
-    // Without it, an edit in place forks the session where nativeFork is 'any'.
-    rewind?: { messages: 'any' | 'latest'; files: boolean }
+    // Without it, an edit in place forks the session where nativeFork is 'any'. outside: it is taken
+    // back from outside its process, while that is stopped, rather than by the driver's rewindTo.
+    rewind?: { messages: 'any' | 'latest'; files: boolean; outside?: SessionRewind }
   }
   // How long its handshake may take, where the host's own wait is too short.
   readonly startTimeoutMs?: number

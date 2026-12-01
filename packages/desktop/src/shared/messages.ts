@@ -577,6 +577,7 @@ export const MESSAGES = {
   "ChatComposer.interruptAndSend": {"zh": "打断并发送", "en": "Interrupt and send"},
   "ConversationChat.editMessage": {"zh": "编辑", "en": "Edit"},
   "ConversationChat.editMessageTooltip": {"zh": "编辑这条消息，从这里重新开始", "en": "Edit this message and start again from here"},
+  "ConversationChat.editAndSendTooltip": {"zh": "编辑后发送：放回输入框，改好作为新消息发出", "en": "Edit to send: back into the input, sent as a new message"},
   "ChatComposer.editingMessage": {"zh": "正在编辑消息：发出后从这里重新开始，之后的对话会撤回", "en": "Editing a message: sending starts again from here and takes back what followed"},
   "ChatComposer.cancelEdit": {"zh": "取消编辑", "en": "Cancel edit"},
   "MessageEdit.forkInstead": {"zh": "这条消息不能在原处编辑：{reason}。要从它之前 fork 一个新会话，在那里改这条消息吗？", "en": "This message cannot be edited where it is: {reason}. Fork a new conversation before it and change the message there?"},

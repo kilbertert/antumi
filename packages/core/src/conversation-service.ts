@@ -12,7 +12,7 @@ import { ALLOW_SITE_ALWAYS, MEMORY_NOTE_TOOL, canReuseConversation, DEFAULT_ACCO
 import { channelPrompt } from './channel-prompt'
 import type { RunMeasure } from './agent-run-store'
 import type { AttachmentStore } from './attachment-store'
-import { isLiteralSlashPrompt, WHOLE_SESSION_FORK, type ChatAnswer, type StageMessage } from './chat-driver'
+import { isLiteralSlashPrompt, NO_FILES_TO_REWIND, WHOLE_SESSION_FORK, type ChatAnswer, type StageMessage } from './chat-driver'
 import { catalogOf, probeChatCatalog, probeChatCommands } from './chat-catalog'
 import { ChatHost, type ChatStage } from './chat-host'
 import { ChatLog, type LoggedRecord } from './chat-log'
@@ -1380,7 +1380,8 @@ export class ConversationService {
     const later = point.items.slice(point.items.indexOf(before) + 1).some((item) => item.kind === 'user')
     const reason = latest?.id !== cutStage.id ? '只能在原处编辑最近这段对话里的消息'
       : rewind ? (rewind.messages === 'latest' && later ? `${label} 只能在原处编辑最后一条消息`
-        : target === null ? '这条消息发出时没有记下它在会话里的位置' : null)
+        : target === null ? '这条消息发出时没有记下它在会话里的位置'
+          : rewind.outside && cutStage.providerSessionId === null ? `这段对话还没有 ${label} 的会话` : null)
         : nativeFork !== 'any' ? `${label} 不能从中间接着它的会话`
           : earlier && (agent !== cutStage.agent || fork.providerSessionId === null) ? '它前面那一轮不在这个 Agent 的会话里'
             : earlier && fork.at === null ? '它前面那一轮被中断了，没有可以接着的回复'
@@ -1388,11 +1389,22 @@ export class ConversationService {
     const checkpoint = reason === null && !rewind && ref ? this.chats.checkpoint(this.chatStage(conversation, cutStage), ref) : null
     // In place by the agent itself, or by a fork of its session at the turn before.
     const inPlace = reason === null && rewind ? { target, files: rewind.files } : null
-    return { ...point, conversation, before, reason, checkpoint, inPlace }
+    // Taken back from outside its process: the session, where it ran.
+    const outside = inPlace && rewind?.outside && cutStage.providerSessionId !== null
+      ? { rewind: rewind.outside, at: { providerSessionId: cutStage.providerSessionId, cwd: cutStage.workspacePath ?? conversation.workspacePath } }
+      : null
+    return { ...point, conversation, before, reason, checkpoint, inPlace, outside }
   }
 
   async rewindCheck(id: string, stageId: string, itemId: string): Promise<{ inPlace: boolean; reason: string | null; files: boolean; preview: FileRewind | null }> {
-    const { reason, checkpoint, cutStage, inPlace } = this.rewindPoint(id, stageId, itemId)
+    const { reason, checkpoint, cutStage, inPlace, outside } = this.rewindPoint(id, stageId, itemId)
+    if (outside && inPlace) {
+      // Asked of the session where the agent keeps it, which a running process leaves readable.
+      const found = await outside.rewind.find(outside.at, inPlace.target).then((messageId) => ({ messageId }), (error: unknown) => ({ refused: error instanceof Error ? error.message : String(error) }))
+      if ('refused' in found) return { inPlace: false, reason: found.refused, files: false, preview: null }
+      const preview = inPlace.files ? await outside.rewind.preview(outside.at, found.messageId).catch(() => null) : null
+      return { inPlace: true, reason: null, files: inPlace.files, preview }
+    }
     const live = checkpoint !== null && this.get(id).sessionId !== null && this.store.activeStage(id)?.id === cutStage.id
     const preview = live ? await this.chats.rewindFiles(id, checkpoint, true).catch(() => null) : null
     return { inPlace: reason === null, reason, files: checkpoint !== null || Boolean(inPlace?.files), preview }
@@ -1403,9 +1415,10 @@ export class ConversationService {
   // handoffs and search lose those turns, and the agent goes on in a new stage from the turn before.
   async rewind(id: string, stageId: string, itemId: string, text: string, imageIds: readonly string[] = [], references?: ChatReference[], restoreFiles = false): Promise<{ files: FileRewind | null }> {
     const point = this.rewindPoint(id, stageId, itemId)
-    const { reason, checkpoint, cutStage, before, items, fork, agent, inPlace } = point
+    const { reason, checkpoint, cutStage, before, items, fork, agent, inPlace, outside } = point
     if (reason !== null) throw new Rejection('rewind-unsupported', reason)
-    if (inPlace && imageIds.length) throw new Rejection('chat-images-unsupported', '在原处编辑的消息不能带图片')
+    // Taken back from outside, the edit goes as any message does, images and all.
+    if (inPlace && !outside && imageIds.length) throw new Rejection('chat-images-unsupported', '在原处编辑的消息不能带图片')
     if (this.get(id).sessionId && this.store.activeStage(id)?.id === cutStage.id) {
       if (this.chats.activity(id) !== 'idle') {
         await this.interrupt(id)
@@ -1419,6 +1432,19 @@ export class ConversationService {
       this.store.deleteMessages(cutStage.id, taken)
       this.store.rewindStage(cutStage.id, before.at)
       this.emit({ type: 'importedItems', conversationId: id, items: this.chats.items(this.chatStage(this.get(id), this.store.stage(cutStage.id)!)), replaceStage: cutStage.id })
+    }
+    if (outside && inPlace) {
+      // Nothing changes until the agent's session has been taken back: a failure leaves the chat as
+      // it was, stopped, and the next message resumes the session whole.
+      const messageId = await outside.rewind.find(outside.at, inPlace.target)
+      const files = await outside.rewind.rewind(outside.at, messageId, restoreFiles && inPlace.files).catch((error: unknown) => {
+        throw new Rejection('rewind-failed', `${agentDescriptor(cutStage.agent).label} 没能回退会话：${error instanceof Error ? error.message : String(error)}`)
+      })
+      takeBack()
+      await this.start(id, cutStage.agent, '', false, { byUser: true })
+      if (restoreFiles && inPlace.files) this.chats.note(id, 'info', files.files.length ? `已撤回 ${files.files.length} 个文件的改动` : NO_FILES_TO_REWIND)
+      await this.send(id, text, imageIds, false, false, undefined, references, true)
+      return { files: restoreFiles && inPlace.files ? files : null }
     }
     if (inPlace) {
       // The same session again, which the agent then takes back itself; the chat follows only once

@@ -38,9 +38,11 @@ beforeEach(() => {
   useChatDeliveries.setState({}, true)
 })
 
-it('offers a visible edit-to-input action in both free and task chat', () => {
+it('offers edit-to-input among a message\'s icons in both free and task chat', () => {
   for (const taskId of [undefined, 'task']) {
-    expect(render({ ...conversation, taskId })).toContain('编辑后发送')
+    const html = render({ ...conversation, taskId })
+    expect(html).toContain('aria-label="编辑后发送：放回输入框，改好作为新消息发出"')
+    expect(html).not.toContain('>编辑后发送</button>')
   }
 })
 

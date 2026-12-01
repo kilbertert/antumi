@@ -36,8 +36,7 @@ const due = (driver: OpenCodeAcp) => {
 const update = (driver: OpenCodeAcp, content: unknown) => receive(driver, { method: 'session/update', params: { sessionId: 'ses_1', update: content } })
 const items = <K extends ChatItem['kind']>(driver: OpenCodeAcp, kind: K) => driver.items.list().filter((item): item is Extract<ChatItem, { kind: K }> => item.kind === kind)
 
-function opened(options: ChatStageOptions = OPTIONS, initialized: unknown = INITIALIZED): OpenCodeAcp {
-  const driver = new OpenCodeAcp('stage', options)
+function opened(options: ChatStageOptions = OPTIONS, initialized: unknown = INITIALIZED, driver = new OpenCodeAcp('stage', options)): OpenCodeAcp {
   due(driver)
   receive(driver, { id: 'opencode-init', result: initialized })
   expect(due(driver).map((frame) => frame.method)).toEqual(['authenticate'])
@@ -218,4 +217,43 @@ describe('OpenCode over ACP', () => {
     receive(driver, { id: late.id, result: { outcome: 'promptRequired', reason: 'noRunningTurn' } })
     expect(items(driver, 'state').at(-1)?.queue).toMatchObject([{ ref: 'lint', text: 'and lint' }])
   })
+
+  it('places each message between the replies around it, by the ids its chunks carry, the same when rebuilt from its log', () => {
+    const records: Parameters<OpenCodeAcp['apply']>[0][] = []
+    const logged = new OpenCodeAcp('stage', OPTIONS)
+    const applied = logged.apply.bind(logged)
+    logged.apply = (record) => { records.push(record); applied(record) }
+    const driver = opened(OPTIONS, { ...INITIALIZED, agentInfo: { name: 'OpenCode', version: '2.3.0' }, _meta: { steering: { supported: true } } }, logged)
+    const apply = (record: Parameters<OpenCodeAcp['apply']>[0]) => driver.apply(record)
+    const chunk = (sessionUpdate: string, messageId: string) => apply({ dir: 'in', at: 2, frame: { method: 'session/update', params: { sessionId: 'ses_1', update: { sessionUpdate, messageId, content: { type: 'text', text: 'x' } } } } })
+    const turn = (ref: string, text: string) => apply({ dir: 'out', at: 3, frame: driver.send(text).logged, ref })
+    const done = (n: number) => apply({ dir: 'in', at: 4, frame: { id: `opencode-prompt-${n}`, result: { stopReason: 'end_turn' } } })
+
+    turn('a', 'first')
+    chunk('agent_thought_chunk', 'msg_02:reasoning:0')
+    chunk('agent_message_chunk', 'msg_02')
+    done(1)
+    // Stopped before any reply, then sent again under its ref: it keeps where it first went.
+    turn('b', 'second')
+    apply({ dir: 'in', at: 4, frame: { id: 'opencode-prompt-2', result: { stopReason: 'cancelled' } } })
+    apply({ dir: 'out', at: 3, frame: driver.send('second').logged, ref: 'b' })
+    chunk('agent_message_chunk', 'msg_05')
+    // Taken into the turn while its reply is still going: placed after that reply, not before it.
+    const steer = Request.parse(driver.steer('also this').logged)
+    apply({ dir: 'out', at: 4, frame: steer, ref: 'c' })
+    apply({ dir: 'in', at: 4, frame: { id: steer.id, result: { outcome: 'injected' } } })
+    chunk('agent_message_chunk', 'msg_05')
+    chunk('agent_message_chunk', 'msg_07')
+    done(3)
+
+    expect(driver.rewindTarget('a')).toEqual({ text: 'first', after: null, reply: 'msg_02' })
+    expect(driver.rewindTarget('b')).toEqual({ text: 'second', after: 'msg_02', reply: 'msg_05' })
+    expect(driver.rewindTarget('c')).toEqual({ text: 'also this', after: 'msg_05', reply: 'msg_07' })
+    expect(driver.rewindTarget('nope')).toBeNull()
+
+    const rebuilt = new OpenCodeAcp('stage', OPTIONS)
+    for (const record of records) rebuilt.apply(record)
+    expect(['a', 'b', 'c'].map((ref) => rebuilt.rewindTarget(ref))).toEqual(['a', 'b', 'c'].map((ref) => driver.rewindTarget(ref)))
+  })
 })
+
