@@ -1,13 +1,16 @@
 import { z } from 'zod'
 
-// Where the app's backend (daemon and core) runs: on this machine, inside a WSL distro, or on a
-// server reached over SSH, with the app as its client (docs/WSL.md, docs/REMOTE.md). Chosen in
-// Settings, kept by main, applied at the next start.
+// Where the app's backend (daemon and core) runs: on this machine, inside a WSL distro, on a
+// server reached over SSH, or on a remote host from remote.json (docs/WSL.md, docs/REMOTE.md,
+// docs/REMOTE-CORE.md), with the app as its client. Chosen in Settings, kept by main, applied at
+// the next start.
 export const BackendLocation = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('local') }),
   z.object({ kind: z.literal('wsl'), distro: z.string().min(1).max(200) }),
   // What ssh takes as the destination: `user@host` or an alias of ~/.ssh/config.
-  z.object({ kind: z.literal('ssh'), host: z.string().min(1).max(255).regex(/^[^-\s][^\s]*$/) })
+  z.object({ kind: z.literal('ssh'), host: z.string().min(1).max(255).regex(/^[^-\s][^\s]*$/) }),
+  // The ssh target and port live in remote.json, which the operator owns; the choice only names it.
+  z.object({ kind: z.literal('remote') })
 ])
 export type BackendLocation = z.infer<typeof BackendLocation>
 
@@ -60,12 +63,22 @@ export const SshBackendProblem = z.discriminatedUnion('kind', [
 ])
 export type SshBackendProblem = z.infer<typeof SshBackendProblem>
 
-export type BackendProblem = WslBackendProblem | SshBackendProblem
+// Why a remote backend did not come up: remote.json unreadable, or the ssh link or the core
+// behind it failed. There is no fallback to this machine's — the problem is the state.
+export const RemoteBackendProblem = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('remote-config'), detail: z.string() }),
+  z.object({ kind: z.literal('remote-link'), detail: z.string() })
+])
+export type RemoteBackendProblem = z.infer<typeof RemoteBackendProblem>
+
+export const BackendProblem = z.union([WslBackendProblem, SshBackendProblem, RemoteBackendProblem])
+export type BackendProblem = z.infer<typeof BackendProblem>
 
 // Where a backend runs that is not on this machine.
 export const RemoteBackend = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('wsl'), distro: z.string() }),
-  z.object({ kind: z.literal('ssh'), host: z.string() })
+  z.object({ kind: z.literal('ssh'), host: z.string() }),
+  z.object({ kind: z.literal('remote'), host: z.string() })
 ])
 export type RemoteBackend = z.infer<typeof RemoteBackend>
 
@@ -81,12 +94,15 @@ export const BackendLocationState = z.object({
   // Whether it can run it on an SSH host: installed, carrying the archives, with an ssh client.
   ssh: z.boolean(),
   chosen: BackendLocation,
-  // Where the backend this app talks to runs now: the chosen place, or this machine when the one
-  // chosen did not start.
-  running: z.enum(['local', 'wsl', 'ssh']),
+  // Where the backend this app talks to runs now: the chosen place, or this machine when WSL/SSH
+  // did not start. A remote that did not come up still reads remote, with problem set.
+  running: z.enum(['local', 'wsl', 'ssh', 'remote']),
   // The distros to choose from; null when wsl.exe would not say.
   distros: z.array(z.object({ name: z.string(), version: z.union([z.literal(1), z.literal(2)]), isDefault: z.boolean() })).nullable(),
-  problem: z.union([WslBackendProblem, SshBackendProblem]).nullable(),
+  // remote.json as a choice: the ssh host once it parses, the file's problem when it does not,
+  // null when the file is not there at all and remote is not a choice to offer.
+  remote: z.object({ host: z.string().nullable(), error: z.string().nullable() }).nullable().optional(),
+  problem: BackendProblem.nullable(),
   // A server's backend newer than this app, kept for the other computers using it: this app is
   // the one to update. Null otherwise. Optional only for a main of before it.
   newerBackend: z.string().nullable().optional()
