@@ -48,7 +48,9 @@ export async function editMessage(conversationId: string, item: Extract<ChatItem
   const check = await perform((rpc) => rpc.call('conversations.rewindCheck', { id: conversationId, stageId: item.stageId, itemId: item.id }))
   if (!check || messageEditOf(conversationId)) return
   if (!check.inPlace) {
-    if (await askConfirm({ message: t('MessageEdit.forkInstead', { reason: check.reason ?? '' }), confirm: t('MessageEdit.fork') })) await forkConversation(conversationId, item)
+    // Where the fork's agent starts on the chat as a handoff, it runs the moment it is made.
+    const message = t(check.forkHandoff ? 'MessageEdit.forkHandoff' : 'MessageEdit.forkInstead', { reason: check.reason ?? '' })
+    if (await askConfirm({ message, confirm: t('MessageEdit.fork') })) await forkConversation(conversationId, item)
     return
   }
   const { body, quotes } = parseQuotes(saidText(item.text))

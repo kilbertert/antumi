@@ -5,6 +5,7 @@ import type { ResetCreditUse, UsageSource } from '../usage-source'
 import type { QuickAnswer } from '../model-metering'
 import type { ProviderLaunch } from '../provider-launch'
 import type { TranscriptSource } from '../agent-transcripts'
+import type { Rejection } from '../rejection'
 
 // What a chat stage's agent starts with, which its adapter turns into its own command line. The
 // stream carries every message, the handoff prompt included: none goes in argv.
@@ -72,6 +73,9 @@ export type AccountSupport = {
   // Its CLI's arguments to sign in, and out, in the folder its env names.
   login: readonly string[]
   logout: readonly string[]
+  // Where the agent has several sites to sign in at (its descriptor's accountSites): the variables
+  // that sign in at that one, beside env(home). For sign-in only.
+  site?(site: string): Record<string, string>
   // Managed runtimes may authenticate over their protocol instead of a CLI subcommand.
   authCommand?(action: 'login' | 'logout', home?: string): Promise<AgentCommand & { backend?: string }>
   // Synchronizes credentials after a login terminal exits successfully.
@@ -109,6 +113,7 @@ export type SessionRewind = {
 
 // The stage an adapter's launch steps act for.
 export type AgentStage = { sessionsRoot: string; conversationId: string; stageId: string; planOnly: boolean }
+type PreparedLaunch = { command?: string; args?: readonly string[]; env?: Record<string, string>; unsetEnv?: readonly string[] }
 
 // Everything core knows of one agent beyond its descriptor: how to start it, speak to it, find it
 // and read its limits. Core asks the adapter rather than the agent's name, so an agent is added by
@@ -210,9 +215,15 @@ export interface AgentAdapter {
     // arguments naming files the step wrote, and variables pointing at them. A file that must not
     // outlive the process goes in the stage's own private folder (stage-launch.ts), which core
     // removes once the process is gone.
-    prepare(stage: AgentStage, mcp: McpServer | undefined, launch: AgentLaunch): Promise<{ command?: string; args?: readonly string[]; env?: Record<string, string>; unsetEnv?: readonly string[] }>
+    prepare(stage: AgentStage, mcp: McpServer | undefined, launch: AgentLaunch): Promise<PreparedLaunch>
     // After its handshake, before its first message.
-    ready(stage: AgentStage): Promise<void>
+    ready(stage: AgentStage, signal?: AbortSignal): Promise<void>
+    // One more attempt after a readiness failure and confirmed exit, before any prompt was sent.
+    recovery?: {
+      reason: string
+      notice: string
+      prepare(stage: AgentStage, launch: AgentLaunch, failure: Rejection): Promise<PreparedLaunch>
+    }
   }
   // How its turns are handled beyond what its driver does.
   readonly turns?: {
@@ -238,5 +249,14 @@ export interface AgentAdapter {
   readonly quick?: {
     command(prompt: string, model: string | null, outputFile: string): QuickCommand | Promise<QuickCommand>
     parse(printed: string, model: string | null): QuickAnswer
+  }
+  // For an agent with no quick command: a one-off request may run as one turn over its chat driver
+  // (driver-quick.ts). Declared only where the session that turn leaves in the agent's own history
+  // can be removed after (cleanup), so it never shows among the user's conversations. models: its
+  // cheap models, as quickModels; such a request runs on one of them or the user's pick, never on
+  // the agent's default.
+  readonly driverQuick?: {
+    readonly models: readonly RegExp[]
+    cleanup(sessionId: string, options: { backend?: string | null; home?: string }): Promise<void>
   }
 }

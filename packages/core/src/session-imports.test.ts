@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, readFileSync, readdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
@@ -43,6 +44,20 @@ describe('SessionImports', () => {
 
   const summary = (sessionId: string, extra: Partial<TranscriptSummary> = {}): TranscriptSummary =>
     ({ sessionId, cwd: project, title: 'Fix the build', named: false, firstPrompt: 'Fix the build', startedAt: 1, modifiedAt: 1_000, file: sessionId, ...extra })
+  const git = (...args: string[]) => execFileSync('git', ['-C', project, '-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { stdio: 'pipe' })
+
+  function addWorktrees(...names: string[]): string[] {
+    git('init', '-q')
+    mkdirSync(path.join(project, 'src'))
+    writeFileSync(path.join(project, 'src', 'app.txt'), 'app')
+    git('add', '.')
+    git('commit', '-qm', 'Initial')
+    return names.map((name) => {
+      const worktree = path.join(root, name)
+      git('worktree', 'add', '-qb', name, worktree)
+      return worktree
+    })
+  }
 
   beforeEach(() => {
     now = 1_000
@@ -116,6 +131,7 @@ describe('SessionImports', () => {
     expect(await imports.list()).toEqual([expect.objectContaining({ agent: 'claude', sessionId: SESSION, status: 'new', conversationId: null, problem: null })])
     const [imported] = await imports.import([{ agent: 'claude', sessionId: SESSION }])
     expect(imported).toMatchObject({ agent: 'claude', title: 'Fix the build', titleLocked: false, workspacePath: realpathSync(project), sessionId: null })
+    expect(imported?.projectGroupPath).toBeUndefined()
     const [stage] = service.stages(imported!.id)
     expect(stage).toMatchObject({ providerSessionId: SESSION, endedAt: expect.any(Number) })
     expect(service.stageChatItems(imported!.id, stage!.id).filter((item) => item.kind !== 'state').map((item) => [item.kind, item.id])).toEqual([['user', 'u:u1'], ['assistant', 'c:u1:0'], ['turn', 'turn:u1']])
@@ -125,6 +141,53 @@ describe('SessionImports', () => {
     await service.continue(imported!.id)
     expect(daemon.spawns.at(-1)).toMatchObject({ command: 'claude', cwd: realpathSync(project) })
     expect(daemon.spawns.at(-1)?.args).toEqual(expect.arrayContaining(['--resume', SESSION]))
+  })
+
+  it('groups the original checkout and its linked worktrees while keeping each imported session in its own directory', async () => {
+    const [first, second] = addWorktrees('ww-one', 'ww-two')
+    const cwd = path.join(first!, 'src')
+    summaries = [summary(SESSION, { cwd }), summary('second', { cwd: second }), summary('main')]
+    transcripts.set('second', transcripts.get(SESSION)!)
+    transcripts.set('main', transcripts.get(SESSION)!)
+    const projectGroupPath = realpathSync(project)
+    const listed = await imports.list()
+    expect(listed.map((session) => [session.cwd, session.projectGroupPath])).toEqual([
+      [cwd, projectGroupPath], [second, projectGroupPath], [project, projectGroupPath]
+    ])
+
+    const imported = await imports.import(listed.map(({ agent, sessionId }) => ({ agent, sessionId })))
+    expect(imported.map((conversation) => [conversation.workspacePath, conversation.projectPaths, conversation.projectGroupPath])).toEqual(
+      [cwd, second!, project].map((folder) => [realpathSync(folder), [realpathSync(folder)], projectGroupPath])
+    )
+    expect(projects.recent()).toEqual([projectGroupPath])
+    await service.continue(imported[0]!.id)
+    expect(daemon.spawns.at(-1)).toMatchObject({ cwd: realpathSync(cwd) })
+    expect(daemon.spawns.at(-1)?.args).toEqual(expect.arrayContaining(['--resume', SESSION]))
+  })
+
+  it('backfills older imports without the source transcript or any change to their workspace, stages or activity time', async () => {
+    const [worktree] = addWorktrees('ww-legacy')
+    const cwd = realpathSync(worktree!)
+    const created = await service.create('claude', [cwd], undefined, { deferStart: true })
+    const original = service.importStage(created.id, 'claude', SESSION, transcripts.get(SESSION)!)
+    store.recordSessionImport({ agent: 'claude', sessionId: SESSION, conversationId: original.id, importedThrough: 101, sourceModifiedAt: 1_000 })
+    const stages = service.stages(original.id)
+    summaries = []
+    events.length = 0
+
+    await imports.backfillProjectGroups()
+    await imports.backfillProjectGroups()
+
+    const projectGroupPath = realpathSync(project)
+    expect(service.get(original.id)).toEqual({ ...original, projectGroupPath })
+    expect(service.stages(original.id)).toEqual(stages)
+    expect(service.messages(original.id).map(({ text }) => text)).toEqual(['Fix the build', 'Fixed.'])
+    expect(events).toEqual([{ type: 'changed', conversation: expect.objectContaining({ id: original.id, projectGroupPath }) }])
+
+    // Keep its project visible even after the linked checkout disappears.
+    rmSync(cwd, { recursive: true, force: true })
+    summaries = [summary(SESSION, { cwd })]
+    expect(await imports.list()).toMatchObject([{ conversationId: original.id, projectGroupPath, problem: 'missing-cwd' }])
   })
 
   it.each([
@@ -173,9 +236,20 @@ describe('SessionImports', () => {
     const own = await service.create('claude', [project])
     const ownSession = service.stages(own.id)[0]!.providerSessionId!
     const home = path.join(root, 'home', 'worktrees', 'x')
+    const dottedInside = path.join(root, 'home', '..cache')
+    const dottedOutside = path.join(root, '..outside')
     mkdirSync(home, { recursive: true })
-    summaries = [summary(SESSION), summary(ownSession), summary('1e0c0b45-2a0b-4c8e-8a39-6c2a0d4f9d10', { cwd: home })]
-    expect((await imports.list()).map((session) => session.sessionId)).toEqual([SESSION])
+    mkdirSync(dottedInside, { recursive: true })
+    mkdirSync(dottedOutside, { recursive: true })
+    const outsideId = '2f1d1c56-3b1c-4d9f-9b4a-7d3b1e5a0e21'
+    summaries = [
+      summary(SESSION),
+      summary(ownSession),
+      summary('1e0c0b45-2a0b-4c8e-8a39-6c2a0d4f9d10', { cwd: home }),
+      summary('3a2e2d67-4c2d-4eaf-ac5b-8e4c2f6b1f32', { cwd: dottedInside }),
+      summary(outsideId, { cwd: dottedOutside })
+    ]
+    expect((await imports.list()).map((session) => session.sessionId)).toEqual([SESSION, outsideId])
   })
 
   it('refuses a session whose folder is gone, or one it does not list', async () => {

@@ -70,6 +70,9 @@ export function withoutEnv(env: NodeJS.ProcessEnv, unset?: readonly string[], pl
 export const daemonMethods = {
   portsList: { params: z.object({}), result: z.array(HostedPort) },
   portsStop: { params: PortRef, result: Ok },
+  // Whether a process is, or descends from, a live pipe session started with owner as its
+  // PROCESS_OWNER_ENV: the daemon's record of the launch, never the variable a process inherits.
+  processUnder: { params: z.object({ pid: z.number().int().positive(), owner: z.string().min(1) }), result: z.object({ under: z.boolean() }) },
   spawnCliUpgrade: {
     params: Launch.extend({ agent: AgentKind, upgradeId: z.string().uuid(), cols: z.number().int().min(1), rows: z.number().int().min(1) }),
     result: SessionRef

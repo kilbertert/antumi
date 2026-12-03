@@ -1,14 +1,38 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { initialAgentCliStatus } from '@antumi/protocol'
+import { initialAgentCliStatus, type AgentCliStatus } from '@antumi/protocol'
+import type { BackendLocationState } from '../../shared/backend-location'
 
 const core = vi.hoisted(() => ({ getState: vi.fn(), setState: vi.fn(), receivePlugins: vi.fn() }))
 vi.mock('./core-store', () => ({ useCore: { getState: core.getState, setState: core.setState }, receivePlugins: core.receivePlugins }))
 
-import { checkMaintenanceUpdates, useMaintenanceUpdates } from './maintenance-updates'
+import { agentUpdateOffered, agentUpdateScope, checkMaintenanceUpdates, ignoreAgentUpdate, useMaintenanceUpdates } from './maintenance-updates'
+import { setPreference, usePreferences } from './preferences'
 
 afterEach(() => {
   vi.clearAllMocks()
   useMaintenanceUpdates.setState({ checking: false, error: null })
+  setPreference('ignoredAgentUpdates', {})
+})
+
+it('hides just the ignored release for the same agent on the same backend', () => {
+  const local = agentUpdateScope(null)
+  const remote: BackendLocationState = { wsl: false, ssh: true, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh', distros: null, problem: null }
+  const ssh = agentUpdateScope(remote)
+  const wsl = agentUpdateScope({ ...remote, chosen: { kind: 'wsl', distro: 'Ubuntu' }, running: 'wsl' })
+  expect(agentUpdateScope({ ...remote, running: 'local' })).toBe(local)
+
+  const codex: AgentCliStatus = { ...initialAgentCliStatus('codex'), availability: 'available', latestVersion: '0.173.0' }
+  const pi: AgentCliStatus = { ...codex, agent: 'pi', latestVersion: '1.7.0' }
+  ignoreAgentUpdate(local, codex.agent, '0.173.0')
+  ignoreAgentUpdate(ssh, pi.agent, '1.7.0')
+  const { ignoredAgentUpdates } = usePreferences.getState()
+
+  expect(agentUpdateOffered(codex, ignoredAgentUpdates[local])).toBe(false)
+  expect(agentUpdateOffered({ ...codex, latestVersion: '0.174.0' }, ignoredAgentUpdates[local])).toBe(true)
+  expect(agentUpdateOffered(pi, ignoredAgentUpdates[local])).toBe(true)
+  expect(agentUpdateOffered(codex, ignoredAgentUpdates[ssh])).toBe(true)
+  expect(agentUpdateOffered(pi, ignoredAgentUpdates[ssh])).toBe(false)
+  expect(agentUpdateOffered(codex, ignoredAgentUpdates[wsl])).toBe(true)
 })
 
 it('uses feature negotiation and never calls a new method on an older core', async () => {

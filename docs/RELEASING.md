@@ -180,6 +180,12 @@ release 包按架构拆成两个 APK，每部手机只下载自己那一份：`a
 
 发布前在真机上至少过一遍：扫码配对、确认码一致、看会话、回答确认、发消息和图片、撤销后被拒、断网重连。推标签前先问用户。
 
+### 用 CI 发布
+
+推 `mobile-vX.Y.Z` 标签会触发 `.github/workflows/android-release.yml`：检查两处版本号与标签一致，用发布密钥打两个 APK，核对证书 SHA-256，再传到 Release。密钥放在仓库 Secrets（Settings → Secrets and variables → Actions）：`ANDROID_RELEASE_KEYSTORE_BASE64`（`base64 -i antumi-release.jks | pbcopy` 得到）、`ANDROID_RELEASE_KEY_ALIAS`、`ANDROID_RELEASE_STORE_PASSWORD`、`ANDROID_RELEASE_KEY_PASSWORD`，缺了就失败，不会退回调试密钥。
+
+推标签前先建同名的草稿 Release，写好这一版的改动和需要的桌面端最低版本（`gh release create mobile-vX.Y.Z --draft --latest=false --title "Antumi Android 手机端 vX.Y.Z" --notes-file notes.md`），工作流传完 APK 后补上「选哪个安装包」并直接发布。没建草稿时，APK 留在它新建的草稿里，补好说明后手动发布。真机检查仍在推标签前做。手动打包时按下面的规则。
+
 两个 APK 都传到 Release，标题 `Antumi Android 手机端 vX.Y.Z`（`mobile-v0.1.7` 及以前叫「Antumi 手机端」，没改），加 `--latest=false`。Release 说明写清这一版需要的桌面端最低版本（手机端要求电脑上的 core 支持 `mobile`），再放上下面这段，把版本号换掉：
 
 ```markdown

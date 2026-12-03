@@ -40,6 +40,7 @@ describe('CLI install identity and release versions', () => {
 
   it('keeps prerelease and Cursor build identities, without inventing an order for hashes', () => {
     expect(cliVersion('codex-cli 1.2.3-beta.4')).toBe('1.2.3-beta.4')
+    expect(cliVersion('opencode v2.1.1')).toBe('2.1.1')
     expect(cliVersion('2026.10.19-6bbf2c4')).toBe('2026.10.19-6bbf2c4')
     expect(compareCliVersions('1.2.3-beta.4', '1.2.3')).toBe(-1)
     expect(compareCliVersions('1.2.10', '1.2.9')).toBe(1)
@@ -161,6 +162,25 @@ describe('CLI install identity and release versions', () => {
     const native = host({ canonical: async () => '/home/.local/share/cursor-agent/versions/2026.10.19/cursor-agent', run: async ({ args }) => args[0] === '--version' ? '2026.10.19-abc' : 'Commands:\n  update  Update Cursor' })
     expect(await resolveCliTarget('cursor', cursor, native)).toMatchObject({ channel: 'native', command: { args: ['update'] }, latestUrl: null })
     expect((await resolveCliTarget('cursor', cursor, { ...native, run: async () => '2026.10.19-abc' }))?.command).toBeNull()
+  })
+
+  it.each(['darwin', 'linux'] as const)('recognizes the Pi installer and its command usage on %s', async (platform) => {
+    const selected = '/home/.local/bin/pi'
+    const installed: Environment = { ...environment, checks: [{ tool: 'pi', status: 'ok', version: '1.3.0', path: selected, signedIn: null }] }
+    const native = host({
+      platform,
+      canonical: async (file) => file === selected ? '/home/.pi/agent/bin/pi' : file,
+      run: async ({ command, args }) => {
+        if (command !== selected) throw new Error('missing')
+        if (args[0] === '--version') return '1.3.0'
+        return '  pi update [source|self|pi]   Update pi, extensions, or model catalogs'
+      }
+    })
+    expect(await resolveCliTarget('pi', installed, native)).toMatchObject({
+      channel: 'native', version: '1.3.0', command: { command: selected, args: ['update', '--self'] },
+      latestUrl: 'https://pi.dev/api/installer/releases/latest'
+    })
+    expect((await resolveCliTarget('pi', installed, { ...native, canonical: async (file) => file }))?.command).toBeNull()
   })
 
   it.each(['darwin', 'linux'] as const)('recognizes a linked Codex standalone installation on %s', async (platform) => {

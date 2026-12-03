@@ -409,8 +409,12 @@ export function QuestionDock({ item, conversation }: { item: Question; conversat
     if (top !== undefined) body.current?.scrollTo({ y: top, animated: true })
   }
   const complete = item.questions.every((question) => (picked[question.id]?.length ?? 0) > 0)
+  // Asked in passing, a question with nothing to pick is answered by a message from the composer,
+  // so the dock only shows it in full.
+  const unpickable = item.questions.some((question) => question.options.length === 0)
   return (
     <View style={[styles.dock, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+      {item.async ? <Text style={[type.caption, { color: theme.textMuted }]}>{t(unpickable ? 'asyncQuestionReplyBelow' : 'asyncQuestion')}</Text> : null}
       <DockBody ref={body}>
       {item.questions.map((question) => (
         <View key={question.id} style={styles.question} onLayout={(event) => { tops.current[question.id] = event.nativeEvent.layout.y }}>
@@ -432,7 +436,7 @@ export function QuestionDock({ item, conversation }: { item: Question; conversat
         </View>
       ))}
       </DockBody>
-      {canOperate() ? (
+      {canOperate() && !(item.async && unpickable) ? (
         <Button label={t('submitAnswer')} kind="primary" busy={busy} disabled={!complete} wide onPress={() => {
           confirmTap()
           setBusy(true)

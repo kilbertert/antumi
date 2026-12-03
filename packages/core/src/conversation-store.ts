@@ -12,7 +12,7 @@ const WorkspacePreparation = z.object({
 export type WorkspacePreparation = z.infer<typeof WorkspacePreparation>
 
 const SELECT = `SELECT id, title, title_locked AS titleLocked, agent, workspace_path AS workspacePath,
-  project_paths AS projectPaths, reference_paths AS referencePaths,
+  project_paths AS projectPaths, project_group_path AS projectGroupPath, reference_paths AS referencePaths,
   managed_workspace AS managedWorkspace, session_id AS sessionId, created_at AS createdAt,
   updated_at AS updatedAt, ${lastEnded('exit_code')} AS lastExitCode, ${lastEnded('ended_at')} AS lastExitAt,
   (SELECT plan_only FROM conversation_stages WHERE conversation_id = conversations.id ORDER BY started_at DESC, rowid DESC LIMIT 1) AS planOnly,
@@ -25,7 +25,7 @@ const SELECT = `SELECT id, title, title_locked AS titleLocked, agent, workspace_
 const STAGE_SELECT = `SELECT id, conversation_id AS conversationId, agent, provider_session_id AS providerSessionId,
   session_id AS sessionId, received_sequence AS receivedSequence, started_at AS startedAt,
   ended_at AS endedAt, exit_code AS exitCode, plan_only AS planOnly, provider_route AS route, account, backend,
-  workspace_path AS workspacePath, rewound_at AS rewoundAt FROM conversation_stages`
+  workspace_path AS workspacePath, rewound_at AS rewoundAt, launch_pending_at AS launchPendingAt FROM conversation_stages`
 const MESSAGE_SELECT = `SELECT sequence, conversation_id AS conversationId, stage_id AS stageId,
   role, agent, text, event_key AS eventKey, complete, created_at AS createdAt FROM conversation_messages`
 
@@ -70,7 +70,7 @@ function conversation(row: Record<string, unknown>): Conversation {
   const { lastExitCode, lastExitAt, ...rest } = row
   const references: unknown = JSON.parse(String(row.referencePaths ?? '[]'))
   return Conversation.parse({ ...rest, context: parsedJson(row.context, ChatContextUse), profile: parsedJson(row.profile, AgentProfile), source: source(row.source), channel: parsedJson(row.channel, ConversationChannel), projectPaths: JSON.parse(String(row.projectPaths)),
-    referencePaths: Array.isArray(references) && references.length ? references : undefined,
+    projectGroupPath: row.projectGroupPath ?? undefined, referencePaths: Array.isArray(references) && references.length ? references : undefined,
     titleLocked: Boolean(row.titleLocked), managedWorkspace: Boolean(row.managedWorkspace), planOnly: Boolean(row.planOnly), workspaceReadOnly: Boolean(row.workspaceReadOnly),
     lastExit: lastExitAt === null ? null : { code: lastExitCode, at: lastExitAt } })
 }
@@ -140,17 +140,18 @@ export class ConversationStore {
     // The group chat it is a member's part of, likewise named for good.
     discussion: { id: string; title: string } | null = null,
     helperOf: string | null = null,
-    investigation: { source: TaskSource; title: string; automaticId?: string } | null = null
+    investigation: { source: TaskSource; title: string; automaticId?: string } | null = null,
+    projectGroupPath: string | null = null
   ): Conversation {
     const now = this.now()
     // A task's conversation is named after it for good: its title is the task's.
     const named = task ?? routine ?? discussion ?? investigation ?? (helperOf ? { title: '小助手' } : null)
     this.db.prepare(`INSERT INTO conversations
-      (id, title, title_locked, agent, workspace_path, project_paths, project_starts, managed_workspace, task_id, routine_id, discussion_id, helper_of, created_at, updated_at, source, auto_investigation_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      (id, title, title_locked, agent, workspace_path, project_paths, project_starts, managed_workspace, task_id, routine_id, discussion_id, helper_of, created_at, updated_at, source, auto_investigation_id, project_group_path)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       id, named?.title ?? '新会话', Number(named !== null), agent, workspacePath, JSON.stringify(projectPaths), JSON.stringify(projectStarts),
       Number(projectPaths.length === 0), task?.id ?? null, routine?.id ?? null, discussion?.id ?? null, helperOf, now, now,
-      investigation ? JSON.stringify({ ...investigation.source, title: investigation.title }) : null, investigation?.automaticId ?? null)
+      investigation ? JSON.stringify({ ...investigation.source, title: investigation.title }) : null, investigation?.automaticId ?? null, projectGroupPath)
     return this.get(id)!
   }
 
@@ -388,6 +389,15 @@ export class ConversationStore {
     )`).all().map(stage)
   }
 
+  markLaunchPending(id: string, at: number | null): void {
+    this.db.prepare('UPDATE conversation_stages SET launch_pending_at = ? WHERE id = ?').run(at, id)
+  }
+
+  pendingLaunch(id: string): { stage: ConversationStage; at: number } | null {
+    const row = this.db.prepare(`${STAGE_SELECT} WHERE conversation_id = ? AND launch_pending_at IS NOT NULL`).get(id)
+    return row ? { stage: stage(row), at: Number(row.launchPendingAt) } : null
+  }
+
   attachStage(id: string, sessionId: string): void {
     this.db.prepare('UPDATE conversation_stages SET session_id = ? WHERE id = ?').run(sessionId, id)
   }
@@ -423,11 +433,11 @@ export class ConversationStore {
   // The latest matching message per conversation: SQLite takes the bare text column from the
   // row holding MAX(sequence). lower() folds only ASCII, which CJK text does not need.
   // Free conversations only, as list() is, and tasks' chats when asked for.
-  searchMessages(query: string, includeTasks = false): Array<{ conversationId: string; text: string }> {
-    return this.db.prepare(`SELECT conversation_id AS conversationId, text, MAX(sequence) AS sequence
+  searchMessages(query: string, includeTasks = false): Array<{ conversationId: string; text: string; stageId: string; eventKey: string }> {
+    return this.db.prepare(`SELECT conversation_id AS conversationId, text, stage_id AS stageId, event_key AS eventKey, MAX(sequence) AS sequence
       FROM conversation_messages WHERE instr(lower(text), lower(?)) > 0
       AND conversation_id IN (SELECT id FROM conversations WHERE (task_id IS NULL OR ?) AND discussion_id IS NULL AND squad_run_id IS NULL AND helper_of IS NULL AND parent_conversation_id IS NULL AND channel IS NULL) GROUP BY conversation_id`)
-      .all(query, includeTasks ? 1 : 0).map((row) => ({ conversationId: String(row.conversationId), text: String(row.text) }))
+      .all(query, includeTasks ? 1 : 0).map((row) => ({ conversationId: String(row.conversationId), text: String(row.text), stageId: String(row.stageId), eventKey: String(row.eventKey) }))
   }
 
   hasProviderMessages(conversationId: string, providerSessionId: string): boolean {
@@ -519,6 +529,17 @@ export class ConversationStore {
   sessionImports(): SessionImport[] {
     return this.db.prepare(`SELECT agent, provider_session_id AS sessionId, conversation_id AS conversationId,
       imported_through AS importedThrough, source_modified_at AS sourceModifiedAt FROM session_imports`).all().map((row) => SessionImport.parse(row))
+  }
+
+  ungroupedSessionImports(): Array<{ id: string; cwd: string }> {
+    return this.db.prepare(`SELECT DISTINCT c.id, c.workspace_path AS cwd FROM session_imports i
+      JOIN conversations c ON c.id = i.conversation_id WHERE c.project_group_path IS NULL`)
+      .all().map((row) => ({ id: String(row.id), cwd: String(row.cwd) }))
+  }
+
+  setImportedProjectGroup(id: string, cwd: string, projectGroupPath: string): boolean {
+    return this.db.prepare(`UPDATE conversations SET project_group_path = ?
+      WHERE id = ? AND workspace_path = ? AND project_group_path IS NULL`).run(projectGroupPath, id, cwd).changes !== 0
   }
 
   recordSessionImport(value: SessionImport): void {

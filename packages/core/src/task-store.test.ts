@@ -11,6 +11,13 @@ import { ConversationStore } from './conversation-store'
 import { AgentRunStore } from './agent-run-store'
 import { AgentMemoryStore } from './agent-memory-store'
 
+function openLegacyConversation(db: DatabaseSync, taskId: string | null = null): string {
+  const id = randomUUID()
+  db.prepare(`INSERT INTO conversations (id, title, title_locked, agent, workspace_path, managed_workspace, created_at, updated_at, task_id)
+    VALUES (?, 'Conversation', 0, 'claude', '/code/app', 0, 0, 0, ?)`).run(id, taskId)
+  return id
+}
+
 describe('TaskStore migrations', () => {
   let dir: string
   let file: string
@@ -347,8 +354,7 @@ describe('TaskStore migrations', () => {
     const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('INSERT OR IGNORE INTO conversation_outside_content'))
     expect(upgrade).toBeGreaterThan(MIGRATIONS.findIndex((sql) => sql.includes('CREATE TABLE conversation_outside_content')))
     applyLegacyMigrations(raw, MIGRATIONS.slice(0, upgrade))
-    const conversations = new ConversationStore(file)
-    const open = (task: string | null = null) => conversations.create('claude', '/code/app', ['/code/app'], randomUUID(), {}, task ? { id: task, title: 'Task' } : null).id
+    const open = (taskId?: string) => openLegacyConversation(raw, taskId)
     // One that browsed by itself, and one that never did.
     const [browsed, never] = [open(), open()]
     // A delegation two deep whose innermost agent browsed.
@@ -361,14 +367,13 @@ describe('TaskStore migrations', () => {
     const leader = open('team-task')
     const [member, quiet] = [open(), open()]
     const run = randomUUID()
-    for (const id of [member, quiet]) conversations.setSquad(id, run, false)
+    raw.prepare('UPDATE conversations SET squad_run_id = ? WHERE id IN (?, ?)').run(run, member, quiet)
     raw.prepare('INSERT INTO squad_runs (id, task_id, data) VALUES (?, ?, ?)').run(run, 'team-task', JSON.stringify({ leaderConversationId: leader }))
     raw.prepare("INSERT INTO squad_calls (id, parent_id, ref, task_id, data) VALUES (?, ?, 'ref', 'team-task', '{}')").run(randomUUID(), teamCaller)
     const visit = raw.prepare("INSERT INTO browser_history (url, opened_by, title, visited_at, visits) VALUES (?, ?, 'Page', ?, 1)")
     // Pages the user opened name nobody; one opened for a conversation since deleted names no one left.
     const gone = randomUUID()
     for (const [url, by, at] of [['https://a.example/', browsed, 30], ['https://b.example/', browsed, 20], ['https://a.example/', grandchild, 40], ['https://a.example/', member, 50], ['https://a.example/', '', 10], ['https://a.example/', gone, 10]] as const) visit.run(url, by, at)
-    conversations.close()
     raw.close()
 
     new TaskStore(file).close()
@@ -388,9 +393,7 @@ describe('TaskStore migrations', () => {
     const raw = new DatabaseSync(file)
     const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('INSERT OR IGNORE INTO conversation_outside_content'))
     applyLegacyMigrations(raw, MIGRATIONS.slice(0, upgrade))
-    const conversations = new ConversationStore(file)
-    const id = conversations.create('claude', '/code/app', ['/code/app']).id
-    conversations.close()
+    const id = openLegacyConversation(raw)
     raw.prepare("INSERT INTO browser_history (url, opened_by, title, visited_at, visits) VALUES ('https://a.example/', ?, 'Page', 90, 1)").run(id)
     raw.prepare('INSERT INTO conversation_outside_content (conversation_id, at) VALUES (?, 70)').run(id)
     raw.close()
@@ -483,9 +486,36 @@ describe('TaskStore migrations', () => {
     expect(Number(schema.prepare('PRAGMA user_version').get()?.user_version)).toBe(MIGRATIONS.length)
     expect(schema.prepare("SELECT id FROM requirements WHERE id = 'req-1'").get()).toEqual({ id: 'req-1' })
     expect(schema.prepare("SELECT name FROM requirement_projects WHERE id = 'proj-1'").get()).toEqual({ name: 'Payments' })
-    for (const table of ['squad_calls', 'source_writes', 'wechat_remote_binding', 'agent_memories']) {
+    for (const table of ['squad_calls', 'source_writes', 'wechat_remote_binding', 'agent_memories', 'source_run_events', 'source_questions']) {
       expect(schema.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table), table).toEqual({ name: table })
     }
+    schema.close()
+  })
+
+  it('upgrades a fork 0.22.3-beta.1 database at version 99 without losing requirements or skipping upstream migrations', () => {
+    const raw = new DatabaseSync(file)
+    raw.exec('PRAGMA foreign_keys = ON')
+    // Legacy fork 0.22.3-beta.1 ran upstream 0..96 (version 97) followed by requirements (98) and requirement_projects (99).
+    const forkBase = MIGRATIONS.findIndex((sql) => sql.includes('source_investigation_conversation_id'))
+    const reqMigrations = MIGRATIONS.slice(-2)
+    applyLegacyMigrations(raw, [...MIGRATIONS.slice(0, forkBase), ...reqMigrations])
+    expect(Number(raw.prepare('PRAGMA user_version').get()?.user_version)).toBe(99)
+    raw.prepare(`INSERT INTO requirements (id, provider, instance, source_key, binding, version, data, updated_at)
+      VALUES ('req-99', 'zentao', 'default', 'ST-99', 'b', 1, '{}', 100)`).run()
+    raw.prepare(`INSERT INTO requirement_projects (id, name, archived, created_at, updated_at)
+      VALUES ('proj-99', 'Billing', 0, 100, 100)`).run()
+    raw.close()
+
+    new TaskStore(file).close()
+    const schema = new DatabaseSync(file)
+    expect(Number(schema.prepare('PRAGMA user_version').get()?.user_version)).toBe(MIGRATIONS.length)
+    expect(schema.prepare("SELECT id FROM requirements WHERE id = 'req-99'").get()).toEqual({ id: 'req-99' })
+    expect(schema.prepare("SELECT name FROM requirement_projects WHERE id = 'proj-99'").get()).toEqual({ name: 'Billing' })
+    for (const table of ['source_run_events', 'source_questions']) {
+      expect(schema.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table), table).toEqual({ name: table })
+    }
+    expect(schema.prepare("SELECT name FROM pragma_table_info('tasks') WHERE name = 'source_investigation_conversation_id'").get()).toEqual({ name: 'source_investigation_conversation_id' })
+    expect(schema.prepare("SELECT name FROM pragma_table_info('conversations') WHERE name = 'project_group_path'").get()).toEqual({ name: 'project_group_path' })
     schema.close()
   })
 })

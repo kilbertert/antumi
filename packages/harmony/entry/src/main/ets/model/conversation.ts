@@ -46,6 +46,9 @@ export interface Conversation {
   taskId: string | null
   // The mode the next stage starts with, as chosen or as the last stage left it.
   permissionMode: string | null
+  // The model and effort picked for the next start while no agent runs; null where none was.
+  nextModel: string | null
+  nextEffort: string | null
 }
 
 function requestOf(value: JsonValue | undefined): ConversationRequest | null {
@@ -100,7 +103,47 @@ export function parseConversation(value: JsonValue | undefined): Conversation | 
     starting: flagOf(record['starting']),
     providerChangePending: flagOf(record['providerChangePending']),
     taskId: textOrNull(record['taskId']),
-    permissionMode: chatOptions === null ? null : textOrNull(chatOptions['permissionMode'])
+    permissionMode: chatOptions === null ? null : textOrNull(chatOptions['permissionMode']),
+    nextModel: chatOptions === null ? null : textOrNull(chatOptions['model']),
+    nextEffort: chatOptions === null ? null : textOrNull(chatOptions['effort'])
+  }
+}
+
+// Re-reads a Conversation saved to the offline cache: missing fields from an older build fall back
+// to defaults instead of leaving undefined holes.
+export function parseCachedConversation(value: JsonValue | undefined): Conversation | null {
+  const record = recordOrNull(value)
+  if (record === null) return null
+  const id = textOrNull(record['id'])
+  const agent = textOrNull(record['agent'])
+  if (id === null || id.length === 0 || agent === null || agent.length === 0) return null
+  const turn = record['turn']
+  return {
+    id: id,
+    title: textOf(record['title'], ''),
+    agent: agent,
+    projectPaths: textsOf(record['projectPaths']),
+    sessionId: textOrNull(record['sessionId']),
+    updatedAt: numberOf(record['updatedAt'], 0),
+    turn: turn === 'idle' || turn === 'running' || turn === 'awaiting' ? turn : null,
+    betweenTurns: flagOf(record['betweenTurns']),
+    doing: textOrNull(record['doing']),
+    request: requestOf(record['request']),
+    lastExitCode: numberOrNull(record['lastExitCode']),
+    archived: flagOf(record['archived']),
+    helper: flagOf(record['helper']),
+    parentId: textOrNull(record['parentId']),
+    delegationOpen: numberOf(record['delegationOpen'], 0),
+    contextUsed: numberOrNull(record['contextUsed']),
+    contextWindow: numberOrNull(record['contextWindow']),
+    modelProvider: textOrNull(record['modelProvider']),
+    managed: flagOf(record['managed']),
+    starting: flagOf(record['starting']),
+    providerChangePending: flagOf(record['providerChangePending']),
+    taskId: textOrNull(record['taskId']),
+    permissionMode: textOrNull(record['permissionMode']),
+    nextModel: textOrNull(record['nextModel']),
+    nextEffort: textOrNull(record['nextEffort'])
   }
 }
 
@@ -134,7 +177,9 @@ const AGENT_NAMES: Record<string, string> = {
   gemini: 'Gemini CLI',
   codebuddy: 'CodeBuddy',
   codearts: 'CodeArts',
-  trae: 'TRAE CLI'
+  trae: 'TRAE CLI',
+  omp: 'omp',
+  hermes: 'Hermes Agent'
 }
 
 // An agent a newer core added shows by its id.
@@ -180,6 +225,16 @@ export function ago(at: number, now: number): string {
 export function listed(conversation: Conversation): boolean {
   if (conversation.helper || conversation.archived) return false
   return conversation.parentId === null || conversationWaiting(conversation) || conversationAsking(conversation)
+}
+
+// What the app's icon counts: the list's first section, those waiting on the user; the computer's
+// pushes count the same (protocol's waitingCount) while the app is closed.
+export function waitingCount(conversations: Iterable<Conversation>): number {
+  let count = 0
+  for (const conversation of conversations) {
+    if (listed(conversation) && (conversationWaiting(conversation) || conversationAsking(conversation))) count += 1
+  }
+  return count
 }
 
 // Whether a conversation's agent is the user's to change, as on the computer: saved agents, group

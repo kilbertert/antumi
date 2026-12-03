@@ -6,7 +6,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import semver from 'semver'
-import type { AgentCliStatus, AgentKind, Environment } from '@antumi/protocol'
+import { agentDescriptor, type AgentCliStatus, type AgentKind, type Environment } from '@antumi/protocol'
 import { planLaunch } from '@antumi/protocol/node'
 import { adapterOf } from './agents'
 import { stripAnsi } from './ansi-text'
@@ -57,7 +57,7 @@ export function cliCommandText({ command, args }: CliCommand): string {
   return [command, ...args].map((part) => /[\s"']/.test(part) ? `"${part}"` : part).join(' ')
 }
 export function cliVersion(text: string): string | null {
-  return /\b\d{4}\.\d{2}\.\d{2}(?:-[\w.-]+)?\b/.exec(text)?.[0] ?? /\b\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?\b/.exec(text)?.[0] ?? null
+  return /\bv?(\d{4}\.\d{2}\.\d{2}(?:-[\w.-]+)?)\b/.exec(text)?.[1] ?? /\bv?(\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?)\b/.exec(text)?.[1] ?? null
 }
 export function compareCliVersions(a: string, b: string): number | null {
   const date = /^\d{4}\.\d{2}\.\d{2}/
@@ -142,8 +142,14 @@ export async function resolveCliTarget(agent: AgentKind, environment: Environmen
     // Old CLIs may interpret unknown commands as prompts. Help is the read-only capability probe.
     const help = await host.run({ command: selected, args: ['--help'] }, agent).catch(() => '')
     const subcommand = native.args[0]
-    if (subcommand && new RegExp(`^\\s*${subcommand}(?:[\\s|,]|$)`, 'm').test(help)) {
-      return target('native', { command: selected, args: [...native.args] }, native.latestUrl ?? null, native.tagPrefix)
+    if (subcommand) {
+      const command = new RegExp(`^${subcommand}(?:[\\s|,]|$)`)
+      const prefix = `${agentDescriptor(agent).cli} `
+      const advertised = help.split(/\r?\n/).some((line) => {
+        const entry = line.trimStart()
+        return command.test(entry.startsWith(prefix) ? entry.slice(prefix.length).trimStart() : entry)
+      })
+      if (advertised) return target('native', { command: selected, args: [...native.args] }, native.latestUrl ?? null, native.tagPrefix)
     }
   }
   return target('unknown', null, null)

@@ -1,3 +1,5 @@
+import { realpath } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import type { AgentProxyService } from './agent-proxy'
 import { CcSwitchImport } from './cc-switch-import'
 import type { SquadCallService } from './squad-call-service'
@@ -12,7 +14,7 @@ import { describeProjects } from './project-choices'
 import { EMPTY_BASELINE, type SmallModelStore } from './small-model-store'
 import { GitService } from './git-service'
 import type { GitFavoriteStore } from './git-favorite-store'
-import { SourceDeliveryInfo, agentDescriptor, CORE_FEATURES, PROTOCOL_VERSION, type ChatItem, type PullRequestLink, type RpcParsedParams } from '@antumi/protocol'
+import { SourceDeliveryInfo, agentDescriptor, CORE_FEATURES, PROTOCOL_VERSION, type ChatPermissionMode, type PullRequestLink, type RpcParsedParams } from '@antumi/protocol'
 import packageJson from '../package.json' with { type: 'json' }
 import type { AgentRunStore } from './agent-run-store'
 import type { ChatTurnStore } from './chat-turn-store'
@@ -26,6 +28,7 @@ import { codexPreviewRoot, readCodexVisualization } from './agents/codex/codex-v
 import { ConversationPreviews } from './conversation-previews'
 import type { ProjectRegistry } from './project-registry'
 import { Rejection } from './rejection'
+import { sendSourceRunMessage } from './source-run-reconcile'
 import { localSkillFolders } from './local-skills'
 import type { PluginService } from './plugin-service'
 import type { SourceWriteback } from './source-writeback'
@@ -34,6 +37,8 @@ import type { SourceUpdates } from './source-updates'
 import type { SourceService } from './source-service'
 import type { Connection, RpcHandlers } from './rpc-server'
 import { holdToChannelTools, ownsChannelTools } from './rpc-server'
+import { fitMobileChatPage } from './mobile-chat-page'
+import { conversationOwnsProcess } from './agent-process-check'
 import type { TaskService } from './task-service'
 import type { UsageLimitResumes } from './usage-limit-resume'
 import { readableUsage, type UsageService } from './usage-service'
@@ -68,6 +73,9 @@ import { cleanCommitMessage, commitContext, commitMessagePrompt } from './commit
 import { QuickRequests } from './quick-request'
 import { TranslationService } from './translation-service'
 import { FormatSuggestions } from './discussion-format-suggestion'
+import { DanmakuService } from './danmaku-service'
+import { DanmakuRoutes } from './danmaku-route'
+import type { DanmakuCorpusStore } from './danmaku-corpus'
 import { inspectKnowledgeFolder, readObsidianVaults } from './obsidian-vaults'
 import type { SkillsLibrary } from './skills-library'
 import { searchSkills } from './skills-search'
@@ -84,6 +92,7 @@ import { parsePullRequestDraft, pullRequestPrompt } from './pull-request-draft'
 import { PullRequestService } from './pull-request-service'
 import type { PullRequestStore } from './pull-request-store'
 import { SWEEP_GRACE_MS, type AttachmentSweeper } from './attachment-sweep'
+import { stopTurn } from './turn-stop'
 
 const OK = { ok: true } as const
 
@@ -139,6 +148,7 @@ export function createRpcHandlers(
   agentProxy?: AgentProxyService,
   wechat?: WechatRemoteService,
   memories?: AgentMemoryService,
+  danmakuCorpus?: DanmakuCorpusStore,
   requirements?: RequirementService
 ): RpcHandlers {
   const writer = (): SourceWriteback => {
@@ -157,7 +167,7 @@ export function createRpcHandlers(
     if (!wechat) throw new Rejection('wechat-unavailable')
     return wechat
   }
-  const hello = () => ({ protocolVersion: PROTOCOL_VERSION, serverVersion: packageJson.version, home: { path: homedir(), windows: process.platform === 'win32' }, worktreesDefault: worktrees.defaultRoot(), features: CORE_FEATURES.filter((feature) => (!['requirements', 'requirement-prototypes'].includes(feature) || Boolean(requirements)) && (feature !== 'requirement-evidence' || Boolean(requirements?.evidenceSupported)) && (feature !== 'requirement-knowledge-evidence' || Boolean(requirements?.knowledgeEvidenceSupported)) && (feature !== 'requirement-project-iterations' || Boolean(requirements?.projectIterationsSupported)) && (feature !== 'agent-proxy' || Boolean(agentProxy)) && (feature !== 'agent-profiles' || Boolean(profiles)) && (!['agent-memory', 'agent-memory-review'].includes(feature) || Boolean(memories)) && (feature !== 'project-star' || Boolean(projectStar)) && (feature !== 'bookmarks' || Boolean(bookmarks)) && (feature !== 'browser-history' || Boolean(browserHistory)) && (feature !== 'browser-sites' || Boolean(browserSites)) && (feature !== 'squads' || Boolean(squads)) && (feature !== 'squad-calls' || Boolean(squadCalls)) && (!['plugins', 'plugin-recommendations', 'plugin-packages', 'plugin-pages'].includes(feature) || Boolean(plugins)) && (!['skills-library', 'skills-search', 'skills-activation'].includes(feature) || Boolean(skills)) && (feature !== 'mcp-servers' || Boolean(mcpServers)) && (feature !== 'small-model-stats' || Boolean(smallModels)) && (!['model-providers', 'model-provider-models', 'cc-switch-import'].includes(feature) || Boolean(modelProviders)) && (feature !== 'agent-accounts' || Boolean(accounts)) && (feature !== 'pull-requests' || Boolean(pullRequests)) && (feature !== 'mobile' || Boolean(mobile)) && (feature !== 'mobile-push-harmony' || Boolean(mobile?.pushesToHarmony())) && (feature !== 'wechat-remote' || Boolean(wechat)) && (!['channels', 'channel-readiness', 'channel-tasks', 'channel-task-reports', 'channel-task-cards', 'channel-platform-tools'].includes(feature) || Boolean(channels)) && (feature !== 'attachment-sweep' || Boolean(attachments.sweeper)) && (!['source-writeback', 'source-writeback-lanes', 'source-writeback-per-type'].includes(feature) || Boolean(writeback))) })
+  const hello = () => ({ protocolVersion: PROTOCOL_VERSION, serverVersion: packageJson.version, home: { path: homedir(), windows: process.platform === 'win32' }, worktreesDefault: worktrees.defaultRoot(), features: CORE_FEATURES.filter((feature) => (!['requirements', 'requirement-prototypes'].includes(feature) || Boolean(requirements)) && (feature !== 'requirement-evidence' || Boolean(requirements?.evidenceSupported)) && (feature !== 'requirement-knowledge-evidence' || Boolean(requirements?.knowledgeEvidenceSupported)) && (feature !== 'requirement-project-iterations' || Boolean(requirements?.projectIterationsSupported)) && (feature !== 'agent-proxy' || Boolean(agentProxy)) && (feature !== 'agent-profiles' || Boolean(profiles)) && (!['agent-memory', 'agent-memory-review'].includes(feature) || Boolean(memories)) && (feature !== 'project-star' || Boolean(projectStar)) && (feature !== 'bookmarks' || Boolean(bookmarks)) && (feature !== 'browser-history' || Boolean(browserHistory)) && (feature !== 'browser-sites' || Boolean(browserSites)) && (!['squads', 'squad-permission-mode'].includes(feature) || Boolean(squads)) && (feature !== 'squad-calls' || Boolean(squadCalls)) && (!['plugins', 'plugin-recommendations', 'plugin-packages', 'plugin-pages'].includes(feature) || Boolean(plugins)) && (!['skills-library', 'skills-search', 'skills-activation'].includes(feature) || Boolean(skills)) && (feature !== 'mcp-servers' || Boolean(mcpServers)) && (feature !== 'small-model-stats' || Boolean(smallModels)) && (!['model-providers', 'model-provider-models', 'cc-switch-import'].includes(feature) || Boolean(modelProviders)) && (feature !== 'agent-accounts' || Boolean(accounts)) && (feature !== 'pull-requests' || Boolean(pullRequests)) && (feature !== 'mobile' || Boolean(mobile)) && (feature !== 'mobile-push-harmony' || Boolean(mobile?.pushesToHarmony())) && (feature !== 'wechat-remote' || Boolean(wechat)) && (!['channels', 'channel-readiness', 'channel-tasks', 'channel-task-reports', 'channel-task-cards', 'channel-platform-tools'].includes(feature) || Boolean(channels)) && (feature !== 'attachment-sweep' || Boolean(attachments.sweeper)) && (!['source-writeback', 'source-writeback-lanes', 'source-writeback-per-type'].includes(feature) || Boolean(writeback))) })
   const channelService = (): ChannelService => {
     if (!channels) throw new Rejection('channels-unavailable')
     return channels
@@ -204,7 +214,7 @@ export function createRpcHandlers(
     chat: {
       turnOver: (id) => conversations.turnOver(id),
       resumeChat: (taskId) => service.resumeChat(taskId).then(() => {}),
-      send: (id, text) => conversations.send(id, text),
+      send: (id, text, ref) => ref ? sendSourceRunMessage(conversations, id, text, ref) : conversations.send(id, text),
       putText: (id, text) => attachments.store.putText(id, Buffer.from(text, 'utf8'))
     },
     accepting: { enabled: () => chatSettings.current().pullRequestAutoAccept ?? false, accept: (taskId) => { service.move(taskId, 'done') } }
@@ -230,7 +240,7 @@ export function createRpcHandlers(
   }
   conversations.setGitGuard((dirs) => git.guardAgent(dirs))
   service.setGitGuard((dirs) => git.guardAgent(dirs))
-  conversations.setGitPreparation((dirs, run, requireIdle, exceptConversationId) => requireIdle ? git.withRepositories(dirs, run, exceptConversationId) : git.withRepositoryLock(dirs, run))
+  conversations.setGitPreparation((dirs, run, options) => options.requireIdle ? git.withRepositories(dirs, run, options) : git.withRepositoryLock(dirs, run))
   worktrees.setGitRemoval((dirs, run) => git.withRepositoryLock(dirs, run))
   profiles?.setGitLock((dirs, run) => git.withRepositoryLock(dirs, run))
   const files = new ConversationFiles((id) => conversations.get(id))
@@ -252,7 +262,11 @@ export function createRpcHandlers(
     accounting: smallModels,
     account: async (agent) => {
       const launch = await accounts?.launch(agent)
-      return launch ? { ...launch, identity: accounts?.list().accounts.find((entry) => entry.agent === agent && entry.id === launch.id)?.email ?? null } : null
+      return launch ? {
+        ...launch,
+        home: accounts?.home(agent, launch.id),
+        identity: accounts?.list().accounts.find((entry) => entry.agent === agent && entry.id === launch.id)?.email ?? null
+      } : null
     },
     observe: (facts) => analytics?.quick(facts)
   })
@@ -271,6 +285,24 @@ export function createRpcHandlers(
     failed: (error) => console.error('[antumi-core] memory review failed', error)
   }) : null
   const formatSuggestions = new FormatSuggestions(quick)
+  const danmaku = danmakuCorpus ? new DanmakuService({
+    quick,
+    corpus: danmakuCorpus,
+    smallModels,
+    routes: new DanmakuRoutes({
+      environment: () => environment.current(),
+      disabledAgents: () => chatSettings.current().disabledAgents ?? [],
+      providers: () => modelProviders?.list() ?? [],
+      providerFor: (id, agent) => conversations.quickProviderFor(id, agent),
+      conversation: (id) => conversations.get(id),
+      conversationProvider: (id) => conversations.quickProvider(id),
+      smallJobModel: (agent) => chatSettings.current().titleModels[agent]
+    })
+  }) : null
+  const danmakuService = (): DanmakuService => {
+    if (!danmaku) throw new Rejection('danmaku-unavailable')
+    return danmaku
+  }
   conversations.setTitleGenerator(async (conversation, prompt) => (await quick.ask(conversation.agent, prompt,
     chatSettings.current().titleModels[conversation.agent], {
       kind: 'title', conversationId: conversation.id, baseline: () => conversations.costBaseline(conversation.id)
@@ -296,11 +328,16 @@ export function createRpcHandlers(
     (id, command, cwd) => conversations.askTerminal(id, command, cwd)
   )
   // A page of chat items as clients see them: a usage limit with what core means to do about it.
-  const page = (result: { items: ChatItem[]; before: string | null; truncated?: boolean }) => ({ ...result, items: limits.decorate(smallModels?.decorate(result.items) ?? result.items) })
+  const page = (id: string, before: string | undefined, limit: number | undefined, connection: Connection) => {
+    const result = conversations.chatPage(id, before, limit)
+    const decorated = { ...result, items: limits.decorate(smallModels?.decorate(result.items) ?? result.items) }
+    return connection.mobile ? fitMobileChatPage(decorated) : decorated
+  }
   // The user going on with a conversation themselves: core no longer continues it after a limit.
   const userTask = <T>(id: string, act: () => T): T => {
     sources.automatic?.takeover(id)
-    const conversationId = service.get(id).conversationId
+    const task = service.get(id)
+    const conversationId = task.conversationId ?? task.sourceInvestigationConversationId
     if (conversationId) sources.automatic?.takeover(conversationId)
     return act()
   }
@@ -342,6 +379,7 @@ export function createRpcHandlers(
   }
   const sendUserMessage = ({ id, text, images, queue, steer, ref, references, deliveryAttempt }: RpcParsedParams<'conversations.send'>, beforeSend?: () => void) => {
     notChannel(id)
+    let repair: ReturnType<NonNullable<typeof sources.automatic>['beforeUserReply']>
     return userSent(id, async () => {
       // A delegation's or a squad's member only takes a message into the turn it is running.
       const { parentConversationId, squadRunId } = conversations.get(id)
@@ -352,22 +390,33 @@ export function createRpcHandlers(
       } else {
         profiles?.guardUser(id, true)
         squads?.guardUser(id, true)
-        await conversations.send(id, text, images, queue, steer, ref, references, true, beforeSend, deliveryAttempt)
+        const messageRef = ref ?? randomUUID()
+        repair = sources.automatic?.beforeUserReply(id, text, messageRef, !queue && !steer)
+        try {
+          await conversations.send(id, text, images, queue, steer, messageRef, references, true, beforeSend, deliveryAttempt)
+        } catch (error) {
+          repair?.(false)
+          throw error
+        }
       }
       reviews?.userSaid(id, text)
       return OK
+    }).then((result) => {
+      repair?.(true)
+      return result
     })
   }
-  const interruptUserTurn = async (id: string, check?: () => void, settle = false) => {
+  const interruptUserTurn = async (id: string, check?: () => void, settle = false, target?: { sessionId: string; interruptTurnKey: string }) => {
+    if (target && !conversations.matchesInterruptTurn(id, target.sessionId, target.interruptTurnKey)) return OK
     check?.()
-    const child = conversations.get(id)
-    if (child.agentCallId && child.parentConversationId) { await profiles?.cancel(child.parentConversationId, child.agentCallId); return OK }
-    await profiles?.cancelForParent(id)
-    check?.()
-    const run = squads?.roster(id)
-    if (run?.leaderConversationId === id && run.state === 'running') await squads?.control(run.id, 'stop')
-    else await conversations.interrupt(id)
-    if (settle) await conversations.settled(id)
+    sources.automatic?.cancelRepairReply(id)
+    const { agentCallId, parentConversationId } = conversations.get(id)
+    if (target) {
+      // Only ordinary chats expose a target. Do not redirect a stale click to a new managed run.
+      await profiles?.cancelForParent(id, () => conversations.matchesInterruptTurn(id, target.sessionId, target.interruptTurnKey))
+      await conversations.interrupt(id, target)
+    } else await stopTurn({ conversations, profiles, squads }, id, check)
+    if (settle && !(agentCallId && parentConversationId)) await conversations.settled(id)
     return OK
   }
   const respondAsUser = async (id: string, requestId: string, answer: ChatAnswer) => {
@@ -439,6 +488,59 @@ export function createRpcHandlers(
     conversations.get(id)
     return todos
   }
+  const createFromSourceDraft = async (id: string, draftId: string, task: RpcParsedParams<'tasks.create'>) => {
+    const automatic = sources.automatic
+    const run = automatic?.pending(id)
+    const draft = automatic?.taskDraft(id)
+    if (!automatic || !run || draft?.id !== draftId) throw new Rejection('source-draft-changed', '任务草稿已更新，请重新打开')
+    const conversation = conversations.get(id)
+    if (!conversation.source || conversation.archivedAt != null) throw new Rejection('not-found', '分析事项的来源不存在')
+    const reserved = service.taskForInvestigation(id)
+    const context = await sources.taskDraftContext(run, conversation.source, reserved?.sourceInvestigationOnly ? reserved.id : undefined)
+    const created = await service.createTask(task, { ...context, repos: draft.task.repos, link: automatic.draftLink(id, draftId) })
+    sources.fixLinked(created)
+    automatic.draftConsumed(id)
+    return created
+  }
+
+  const startRepair = async (id: string, draftId: string, requestedMode?: ChatPermissionMode) => {
+    const reserved = service.taskForInvestigation(id)
+    const existing = reserved?.sourceInvestigationOnly ? null : reserved
+    const isSameRepair = (task: NonNullable<typeof existing>) => task.id === draftId || service.sourceRepairDraftId(task.id) === draftId
+    if (existing && !isSameRepair(existing)) throw new Rejection('source-draft-changed', '这个事项已有其他任务')
+    const draft = sources.automatic?.taskDraft(id)
+    const proposal = draft?.id === draftId ? draft.task : null
+    const agent = existing?.agent ?? proposal?.agent
+    if (!agent) throw new Rejection('source-draft-changed', '任务草稿已更新，请重新打开')
+    if (existing && existing.status !== 'pending' && existing.status !== 'running') return existing
+    if (existing?.conversationId && conversations.sourceDeliveryReceipt(id, `source-draft-start:${existing.id}`, 'uncertain')?.state === 'submitted') return existing
+    const permissionMode = requestedMode ?? existing?.launch.permissionMode ?? await conversations.interactiveRepairMode(agent)
+    const launch = existing?.launch ?? proposal
+    if (launch && !existing?.squadId && (requestedMode || !existing)) {
+      await conversations.validateStartOptions(agent, { permissionMode, model: launch.model, effort: launch.effort, requirePermissionMode: requestedMode !== undefined }, launch.modelProvider ?? undefined)
+    }
+    if (!existing && proposal) {
+      const origin = conversations.get(id)
+      const configured = sources.automatic?.pending(id)?.config?.projectPaths ?? []
+      const registered = new Set(await Promise.all([...projects.recent(), ...configured, ...origin.projectPaths].map((dir) => realpath(dir).catch(() => null))))
+      for (const { path } of proposal.repos) {
+        const project = await realpath(path).catch(() => null)
+        if (!project || !registered.has(project)) throw new Rejection('source-project-unknown', '请在执行方案里选择已登记的项目')
+      }
+    }
+    const current = service.taskForInvestigation(id)
+    const linked = current?.sourceInvestigationOnly ? null : current
+    if (linked && !isSameRepair(linked)) throw new Rejection('source-draft-changed', '这个事项已有其他任务')
+    const task = linked ?? (proposal && await createFromSourceDraft(id, draftId, {
+      title: proposal.title, details: proposal.details, repos: proposal.repos.map(({ path }) => path), agent,
+      dependsOn: proposal.dependsOn, launch: { modelProvider: proposal.modelProvider, model: proposal.model, effort: proposal.effort, permissionMode }
+    }))
+    if (!task) throw new Rejection('source-draft-changed', '任务草稿已更新，请重新打开')
+    sources.automatic?.takeover(id)
+    return service.start(task.id, requestedMode === 'bypass', undefined, { permissionMode })
+  }
+  sources.automatic?.setRepairStarter(startRepair)
+
   return {
     'support.starStatus': () => projectStar?.check() ?? { state: 'unavailable' },
     'support.star': ({ identity }) => projectStar?.star(identity) ?? { ok: false, problem: 'unavailable' },
@@ -519,6 +621,7 @@ export function createRpcHandlers(
     'squads.runs': ({ id }) => squadService().runs(id),
     'squads.start': ({ id, squadId, plan, planFirst, permissionMode, allowBypass }) => squadService().start(id, allowBypass, { permissionMode }, squadId, plan, planFirst),
     'squads.control': ({ id, action }) => squadService().control(id, action),
+    'squads.setPermissionMode': ({ id, permissionMode }) => squadService().setPermissionMode(id, permissionMode),
     'squads.retry': ({ id, workId }) => squadService().retry(id, workId),
     'squads.roster': ({ id }) => squadService().roster(id),
     'squads.dispatch': ({ id, memberId, instruction, capability, retryOf }) => squadService().dispatch(id, memberId, instruction, capability, retryOf),
@@ -659,9 +762,13 @@ export function createRpcHandlers(
     'modelProviders.probe': ({ id }) => modelProviderStore().probe(id),
     'modelProviders.fetchModels': (query) => modelProviderStore().fetchModels(query),
     'accounts.list': () => accountStore().list(),
-    'accounts.add': ({ agent, label, key }) => accountStore().add(agent, label, key),
+    'accounts.add': ({ agent, label, key, site }) => accountStore().add(agent, label, key, site),
     'accounts.setKey': ({ agent, id, key }) => accountStore().setKey(agent, id, key),
     'accounts.login': ({ agent, id }) => accountStore().login(agent, id),
+    'accounts.signInLink': async ({ agent, id }) => {
+      const terminal = accountStore().loginTerminal(agent, id)
+      return { url: terminal ? await terminals.firstWebAddress(terminal) : null }
+    },
     'accounts.rename': ({ agent, id, label }) => accountStore().rename(agent, id, label),
     'accounts.remove': async ({ agent, id }) => { await accountStore().remove(agent, id); return OK },
     'accounts.activate': async ({ agent, id }) => {
@@ -755,6 +862,11 @@ export function createRpcHandlers(
     'conversations.list': ({ includeTasks, includeSquads, includeDelegates }) => conversations.list(includeTasks, includeSquads, includeDelegates),
     'conversations.get': ({ id }) => conversations.get(id),
     'conversations.configuration': ({ id }) => conversations.configuration(id),
+    'conversations.ownsProcess': async ({ id, pid }, connection) => {
+      if (connection.channelTools && !ownsChannelTools(connection, id)) throw new Rejection('channel-tools-only', 'only a channel conversation\'s own tools may ask this')
+      const stageId = conversations.stages(id).findLast((stage) => stage.endedAt === null)?.id
+      return { owns: await conversationOwnsProcess((params) => sessions.request('processUnder', params), id, pid, stageId) }
+    },
     'conversations.helper': ({ id }) => conversations.helper(id),
     'conversations.create': ({ agent, projectPaths, worktree, branch, allowBypass, permissionMode, model, effort, deferStart, deferWorkspace, helperOf, modelProvider, profileId, account, knowledgeBase }, connection) => {
       if (connection.mobile && (helperOf || profileId)) throw new Rejection('mobile-project-not-recent', 'pick a recent project')
@@ -762,7 +874,7 @@ export function createRpcHandlers(
       const profile = profileId ? profileService().get(profileId) : undefined
       if (profile && (profile.agent !== agent || helperOf)) throw new Rejection('invalid-params', '智能体配置与会话不匹配')
       return conversations.create(agent, projectPaths, allowBypass, { permissionMode: profile?.capability === 'readOnly' ? agentDescriptor(agent).readOnlyMode : permissionMode,
-        model: model ?? profile?.model ?? undefined, effort: effort ?? profile?.effort ?? undefined, worktree, branch, deferStart, deferWorkspace, helperOf,
+        model: model ?? profile?.model ?? undefined, effort: effort ?? (model && model !== profile?.model ? undefined : profile?.effort ?? undefined), worktree, branch, deferStart, deferWorkspace, helperOf,
         modelProvider: profile?.modelProvider ?? modelProvider, profile, ...(account ? { account } : {}), knowledgeBase })
     },
     'conversations.chatCatalog': ({ agent, modelProvider, refresh }, connection) => conversations.chatCatalog(agent, modelProvider, !connection.mobile && refresh),
@@ -814,8 +926,14 @@ export function createRpcHandlers(
     'conversations.setAccount': ({ id, account }) => { notChannel(id); profiles?.guardUser(id, true); squads?.guardUser(id, true); return conversations.setAccount(id, account) },
     'conversations.setOption': async ({ id, option, value }) => { notChannel(id); profiles?.guardUser(id, true); squads?.guardUser(id, true); if (option === 'permissionMode') conversations.attend(id); await conversations.setOption(id, option, value); return OK },
     'conversations.send': (params, connection) => {
-      const check = connection.mobile ? () => taskChatReadyForPhone(params.id) : undefined
-      check?.()
+      const check = () => {
+        const { taskId } = conversations.get(params.id)
+        if (taskId && service.isLaunching(taskId) && service.get(taskId).sourceInvestigationConversationId === params.id) {
+          throw new Rejection('run-in-progress')
+        }
+        if (connection.mobile) taskChatReadyForPhone(params.id)
+      }
+      check()
       return sendUserMessage(params, check)
     },
     'conversations.moveQueued': ({ id, ref, direction }) => { notChannel(id); conversations.moveQueued(id, ref, direction); return OK },
@@ -854,17 +972,28 @@ export function createRpcHandlers(
       return OK
     },
     'conversations.resolveDelegationDelivery': async ({ id, batchId, action }) => { notChannel(id); await conversations.resolveDelegationDelivery(id, batchId, action); return OK },
-    'conversations.interrupt': ({ id, settle }) => interruptUserTurn(id, undefined, settle),
+    'conversations.interrupt': ({ id, settle, sessionId, interruptTurnKey }) => interruptUserTurn(id, undefined, settle, sessionId && interruptTurnKey ? { sessionId, interruptTurnKey } : undefined),
+    'conversations.stopInterruptedTurn': async ({ id, sessionId, interruptTurnKey }) => {
+      const current = () => conversations.matchesInterruptTurn(id, sessionId, interruptTurnKey)
+      if (!current()) return conversations.get(id)
+      // A call the turn handed out after the interrupt would come back and wake the stopped agent.
+      await profiles?.cancelForParent(id, current)
+      if (!current()) return conversations.get(id)
+      // No await between matching the turn and stop() reserving its owned session.
+      const stopped = await userActed(id, () => conversations.stop(id))
+      sources.automatic?.takeover(id, 'user-stopped')
+      return stopped
+    },
     'conversations.stopBackground': async ({ id, itemId }) => { notChannel(id); await conversations.stopBackground(id, itemId); return OK },
     'conversations.respond': ({ id, requestId, ...answer }) => respondAsUser(id, requestId, answer),
     // Read after subscribing, so an item that changes in between reaches the client either way.
     'conversations.watchChat': ({ id, limit, delivery }, connection) => {
       connection.watching.add(id)
-      const result = page(conversations.chatPage(id, undefined, limit))
+      const result = page(id, undefined, limit, connection)
       return delivery ? { ...result, deliveryStatus: conversations.sendDeliveryStatus(id, delivery.ref, delivery.attempt) } : result
     },
     'conversations.unwatchChat': ({ id }, connection) => { connection.watching.delete(id); return OK },
-    'conversations.chatItems': ({ id, before, limit }) => page(conversations.chatPage(id, before, limit)),
+    'conversations.chatItems': ({ id, before, limit }, connection) => page(id, before, limit, connection),
     // Any idle time will do: Infinity is past every agent's last activity.
     'conversations.releaseIdle': async () => ({ released: await conversations.releaseIdle(Infinity) }),
     'conversations.stop': async ({ id }) => {
@@ -879,7 +1008,7 @@ export function createRpcHandlers(
       sources.automatic?.takeover(id, 'user-stopped')
       return stopped
     },
-    'conversations.delete': async ({ id }) => { profiles?.guardUser(id, true); await profiles?.cancelForParent(id); squads?.guardUser(id, true); await conversations.delete(id); return OK },
+    'conversations.delete': async ({ id }) => { if (service.taskForInvestigation(id)) throw new Rejection('task-conversation', '请从关联任务管理这条会话'); profiles?.guardUser(id, true); await profiles?.cancelForParent(id); squads?.guardUser(id, true); await conversations.delete(id); return OK },
     'conversations.messages': ({ id }) => conversations.messages(id),
     'conversations.stages': ({ id }) => conversations.stages(id),
     'conversations.branches': ({ id }) => conversations.branches(id),
@@ -964,6 +1093,7 @@ export function createRpcHandlers(
       conversations.get(conversationId)
       return { path: await attachments.uploads.commitText(connection, uploadId, conversationId) }
     },
+    'attachments.commitDiscussionText': ({ uploadId, name }, connection) => attachments.uploads.commitDiscussionText(connection, uploadId, name),
     'attachments.stat': async ({ id }) => {
       const info = await attachments.store.info(id)
       if (!info) {
@@ -1069,6 +1199,10 @@ export function createRpcHandlers(
     'worktrees.clean': ({ paths }) => worktrees.clean(paths),
     'projects.findFile': ({ roots, path }) => findFiles(roots, path),
     'projects.searchFiles': ({ roots, query }) => searchFiles(roots, query),
+    'conversations.searchFiles': ({ id, query }) => {
+      const conversation = conversations.get(id)
+      return searchFiles(conversation.projectPaths.length ? conversation.projectPaths : [conversation.workspacePath], query)
+    },
     'projects.forget': ({ path }) => {
       projects.forget(path)
       return OK
@@ -1122,8 +1256,11 @@ export function createRpcHandlers(
     'discussions.create': (fields) => discussions.create(fields),
     'discussions.suggestFormat': (ask) => formatSuggestions.suggest(ask),
     'discussions.posts': ({ id }) => discussions.posts(id),
-    'discussions.post': ({ id, text, mentions }) => discussions.post(id, text, mentions),
-    'discussions.newTopic': ({ id, text }) => discussions.newTopic(id, text),
+    'discussions.post': ({ id, text, mentions, images, files }) => discussions.post(id, text, mentions, { images, files }),
+    'discussions.newTopic': ({ id, text, images, files }) => discussions.newTopic(id, text, { images, files }),
+    'discussions.readText': async ({ id, postId, fileId, offset, length }) => ({
+      data: Buffer.from(await discussions.readText(id, postId, fileId, offset, length)).toString('base64')
+    }),
     'discussions.control': ({ id, action }) => discussions.control(id, action),
     'discussions.rename': ({ id, title }) => discussions.rename(id, title),
     'discussions.addMember': ({ id, member }) => discussions.addMember(id, member),
@@ -1146,6 +1283,12 @@ export function createRpcHandlers(
     'sources.cancelAutoInvestigation': ({ id }) => {
       if (!sources.automatic) throw new Rejection('source-investigate-unavailable')
       return sources.automatic.cancel(id)
+    },
+    'sources.autoInvestigation': ({ id }) => sources.automatic?.run(id) ?? null,
+    // Core's own go-ahead, not the user's message: the run stays automatic.
+    'sources.continueAutoInvestigation': ({ id }) => {
+      if (!sources.automatic) throw new Rejection('source-investigate-unavailable')
+      return sources.automatic.proceed(id)
     },
     'sources.saveSettings': (params) => sources.saveSettings(params),
     'sources.login': ({ provider, instance, flowId }, connection) => ({
@@ -1194,6 +1337,7 @@ export function createRpcHandlers(
     'sources.writebackComment': ({ target, markdown }) => writer().comment(target, markdown),
     'sources.writebackRetry': ({ id }) => writer().retry(id),
     'sources.saveWriteback': ({ provider, instance, config, lanes, options }) => sources.saveWriteback(provider, instance, config, lanes, options),
+    'sources.allowReplies': ({ provider, instance, person }) => sources.allowReplies(provider, instance, person),
     'sources.writebackPlan': ({ target, trigger }) => writer().plan(target, trigger),
     // A task's chat writes for the task, an investigation for itself.
     'sources.saveReport': ({ conversationId, text, ...result }) => {
@@ -1201,7 +1345,7 @@ export function createRpcHandlers(
       return writer().saveReport(conversation.taskId ? { kind: 'task', id: conversation.taskId } : { kind: 'conversation', id: conversation.id }, text, result)
     },
     'sources.createTask': ({ id, task }) => {
-      if (!sources.automatic) throw new Rejection('invalid-configuration', '自动排查尚未就绪')
+      if (!sources.automatic) throw new Rejection('invalid-configuration', '事项自动化尚未就绪')
       return sources.automatic.createTask(id, task)
     },
     'sources.proposeTask': ({ id, task }) => {
@@ -1209,19 +1353,11 @@ export function createRpcHandlers(
       return sources.automatic.proposeTask(id, task)
     },
     'sources.taskDraft': ({ id }) => sources.automatic?.taskDraft(id) ?? null,
-    'sources.createTaskFromDraft': async ({ id, draftId, task }) => {
-      const automatic = sources.automatic
-      const run = automatic?.pending(id)
-      const draft = automatic?.taskDraft(id)
-      if (!automatic || !run || draft?.id !== draftId) throw new Rejection('source-draft-changed', '任务草稿已更新，请重新打开')
-      const source = conversations.get(id).source
-      if (!source) throw new Rejection('not-found', '排查事项来源不存在')
-      const context = await sources.taskDraftContext(run, source)
-      const created = await service.createTask(task, { ...context, repos: draft.task.repos, link: automatic.draftLink(id, draftId) })
-      sources.fixLinked(created)
-      try { sourceUpdates?.watching({ kind: 'conversation', id }, false) } catch { /* The source conversation may no longer be watched. */ }
-      automatic.draftConsumed(id)
-      return created
-    }
+    'sources.createTaskFromDraft': ({ id, draftId, task }) => createFromSourceDraft(id, draftId, task),
+    'sources.startRepair': ({ id, draftId, permissionMode }) => startRepair(id, draftId, permissionMode),
+    'danmaku.generate': (params) => danmakuService().generate(params),
+    'danmaku.status': (params) => danmakuService().status(params),
+    'danmaku.corpus': (params) => danmakuService().corpus(params),
+    'danmaku.clearCorpus': ({ tone }) => danmakuService().clearCorpus(tone)
   }
 }

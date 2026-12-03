@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Task, type Conversation, type HostedPort, type Terminal } from '@antumi/protocol'
+import { processOwner, Task, type Conversation, type HostedPort, type Terminal } from '@antumi/protocol'
 import { daemonSchemas } from '@antumi/protocol/node'
 import { fakeChatDaemon } from './fake-chat-agent'
 import { ownedPorts, PortService } from './port-service'
@@ -74,6 +74,8 @@ describe('port ownership in core', () => {
     // Its agent stopped: the conversation holds no session now.
     const stopped = { ...base, conversations: [{ ...conversation(), sessionId: null }] }
     expect(ownedPorts([{ ...stray, owner: `conversation:${chatId}` }], stopped)[0]).toMatchObject({ terminalId: null, conversationId: chatId, cwd: '/project/frontend' })
+    expect(ownedPorts([{ ...stray, owner: processOwner({ kind: 'conversation', id: chatId, stageId: otherId }) }], stopped)[0])
+      .toMatchObject({ terminalId: null, conversationId: chatId, cwd: '/project/frontend' })
     expect(ownedPorts([{ ...stray, owner: `terminal:${terminalId}` }], stopped)[0]).toMatchObject({ terminalId, conversationId: chatId })
     // Nothing it names is still here, or it names nothing Antumi knows: it stays out.
     expect(ownedPorts([{ ...stray, owner: `conversation:${otherId}` }, { ...stray, owner: 'conversation:nope' }, stray], stopped)).toEqual([])

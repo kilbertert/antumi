@@ -12,10 +12,9 @@ Antumi 是一个桌面工作台：任务和 Bug 进来它先接手，同事在�
 ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMy40IDkuOCAydjkuNUgwek0xMSAxLjggMjQgMHYxMS40SDExek0wIDEyLjVoOS44VjIyTDAgMjAuNnpNMTEgMTIuNWgxM1YyNGwtMTMtMS44eiIvPjwvc3ZnPg==)
 ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGVsbGlwc2UgY3g9IjEyIiBjeT0iMTMiIHJ4PSI3IiByeT0iMTAiIGZpbGw9IiMxMTEiLz48ZWxsaXBzZSBjeD0iMTIiIGN5PSIxNS41IiByeD0iNC42IiByeT0iNi41IiBmaWxsPSIjZmZmIi8+PGNpcmNsZSBjeD0iOS44IiBjeT0iNy4yIiByPSIxLjUiIGZpbGw9IiNmZmYiLz48Y2lyY2xlIGN4PSIxNC4yIiBjeT0iNy4yIiByPSIxLjUiIGZpbGw9IiNmZmYiLz48Y2lyY2xlIGN4PSIxMCIgY3k9IjcuNCIgcj0iLjciIGZpbGw9IiMxMTEiLz48Y2lyY2xlIGN4PSIxNCIgY3k9IjcuNCIgcj0iLjciIGZpbGw9IiMxMTEiLz48cGF0aCBkPSJNOS44IDkuNmg0LjRMMTIgMTEuNnoiIGZpbGw9IiNGN0E0MUQiLz48ZWxsaXBzZSBjeD0iOCIgY3k9IjIyLjQiIHJ4PSIzIiByeT0iMS40IiBmaWxsPSIjRjdBNDFEIi8+PGVsbGlwc2UgY3g9IjE2IiBjeT0iMjIuNCIgcng9IjMiIHJ5PSIxLjQiIGZpbGw9IiNGN0E0MUQiLz48L3N2Zz4=)
 [![Android](https://img.shields.io/badge/Android-3DDC84?logo=android&logoColor=white)](docs/MOBILE.md)
+[![HarmonyOS](https://img.shields.io/badge/HarmonyOS-000000?logo=harmonyos&logoColor=white)](https://github.com/flyhero/antumi/releases?q=harmony-v&expanded=true)
 
-**[下载最新版](#下载) · [三分钟开始](#三分钟开始)**
-
-[它做什么](#它做什么) · [支持的 Agent](#支持的-agent) · [还能做什么](#还能做什么) · [常见问题](#常见问题)
+**[下载最新版](#下载) · [三分钟开始](#三分钟开始)** · [它做什么](#它做什么) · [支持的 Agent](#支持的-agent) · [还能做什么](#还能做什么) · [常见问题](#常见问题)
 
 **简体中文** · [English](README.en.md)
 
@@ -32,7 +31,9 @@ Antumi 是一个桌面工作台：任务和 Bug 进来它先接手，同事在�
   <a href="#支持的-agent" title="Gemini CLI"><img src="docs/assets/agents/gemini.svg" alt="Gemini CLI" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#支持的-agent" title="CodeBuddy"><img src="docs/assets/agents/codebuddy.svg" alt="CodeBuddy" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#支持的-agent" title="CodeArts"><img src="docs/assets/agents/codearts.svg" alt="CodeArts" width="32" height="32" /></a>&nbsp;&nbsp;
-  <a href="#支持的-agent" title="TRAE CLI"><img src="docs/assets/agents/trae.svg" alt="TRAE CLI" width="32" height="32" /></a>
+  <a href="#支持的-agent" title="TRAE CLI"><img src="docs/assets/agents/trae.svg" alt="TRAE CLI" width="32" height="32" /></a>&nbsp;&nbsp;
+  <a href="#支持的-agent" title="omp"><img src="docs/assets/agents/omp.svg" alt="omp" width="32" height="32" /></a>&nbsp;&nbsp;
+  <a href="#支持的-agent" title="Hermes Agent"><img src="docs/assets/agents/hermes.svg" alt="Hermes Agent" width="32" height="32" /></a>
 </p>
 
 <img src="docs/assets/showcase.png" alt="Antumi 桌面端，同一个会话在手机上接着做，同事在 Slack、飞书、钉钉群里 @ 智能体" />
@@ -66,7 +67,7 @@ https://github.com/user-attachments/assets/74747188-10e9-4d1d-b444-86c867f25c58
 
 </td>
 <td width="62%">
-<a href="docs/assets/features/investigate.webp"><img src="docs/assets/features/investigate.webp" alt="自动排查演示：GitHub 上来了一个新 bug，同步进收件箱后自动开始排查，Agent 读完代码给出原因和修改方案，回一句「按方案改」它接着改" width="100%" /></a>
+<a href="docs/assets/features/investigate.webp"><img src="docs/assets/features/investigate.webp" alt="事项自动化演示：GitHub 上来了一个新 bug，同步进收件箱后自动开始分析，Agent 读完代码给出原因和修改方案，回一句「按方案改」它接着改" width="100%" /></a>
 </td>
 </tr>
 <tr>
@@ -182,7 +183,7 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 
 ## 支持的 Agent
 
-十三种：Claude Code、Codex、Cursor、OpenCode、Pi、DeepSeek Harness、Antigravity、ZCode、Kimi Code、Gemini CLI、CodeBuddy、CodeArts、TRAE CLI。装了哪个用哪个，它们之间都能相互移交，也都能被 `@` 委派。
+十五种：Claude Code、Codex、Cursor、OpenCode、Pi、DeepSeek Harness、Antigravity、ZCode、Kimi Code、Gemini CLI、CodeBuddy、CodeArts、TRAE CLI、omp、Hermes Agent。装了哪个用哪个，它们之间都能相互移交，也都能被 `@` 委派。
 
 <details>
 <summary><b>各 Agent 的权限模式和支持的功能</b></summary>
@@ -201,7 +202,9 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 | [**Gemini CLI**](docs/GEMINI.md)（0.66.0+） | Default · Auto Edit · Plan | ✓ | — | ✓ | — |
 | [**CodeBuddy**](docs/CODEBUDDY.md) | 每次询问 · 自动接受编辑 · 规划 · 自动审查 | ✓ | — | ✓ | ✓ |
 | [**CodeArts**](docs/CODEARTS.md) | Build · 自动 · 规划 · 只读 | — | ✓ | ✓ | — |
-| [**TRAE CLI**](docs/TRAE.md)（2.0，0.217.0+） | 工作区编辑 · 规划 · 自动审查 | ✓ | — | ✓ | — |
+| [**TRAE CLI**](docs/TRAE.md)（2.0，0.217.0+） | 工作区编辑 · 规划 · 自动审查 | ✓ | — | ✓ | ✓ |
+| [**omp**](docs/OMP.md)（18.12.6+） | 默认 · 自动 · 规划 · 只读 | ✓ | ✓ | ✓ | — |
+| [**Hermes Agent**](docs/HERMES.md)（0.23+） | 默认 · 自动接受编辑 · 不询问 | — | — | ✓ | — |
 
 - 「只读委派」为 — 的，只能以可改代码的方式被委派。
 - 你自己聊的会话里，「全部放行」不会默认选中。定时和预约这类无人值守运行，新安装默认「全部放行」，可在设置 → 权限改成更谨慎的「稳妥」。

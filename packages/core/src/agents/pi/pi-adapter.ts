@@ -12,6 +12,7 @@ import { piProviderModels } from './pi-models'
 import { PI_MODES } from './pi-modes'
 import { PiRpc } from './pi-rpc'
 import { PI_LOCKDOWN_MIN_VERSION, preparePiLockdown } from './pi-lockdown'
+import { preparePiRecovery } from './pi-recovery'
 
 const readyFile = (stage: AgentStage) => mcpReadyFile(stage, 'pi')
 // Pi waits up to 10s for a server whose tools the model is to see; a slow one may take longer.
@@ -22,7 +23,15 @@ export const pi: AgentAdapter = {
   // Its agent folder's, then the Agent Skills folder; not Claude Code's (config.js in Pi 1.3).
   globalSkillDirs: (env) => [path.join(env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent'), 'skills'), path.join(os.homedir(), '.agents', 'skills')],
   transcripts: piTranscripts(),
-  maintenance: { packageName: '@earendil-works/pi-coding-agent', packageArgs: ['--ignore-scripts'], native: { roots: { darwin: ['.local/share/pi'], linux: ['.local/share/pi'], win32: ['AppData/Local/pi'] }, args: ['update', '--self'], latestUrl: 'https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest' } },
+  maintenance: {
+    packageName: '@earendil-works/pi-coding-agent',
+    packageArgs: ['--ignore-scripts'],
+    native: {
+      roots: { darwin: ['.pi/agent/bin', '.local/share/pi'], linux: ['.pi/agent/bin', '.local/share/pi'], win32: ['AppData/Local/pi'] },
+      args: ['update', '--self'],
+      latestUrl: 'https://pi.dev/api/installer/releases/latest'
+    }
+  },
   createDriver: (stageId, options) => new PiRpc(stageId, options),
   command: piCommand,
   providerModels: piProviderModels,
@@ -52,8 +61,22 @@ export const pi: AgentAdapter = {
       const command = await requirePi()
       return { command, args: ['--extension', await writePiExtension(stage)] }
     },
-    ready: async (stage) => {
-      if (!await mcpReadyWithin(readyFile(stage), MCP_WAIT_MS)) throw new Rejection('pi-mcp-unavailable', 'Pi 未能加载 Antumi MCP，请检查 Pi 版本（需要 0.99 以上）后重试')
+    ready: async (stage, signal) => {
+      if (!await mcpReadyWithin(readyFile(stage), MCP_WAIT_MS, signal)) {
+        throw new Rejection('pi-mcp-unavailable', 'Pi 启动时未能连接 Antumi MCP。可在「设置 → 调试」开启原始数据记录后重试')
+      }
+    },
+    recovery: {
+      reason: 'pi-mcp-unavailable',
+      notice: 'Pi 已用独立配置重新启动。本次未加载 Pi 原有的扩展和 MCP 配置',
+      prepare: async (stage, launch, failure) => {
+        const command = await requirePi({ minVersion: PI_LOCKDOWN_MIN_VERSION }).catch((error: unknown) => {
+          if (error instanceof Rejection && error.reason === 'pi-upgrade-required') throw failure
+          throw error
+        })
+        await clearMcpReadyFile(readyFile(stage))
+        return { command, ...await preparePiRecovery(stage, launch) }
+      }
     }
   },
   optionsFromState: true,

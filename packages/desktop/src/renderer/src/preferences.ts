@@ -6,6 +6,7 @@ import { WallpaperAsset } from '../../shared/wallpaper'
 import { PALETTES } from './palettes'
 import { PROJECT_COLORS } from './project-colors'
 import { MarkdownThemeLibrary, MarkdownThemeSelection } from './markdown-theme-packs'
+import { DanmakuPreferences } from './danmaku-preferences'
 import { COLLAPSED_NAVIGATION_WIDTH, DEFAULT_CONVERSATION_LIST_WIDTH, DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from './sidebar-width'
 import { SetupProgress } from './setup-progress'
 import { ShortcutSettings } from '../../shared/keyboard-shortcuts'
@@ -27,6 +28,7 @@ let defaultIsland: z.infer<typeof IslandPreference> = 'requests'
 // not what a task is, so they stay on this client instead of going to core.
 const Preferences = z.object({
   releaseNotesVersion: z.string().nullable().catch(null),
+  ignoredAgentUpdates: z.record(z.string(), z.partialRecord(AgentKind, z.string().min(1))).catch({}),
   panelShortcuts: ShortcutSettings.catch({ version: 1 }),
   language: LanguagePreference.catch('system'),
   theme: z.enum(['system', 'light', 'dark']).catch('system'),
@@ -46,6 +48,7 @@ const Preferences = z.object({
   backdropGlassBlur: z.number().int().min(0).max(24).catch(12),
   backdropFit: z.enum(BACKDROP_FITS).catch('cover'),
   wallpaper: WallpaperAsset.nullable().catch(null),
+  danmaku: DanmakuPreferences,
   terminalFontSize: z.number().int().min(10).max(20).catch(12),
   // How far apart the terminal's lines are, as a multiple of the font's own line: Geist Mono's is
   // already a third taller than its size, enough as it is.
@@ -88,6 +91,8 @@ const Preferences = z.object({
   // The permission mode a plan is carried out in, as last picked; where the stage lacks it, auto,
   // then accepting edits.
   planRunMode: z.enum(['auto', 'acceptEdits', 'ask', 'bypass']).catch('auto'),
+  // The development permissions each team last started or ran in, by team.
+  squadModes: z.record(z.string(), ChatPermissionMode).catch({}),
   // The mode each agent looks into an issue in, as last picked; until then, the one it only reads in.
   investigationModes: z.partialRecord(AgentKind, ChatPermissionMode).catch({}),
   // What each agent last started with on the new conversation page, on its own account.
@@ -241,6 +246,8 @@ export const DEFAULT_PREFERENCES: Preferences = Preferences.parse({})
 
 export const usePreferences = create<Preferences>()(() => load())
 
+let syncingFromStorage = false
+
 // Another window of the app changed them (the card of waiting requests follows the main window's
 // theme and settings); storage events come only from other windows.
 export function followPreferences(): void {
@@ -252,13 +259,20 @@ export function followPreferences(): void {
     if (!islandChosen) usePreferences.setState({ island: mode })
   }).catch(() => {})
   window.addEventListener('storage', (event) => {
-    if (event.key === STORAGE_KEY) usePreferences.setState(load())
+    if (event.key !== STORAGE_KEY) return
+    syncingFromStorage = true
+    try {
+      usePreferences.setState(load())
+    } finally {
+      syncingFromStorage = false
+    }
   })
 }
 
 // Every window holds its own copy, so each writes only what it changed onto what is stored: a whole
 // copy would put back what another window changed a moment ago (or a version this one doesn't know).
 usePreferences.subscribe((preferences, previous) => {
+  if (syncingFromStorage) return
   const changed = Object.fromEntries(Object.entries(preferences).filter(([key, value]) => value !== Reflect.get(previous, key)))
   if (Object.keys(changed).length === 0) return
   try {

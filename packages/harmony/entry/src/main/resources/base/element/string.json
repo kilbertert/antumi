@@ -849,6 +849,38 @@
       "value": "完全访问"
     },
     {
+      "name": "mode_omp_ask",
+      "value": "默认"
+    },
+    {
+      "name": "mode_omp_acceptedits",
+      "value": "自动"
+    },
+    {
+      "name": "mode_omp_plan",
+      "value": "规划"
+    },
+    {
+      "name": "mode_omp_readonly",
+      "value": "只读"
+    },
+    {
+      "name": "mode_omp_bypass",
+      "value": "全部放行"
+    },
+    {
+      "name": "mode_hermes_ask",
+      "value": "默认"
+    },
+    {
+      "name": "mode_hermes_acceptedits",
+      "value": "自动接受编辑"
+    },
+    {
+      "name": "mode_hermes_auto",
+      "value": "不询问"
+    },
+    {
       "name": "chat_image",
       "value": "聊天图片"
     },
@@ -1291,6 +1323,34 @@
     {
       "name": "send_now",
       "value": "现在发送"
+    },
+    {
+      "name": "insert_now",
+      "value": "立刻插入"
+    },
+    {
+      "name": "insert_now_hint",
+      "value": "不等回合结束，现在就交给 Agent"
+    },
+    {
+      "name": "insert_placeholder",
+      "value": "发送排到回合结束后，或点「立刻插入」…"
+    },
+    {
+      "name": "pick_saved",
+      "value": "我的命令"
+    },
+    {
+      "name": "pick_skill",
+      "value": "技能"
+    },
+    {
+      "name": "pick_agent",
+      "value": "智能体"
+    },
+    {
+      "name": "pick_squad",
+      "value": "团队"
     },
     {
       "name": "scan_hint",

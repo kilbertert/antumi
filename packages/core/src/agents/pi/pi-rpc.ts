@@ -11,6 +11,7 @@ import { ChatQueue } from '../../chat-queue'
 import { StageState } from '../../chat-stage-state'
 import { keepImageBlocks, markKeptImages, stripImageBytes } from '../../image-frames'
 import { Rejection } from '../../rejection'
+import { PLAN_NOTE, PLAN_RUN, PLAN_SAVED, planContinue } from '../../plan-replies'
 import { piStartMode } from './pi-command'
 import { parsePiModelId, PiModel, piModelId, piModels } from './pi-models'
 import { isPiMode, PI_MODE_COMMAND, type PiMode } from './pi-modes'
@@ -57,11 +58,6 @@ const TextBlock = z.looseObject({ type: z.literal('text'), text: z.string() })
 const DIALOGS: ReadonlySet<string> = new Set(['select', 'confirm', 'input', 'editor'])
 // What Antumi itself asks: the state, the models and the commands, before the stage is ready.
 const HANDSHAKE = { state: 'pi-state', models: 'pi-models', commands: 'pi-commands' } as const
-const PLAN_SAVED = '计划已保存到任务里，等它依赖的任务完成后再执行。现在不要实现，也不要再修改计划，回复一句确认即可。'
-const PLAN_RUN = '按这个计划开始执行。'
-// Pi has no plan mode of its own: the model is told it plans, ahead of each message in plan mode,
-// and Antumi's extension refuses what would change anything.
-const PLAN_NOTE = '（Antumi 规划模式：只读代码、搜索文件，不要修改任何东西；在回复里给出完整的计划，用户确认后才会执行。）'
 
 const str = (value: unknown): string | null => (typeof value === 'string' ? value : null)
 const text = (blocks: readonly unknown[]) => blocks.flatMap((block) => { const parsed = TextBlock.safeParse(block); return parsed.success ? [parsed.data.text] : [] }).join('\n')
@@ -246,6 +242,8 @@ export class PiRpc implements ChatDriver {
     return null
   }
 
+  supportsImageInput(): boolean { return this.model?.input?.includes('image') ?? false }
+
   send(text: string, images: readonly ChatImageFile[] = []): ChatOutgoing {
     if (!this.ready()) throw new Rejection('chat-starting', 'Pi 尚未就绪')
     if (this.turn) throw new Rejection('chat-busy', 'Pi 正在处理上一条消息')
@@ -310,7 +308,7 @@ export class PiRpc implements ChatDriver {
     // Keeping it for later, or sending it back, is one more turn in plan mode; carrying it out is
     // the next turn, in the mode picked for it.
     if (answer.saved) return [this.prompt(this.next('prompt'), PLAN_SAVED, []).wire]
-    if (answer.decision === 'deny') return [this.prompt(this.next('prompt'), answer.message ? `继续规划：${answer.message}` : '继续规划：请完善这个计划后再给我。', []).wire]
+    if (answer.decision === 'deny') return [this.prompt(this.next('prompt'), planContinue(answer.message), []).wire]
     if (this.options.planOnly || this.options.readOnly) throw new Rejection('plan-only', '此阶段只能规划，请先保存计划')
     const mode = answer.mode ?? (answer.decision === 'allowForSession' ? 'acceptEdits' : 'ask')
     if (mode === 'plan' || !this.permissionModes().includes(mode)) throw new Rejection('chat-option-invalid', `Pi 不能在 ${mode} 模式执行计划`)

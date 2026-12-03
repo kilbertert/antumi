@@ -5,7 +5,8 @@ import { receivePlugins, setSettingsOpen, upgradeAgentCli, useCore } from '../co
 import { cliErrorText, cliStatusText } from '../agent-cli-text'
 import { agentLabel } from '../labels'
 import { t } from '../i18n'
-import { checkMaintenanceUpdates, useMaintenanceUpdates } from '../maintenance-updates'
+import { agentUpdateOffered, agentUpdateScope, checkMaintenanceUpdates, ignoreAgentUpdate, useMaintenanceUpdates } from '../maintenance-updates'
+import { usePreferences } from '../preferences'
 import { checkForUpdate, skipUpdate, useUpdate, updateOffered } from '../update-state'
 import { pluginName } from '../plugin-name'
 import { useBackendLocation } from '../backend-location-state'
@@ -21,6 +22,8 @@ export function UpdatesButton() {
   const statuses = useCore((s) => s.agentCli)
   const conversations = useCore((s) => s.conversations)
   const backend = useBackendLocation((s) => s.state)
+  const scope = agentUpdateScope(backend)
+  const ignored = usePreferences((s) => s.ignoredAgentUpdates[scope])
   const checking = useMaintenanceUpdates((s) => s.checking)
   const checkError = useMaintenanceUpdates((s) => s.error)
   const [open, setOpen] = useState(false)
@@ -29,7 +32,7 @@ export function UpdatesButton() {
   const pluginUpdates = plugins?.filter((plugin) => plugin.update?.availability === 'available') ?? []
   const agentUpdates = AGENT_KINDS.flatMap((kind) => {
     const status = statuses[kind]
-    return status && (status.availability === 'available' || status.phase === 'starting' || status.phase === 'running') ? [status] : []
+    return status && (agentUpdateOffered(status, ignored) || status.phase === 'starting' || status.phase === 'running') ? [status] : []
   })
   const appUpdate = updateOffered(state)
   const count = Number(appUpdate) + pluginUpdates.length + agentUpdates.length
@@ -81,14 +84,18 @@ export function UpdatesButton() {
           <div className="maintenance-heading"><strong>Agent</strong><button className="button ghost" onClick={() => details('agents')}>{t('InstalledAgentsSettings.details')}</button></div>
           <p className="update-hint">{t('Updates.backendAgents')} · {backendLabel}</p>
           {agentUpdates.map((status) => {
+            const version = status.latestVersion
             const running = status.phase === 'starting' || status.phase === 'running'
             const inUse = status.blockers.length > 0 || Object.values(conversations).some((conversation) => conversation.agent === status.agent && conversation.sessionId !== null)
             return <div className="maintenance-row" key={status.agent}>
-              <div><span>{agentLabel(status.agent)}</span><p className="update-hint">{status.currentVersion} → {status.latestVersion}</p>
+              <div><span>{agentLabel(status.agent)}</span><p className="update-hint">{status.currentVersion} → {version}</p>
                 {(running || inUse) && <p className="update-hint">{running ? cliStatusText(status) : t('Updates.agentInUse')}</p>}
                 {status.error && <p className="update-error">{cliErrorText(status.error)}</p>}
               </div>
-              {status.canUpgrade ? <button className="button" disabled={pending !== null || running || inUse || status.phase === 'checking' || !rpc} onClick={() => void updateAgent(status.agent)}>{t('agentCli.upgrade')}</button> : <button className="button" onClick={() => details('agents')}>{t('Updates.upgradeInstructions')}</button>}
+              <div className="update-actions">
+                {!running && version && <button type="button" className="button ghost" onClick={() => ignoreAgentUpdate(scope, status.agent, version)}>{t('Updates.ignoreAgentVersion')}</button>}
+                {status.canUpgrade ? <button className="button" disabled={pending !== null || running || inUse || status.phase === 'checking' || !rpc} onClick={() => void updateAgent(status.agent)}>{t('agentCli.upgrade')}</button> : <button className="button" onClick={() => details('agents')}>{t('Updates.upgradeInstructions')}</button>}
+              </div>
             </div>
           })}
         </section>}

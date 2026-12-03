@@ -14,6 +14,11 @@ const choices = [
 ]
 
 describe('unattendedAnswer', () => {
+  it('leaves approvals pending when no automatic answer is configured', () => {
+    expect(unattendedAnswer(approval(), undefined)).toBeNull()
+    expect(unattendedAnswer(approval({ tool: 'ExitPlanMode' }), undefined)).toBeNull()
+  })
+
   it('refuses with word to work around it in automatic mode, by the plain no among the choices', () => {
     expect(unattendedAnswer(approval(), 'acceptEdits')).toEqual({ decision: 'deny', message: UNATTENDED_DENIAL })
     expect(unattendedAnswer(approval({ choices }), 'acceptEdits')).toEqual({ decision: 'deny', message: UNATTENDED_DENIAL, choice: 'reject' })

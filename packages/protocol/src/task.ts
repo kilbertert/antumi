@@ -131,6 +131,8 @@ export const Task = z.object({
   awaitingInput: z.boolean().default(false),
   // The chat the task runs in, made when it starts; null before then.
   conversationId: z.string().nullable().default(null),
+  sourceInvestigationConversationId: z.string().uuid().nullable().optional(),
+  sourceInvestigationOnly: z.boolean().optional(),
   plan: TaskPlan.nullable().default(null),
   // The mode, model and effort a start by hand uses when it names none; a scheduled run takes the
   // model and effort, and the unattended mode. Older cores leave it out.
@@ -227,7 +229,7 @@ export function checkStart(task: Task, dependencies: readonly Pick<Task, 'status
   if (task.status !== 'pending') {
     return 'not-pending'
   }
-  if (task.repos.length === 0) {
+  if (task.sourceInvestigationOnly || task.repos.length === 0) {
     return 'missing-repo'
   }
   if (!task.agent) {

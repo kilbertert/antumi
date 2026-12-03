@@ -18,6 +18,7 @@ import {
   type RpcParsedParams,
   type RpcResult
 } from '@antumi/protocol'
+import { MAX_FRAME_BYTES } from '@antumi/protocol/mobile'
 import { Rejection } from './rejection'
 
 export type Connection = {
@@ -54,6 +55,9 @@ export function holdToChannelTools(connection: Connection, conversationId: strin
 export function ownsChannelTools(connection: Connection, conversationId: string): boolean {
   return connection.channelTools?.conversationId === conversationId
 }
+
+// What a connection held to a conversation's channel tools may call, each for that conversation alone.
+const CHANNEL_TOOLS_METHODS: ReadonlySet<string> = new Set(['channelTools.call', 'channelTools.list', 'conversations.ownsProcess'])
 
 export type RpcHandlers = {
   [M in RpcMethod]: (
@@ -112,12 +116,16 @@ export function startRpcServer(options: {
     if (connection.mobile && method !== 'system.hello' && !mobileMayCall(method, connection.mobile.access)) {
       return errorFrame(id, RPC_ERROR.rejected, `${method} is not available on this phone`, 'mobile-not-allowed')
     }
-    if (connection.channelTools && method !== 'channelTools.call' && method !== 'channelTools.list') {
+    if (connection.channelTools && !CHANNEL_TOOLS_METHODS.has(method)) {
       return errorFrame(id, RPC_ERROR.rejected, `${method} is not available to a channel's tools`, 'channel-tools-only')
     }
     try {
       const result = await dispatch(method, params, connection)
-      return JSON.stringify({ jsonrpc: '2.0', id, result })
+      const frame = JSON.stringify({ jsonrpc: '2.0', id, result })
+      if (connection.mobile && Buffer.byteLength(frame) > MAX_FRAME_BYTES) {
+        return errorFrame(id, RPC_ERROR.rejected, 'Response is too large to view on this phone', 'mobile-response-too-large')
+      }
+      return frame
     } catch (error) {
       if (error instanceof ZodError) {
         return errorFrame(id, RPC_ERROR.invalidParams, error.message, 'invalid-params')
@@ -155,7 +163,9 @@ export function startRpcServer(options: {
       notify: (name, params) => {
         if (connection.mobile && !MOBILE_NOTIFICATIONS.has(name)) return
         if (connection.channelTools) return
-        send(JSON.stringify({ jsonrpc: '2.0', method: name, params }))
+        const frame = JSON.stringify({ jsonrpc: '2.0', method: name, params })
+        if (connection.mobile && Buffer.byteLength(frame) > MAX_FRAME_BYTES) return
+        send(frame)
       },
       onClose: (listener) => {
         closeListeners.add(listener)

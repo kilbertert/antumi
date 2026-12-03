@@ -4,8 +4,8 @@ import { antumiReadTools } from './agent-command'
 import { readOnlyCommand } from './command-rules'
 
 export const UNATTENDED_DENIAL = '这是无人值守运行，当前模式不允许这一步，已自动拒绝。换一种在项目内完成的做法；做不到就跳过，并在最后的总结里写清楚需要我做什么。'
-export const READ_ONLY_PLAN_DENIAL = '这是只读的自动排查，不会执行计划，已自动拒绝。把结论和修复方案写进最后的报告，修复由 Antumi 另行安排。'
-export const READ_ONLY_DENIAL = '这是无人值守的自动排查，只自动放行读取：读文件、搜索、查网页，以及不改动任何东西的命令（如 git log、gh issue view，管道和 && 连起来的也行）。这一步不在其中，已自动拒绝。换成只读的做法；做不到就跳过，并在最后的总结里写清楚还需要什么。'
+export const READ_ONLY_PLAN_DENIAL = '这是只读的自动分析，不会执行计划，已自动拒绝。把结论和方案写进最后的报告，后续执行由 Antumi 另行安排。'
+export const READ_ONLY_DENIAL = '这条自动分析会话只会放行能确认只读的操作。管道和组合命令的每一段都要通过检查。这次无法确认整条命令只读，已自动拒绝。请拆开命令，或先读取原始结果，再用已允许的工具筛选。'
 // Tools that only read, by the names the agents give them (Claude's, and ACP's kinds).
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch', 'read', 'search', 'fetch', 'think'])
 
@@ -33,9 +33,9 @@ export const UNATTENDED_QUESTION = '这是无人值守运行，等了 10 分钟�
 // and a question asked in passing, which does not hold the agent up.
 // reads: 'allow' lets what only reads through whatever the mode; 'only' also refuses a plan, as
 // carrying it out would leave a run that only reads. command: an approved command's full text.
-export function unattendedAnswer(item: ChatItem, mode: UnattendedMode, reads?: 'allow' | 'only', command: string | null = null): ChatAnswer | null {
+export function unattendedAnswer(item: ChatItem, mode: UnattendedMode | undefined, reads?: 'allow' | 'only', command: string | null = null): ChatAnswer | null {
   if (item.kind === 'question') return item.resolution === null && !item.async ? { decision: 'deny', message: UNATTENDED_QUESTION } : null
-  if (item.kind !== 'approval' || item.resolution !== null) return null
+  if (item.kind !== 'approval' || item.resolution !== null || mode === undefined) return null
   if (isPlanApproval(item)) return reads === 'only' ? refusal(item, READ_ONLY_PLAN_DENIAL) : { decision: 'allowForSession' }
   // Yes this once: a yes for the session can outlast the run (OpenCode keeps "always" for the
   // project), and every later ask is answered here anyway.

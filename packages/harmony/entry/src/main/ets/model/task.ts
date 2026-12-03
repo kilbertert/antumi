@@ -18,6 +18,8 @@ export interface Task {
   agent: string | null
   squadId: string | null
   conversationId: string | null
+  sourceInvestigationConversationId?: string | null
+  sourceInvestigationOnly?: boolean
   // The mode the task keeps for its start; null plans first.
   permissionMode: string | null
   updatedAt: number
@@ -45,6 +47,8 @@ export function parseTask(value: JsonValue | undefined): Task | null {
     agent: textOrNull(record['agent']),
     squadId: textOrNull(record['squadId']),
     conversationId: textOrNull(record['conversationId']),
+    ...(record['sourceInvestigationConversationId'] !== undefined ? { sourceInvestigationConversationId: textOrNull(record['sourceInvestigationConversationId']) } : {}),
+    ...(record['sourceInvestigationOnly'] !== undefined ? { sourceInvestigationOnly: flagOf(record['sourceInvestigationOnly']) } : {}),
     permissionMode: launch === null ? null : textOrNull(launch['permissionMode']),
     updatedAt: numberOf(record['updatedAt'], 0)
   }
@@ -77,7 +81,7 @@ function onlyPlans(task: Task, tasks: Map<string, Task>): boolean {
 // not-pending · missing-repo · missing-agent · dependencies-unfinished · planning
 export function startBlocker(task: Task, tasks: Map<string, Task>): string | null {
   if (task.status !== 'pending') return 'not-pending'
-  if (task.repos.length === 0) return 'missing-repo'
+  if (task.sourceInvestigationOnly || task.repos.length === 0) return 'missing-repo'
   if (task.agent === null) return 'missing-agent'
   if (task.squadId !== null && onlyPlans(task, tasks)) return 'dependencies-unfinished'
   return task.conversationId !== null && onlyPlans(task, tasks) ? 'planning' : null

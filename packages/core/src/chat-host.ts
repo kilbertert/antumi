@@ -4,7 +4,7 @@ import { agentDescriptor, ANTUMI_REQUEST_PREFIX, isAntumiRequest, type AgentKind
 import type { AttachmentStore } from './attachment-store'
 import { NO_FILES_TO_REWIND, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatRecord, type ChatStageOptions, type StageMessage } from './chat-driver'
 import { ChatLog, type LoggedRecord } from './chat-log'
-import { chatDeliveryStatus } from './chat-delivery-status'
+import { canRestoreChatQueueEntry, chatDeliveryStatus } from './chat-delivery-status'
 import { clip } from './chat-items'
 import type { AntumiAsk, AntumiResolution } from './antumi-requests'
 import { adapterOf } from './agents'
@@ -31,6 +31,7 @@ export type ChatStage = { conversationId: string; stageId: string; agent: AgentK
 
 // Where a chat stage's news goes: to the clients watching it, and into the conversation's records.
 export type ChatSink = {
+  maySendQueued?: (sessionId: string) => boolean
   // Changed items after their messages have been persisted, for background work on finished rounds.
   settled?(stage: ChatStage, items: ChatItem[]): void
   turnFailed?(stage: ChatStage, turn: Extract<ChatItem, { kind: 'turn' }>): void
@@ -74,6 +75,7 @@ type Live = ChatStage & {
   exitedEarly: { code: number } | null
   stderr: string
   activity: ChatTurnActivity
+  interruptTurnKey: string | null
   turnStartedAt: number | null
   lastTurn: NonNullable<Conversation['lastTurn']> | null
   settledTurns: Set<string>
@@ -200,6 +202,7 @@ export class ChatHost {
       exitedEarly: null,
       stderr: '',
       activity: driver.activity(),
+      interruptTurnKey: null,
       turnStartedAt: null,
       lastTurn: null,
       settledTurns: new Set(driver.items.list().filter((item) => item.kind === 'turn').map((item) => item.id)),
@@ -301,8 +304,30 @@ export class ChatHost {
     return this.liveOf(conversationId)?.driver.activity() ?? null
   }
 
+  supportsImageInput(conversationId: string): boolean {
+    return this.liveOf(conversationId)?.driver.supportsImageInput?.() ?? true
+  }
+
   lastTurn(conversationId: string): Conversation['lastTurn'] {
     return this.liveOf(conversationId)?.lastTurn ?? null
+  }
+  // The last thing the agent said in a turn of its running stage, as the chat shows it: its answer,
+  // not what it said on the way. Read from the chat rather than the stored message, which some
+  // agents keep as the whole turn's text. Empty when it said nothing.
+  turnReply(conversationId: string, turn: { stageId: string; id: string }): string {
+    const live = this.liveOf(conversationId)
+    if (live?.stageId !== turn.stageId) return ''
+    const items = live.driver.items.list()
+    for (let index = items.findIndex((item) => item.id === turn.id) - 1; index >= 0; index--) {
+      const item = items[index]!
+      if (item.kind === 'assistant' && item.text.trim()) return item.text.trim()
+      if (item.kind === 'turn' || (item.kind === 'user' && !item.steer)) break
+    }
+    return ''
+  }
+
+  interruptTurnKey(conversationId: string): string | null {
+    return this.liveOf(conversationId)?.interruptTurnKey ?? null
   }
 
   turnStartedAt(conversationId: string): number | null {
@@ -410,14 +435,19 @@ export class ChatHost {
     return driver
   }
 
+  queueEditRecorded(stage: ChatStage, ref: string): boolean {
+    return ChatLog.of(this.sessionsRoot, stage.conversationId, stage.stageId).read().records.some((record) => record.dir === 'queue' && record.ref === ref && record.edit)
+  }
+
   undelivered(stage: ChatStage, ref: string): boolean {
     return chatDeliveryStatus(ChatLog.of(this.sessionsRoot, stage.conversationId, stage.stageId).read().records, ref) === 'undelivered'
   }
 
   assertDelivery(stage: ChatStage, ref: string): void {
-    if (!this.items(stage).some((item) => item.id === `send-failed:${ref}`)) return
-    const records = ChatLog.of(this.sessionsRoot, stage.conversationId, stage.stageId).read().records
-    if (chatDeliveryStatus(records, ref) === 'uncertain') {
+    const items = this.driverOf(stage).items
+    // Written and not yet confirmed (a steer whose answer is still to come, a write cut short):
+    // sending it again could run it twice, so the user decides.
+    if (items.delivery(ref) === 'uncertain' && (!items.get(`u:${ref}`) || items.get(`send-failed:${ref}`))) {
       throw new Rejection('delivery-uncertain', '消息的提交结果尚未确认。请先检查本轮输出；确认需要再次执行时，请重新发送。')
     }
   }
@@ -430,7 +460,7 @@ export class ChatHost {
     const live = this.running(conversationId)
     const state = this.items(previous).find((item) => item.kind === 'state')
     for (const entry of state?.queue ?? []) {
-      if (chatDeliveryStatus(records, entry.ref) !== null) continue
+      if (!canRestoreChatQueueEntry(records, entry.ref)) continue
       this.record(live, { dir: 'queue', at: this.now(), ...entry, held: true })
       source.append([{ dir: 'queue', at: this.now(), ref: entry.ref, text: null }])
     }
@@ -534,6 +564,7 @@ export class ChatHost {
   // first. With now, it leaves the queue and goes at once, into the running turn if there is one.
   async sendQueued(conversationId: string, ref?: string, now = false): Promise<void> {
     const live = this.running(conversationId)
+    if (this.sink.maySendQueued?.(live.sessionId) === false) throw new Rejection('chat-busy', '智能体正在停止，请稍后再发送')
     const queue = this.queued(live)
     const entry = queue.find((each) => ref === undefined || each.ref === ref)
     if (!entry) throw new Rejection('chat-nothing-queued', 'no message is waiting')
@@ -823,6 +854,15 @@ export class ChatHost {
         live.pendingReceipts.delete(ref)
         live.driver.apply(receipt)
       }
+      // An agent that answers for a message (ChatOutgoing.answered) may turn it down instead.
+      const refused = awaitingUser.filter((ref) => live.driver.items.delivery(ref) === 'undelivered')
+      const queue = refused.length ? this.queued(live) : []
+      for (const ref of refused) {
+        const undelivered: LoggedRecord = { dir: 'undelivered', at, ref, ...(queue.some((entry) => entry.ref === ref) ? { requeued: true } : {}) }
+        records.push(undelivered)
+        live.pendingReceipts.delete(ref)
+        live.driver.apply(undelivered)
+      }
     }
     live.log.append(records)
     if (lines.length) live.lastActive = this.now()
@@ -836,6 +876,7 @@ export class ChatHost {
     for (const frame of live.driver.due()) {
       void this.write(live, frame).catch(ignore)
     }
+    if (this.sink.maySendQueued?.(live.sessionId) === false) return
     const queued = live.driver.queuedToSend()
     if (!queued) return
     const queue = this.queued(live)
@@ -891,7 +932,7 @@ export class ChatHost {
     const line = JSON.stringify(message.wire)
     this.tap(live, [{ dir: 'stdin', text: line }])
     return this.daemon.request('write', { sessionId: live.sessionId, data: `${line}\n` }).then((result) => {
-      if (ref) {
+      if (ref && !message.answered) {
         this.record(live, { dir: 'receipt', at: this.now(), ref })
         this.flush(live)
       }
@@ -899,7 +940,12 @@ export class ChatHost {
     }).catch((error: unknown) => {
       // Only this rejection proves the handler never reached the process. A lost reply does not.
       const missing = error instanceof Rejection && error.reason === 'session-not-found'
-      if (ref && chatDeliveryStatus(live.log.read().records, ref) === 'submitted') {
+      if (ref && message.answered) {
+        // A failed write of a message sent again since says nothing of the new one.
+        const latest = live.log.read().records.findLast((record) => record.dir === 'out' && record.ref === ref)
+        if (latest?.dir === 'out' && this.rpcId(latest.frame) !== this.rpcId(message.logged)) return
+      }
+      if (ref && (live.driver.items.delivery(ref) === 'submitted' || (message.answered && live.driver.items.delivery(ref) === 'undelivered'))) {
         if (missing) this.loseSession(live)
         return
       }
@@ -941,7 +987,9 @@ export class ChatHost {
     }
     const ref = live.driver.activeTurnRef?.()
     const turnStartedAt = ref ? live.driver.items.get(`u:${ref}`)?.at ?? null : null
-    const turnStartChanged = live.turnStartedAt !== turnStartedAt
+    const interruptTurnKey = live.driver.interruptTurnKey?.() ?? null
+    const turnStartChanged = live.turnStartedAt !== turnStartedAt || live.interruptTurnKey !== interruptTurnKey
+    live.interruptTurnKey = interruptTurnKey
     live.turnStartedAt = turnStartedAt
     const progress = changed.deltas.length > 0 || changed.items.some((item) => item.kind === 'assistant' || item.kind === 'reasoning' || item.kind === 'tool' || item.kind === 'approval' || item.kind === 'question' || (item.kind === 'notice' && item.id !== `silent:${live.driver.activeTurnRef?.()}`))
     this.watchSilence(live, progress)

@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
-import { agentSupportsReadOnly, type AgentKind, type AgentProfile, type Squad, type SquadFields, type SquadMember, type SquadReadOnlyIssue, type SquadRun } from '@antumi/protocol'
+import { agentSupportsReadOnly, type AgentKind, type ChatPermissionMode, type AgentProfile, type Squad, type SquadFields, type SquadMember, type SquadReadOnlyIssue, type SquadRun } from '@antumi/protocol'
 import { perform, selectSquad, useCore } from './core-store'
+import { setPreference, usePreferences } from './preferences'
 import { replaySummaryChanges } from './attention-summaries'
 import { t } from './i18n'
 import { agentLabel } from './labels'
@@ -36,17 +37,43 @@ export function defaultAddedMember(installed: readonly AgentKind[], providerFor:
   return { id: createId(), name, agent, modelProvider: providerFor(agent), model: null, effort: null, role: '', capability: reader ? 'readOnly' : 'develop' }
 }
 
+export function squadModeLabel(mode: ChatPermissionMode): string {
+  return mode === 'ask' ? t('ChatPlan.askEachTime') : mode === 'acceptEdits' ? t('ChatPlan.acceptEditsAutomatically') : mode === 'bypass' ? t('ChatPlan.allowEverything') : t('SquadLaunchDialog.automatic')
+}
+
+// Tracks explicit per-squad permission writes (including same-value writes) so a slow launch
+// response cannot overwrite a newer choice switched from the live run panel during setup.
+const squadModeWrites = new Map<string, number>()
+
+export function squadModeVersion(squadId: string): number {
+  return squadModeWrites.get(squadId) ?? 0
+}
+
+export function rememberSquadMode(squadId: string, mode: ChatPermissionMode): void {
+  squadModeWrites.set(squadId, squadModeVersion(squadId) + 1)
+  setPreference('squadModes', { ...usePreferences.getState().squadModes, [squadId]: mode })
+}
+
+// A squad that started shows its run beside the task's chat, if the user is still there; an open
+// tool panel (terminal, browser…) is left in place, as the user may be watching setup in it.
+export function showSquadRun(taskId: string): void {
+  const state = useCore.getState()
+  if (state.section !== 'tasks' || state.selectedId !== taskId || state.view !== 'chat') return
+  const toolOpen = state.browserPanelOpen || state.terminalPanelOpen || state.portsPanelOpen || state.filesPanelOpen || state.gitPanelOpen
+  useCore.setState({ taskInspectorTab: 'squad', ...(toolOpen ? {} : { inspectorOpen: true }) })
+}
+
 export function squadReadOnlyIssueText(issue: SquadReadOnlyIssue): string {
   return t(issue.leader ? 'SquadLaunchDialog.leaderReadOnlyUnsupported' : 'SquadLaunchDialog.memberReadOnlyUnsupported', {
     name: issue.memberName, agent: agentLabel(issue.agent)
   })
 }
 
-export async function saveSquad(fields: SquadFields, id?: string): Promise<Squad | null> {
+export async function saveSquad(fields: SquadFields, id?: string, shouldOpen: () => boolean = () => true): Promise<Squad | null> {
   const squad = await perform((rpc) => id ? rpc.call('squads.update', { id, ...fields }) : rpc.call('squads.create', fields))
   if (squad) {
     useCore.setState((state) => ({ squads: { ...state.squads, [squad.id]: squad } }))
-    selectSquad(squad.id)
+    if (shouldOpen()) selectSquad(squad.id)
   }
   return squad
 }

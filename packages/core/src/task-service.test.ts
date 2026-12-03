@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { Task, Terminal } from '@antumi/protocol'
 import { AgentRunStore } from './agent-run-store'
@@ -95,9 +95,11 @@ describe('TaskService', () => {
       for (const key of ['D-1', 'D-2']) {
         const source = { provider: 'demo', instance: 'default', key, name: 'Demo', url: `https://demo.test/${key}` }
         const record = fixes.save({ id: randomUUID(), taskId: null, state: 'queued', urls: [], message: null, attempts: 0, revision: null })
+        // A repair created before conversations were reused follows the old start path.
+        const link = fixes.taskLink(record, source)
         const task = await service.createLinkedTask({ title: `Repair ${key}`, details: 'Repair the defect and commit.', agent: 'claude', squadId: null,
           source, sourceSnapshot: { markdown: 'External issue data', images: [], attachments: [], fetchedAt: 1 },
-          repos: [{ path: repo, branch: null, worktreePath: null, startRef: null, start: null }] }, fixes.taskLink(record, source))
+          repos: [{ path: repo, branch: null, worktreePath: null, startRef: null, start: null }] }, { id: link.id, write: link.write })
         expect(fixes.get(record.id)?.taskId).toBe(task.id)
         const running = await service.start(task.id, true, 'bypass')
         expect(running.source).toEqual(source)
@@ -282,6 +284,63 @@ describe('TaskService', () => {
     const messages = conversations.messages(started.conversationId!).filter((message) => message.role === 'user')
     expect(messages.at(-1)?.text).toContain('SOURCE_CONTEXT_INCLUDED')
     expect(conversations.sourceDeliveryReceipt(started.conversationId!, ref, 'prepared')).toEqual({ state: 'submitted' })
+  })
+
+  it('starts a repair in the original timeline and archives that timeline on deletion', async () => {
+    const repo = initRepo('investigation-repair')
+    const reference = initRepo('investigation-reference')
+    const id = randomUUID()
+    const source = { provider: 'demo', instance: 'default', key: 'D-3', name: 'Demo', url: 'https://demo.test/D-3' }
+    const investigation = await conversations.openInvestigation('claude', [], false, { readOnly: true, permissionMode: 'ask' }, { source, title: 'Find the cause', automaticId: id })
+    expect(investigation.id).toBe(id)
+    service.ensureInvestigationTask(investigation)
+    service.ensureInvestigationTask(investigation)
+    const reserved = service.taskForInvestigation(id)!
+    expect(reserved).toMatchObject({ status: 'pending', sourceInvestigationOnly: true, repos: [], sourceInvestigationConversationId: id })
+    await expect(service.start(reserved.id)).rejects.toMatchObject({ reason: 'missing-repo' })
+    expect(conversations.get(id)).toMatchObject({ workspaceReadOnly: true, sessionId: null })
+    await conversations.beginInvestigation(id, { title: 'Find the cause', brief: 'Bug details', readable: [] }, 'Investigate the broken redirect')
+    await settle()
+    const originalStage = conversations.stages(id)[0]!.id
+    const credentials = new CredentialStore(path.join(dir, 'credentials.json'))
+    await credentials.load()
+    const providers = new ModelProviderStore(path.join(dir, 'model-providers.json'), credentials)
+    await providers.load()
+    conversations.setModelProviders(providers)
+    const { id: providerId } = await providers.save({
+      id: null, name: 'Repair gateway', preset: 'custom', agents: ['claude'], apiKey: 'sk-repair-key',
+      anthropic: { baseUrl: 'http://127.0.0.1:4000', auth: 'auth_token', env: {} }, openai: null,
+      models: [{ id: 'repair', label: null, contextWindow: null, maxOutput: null, efforts: [] }], defaultModel: 'repair', smallModel: 'repair'
+    })
+    service.setInvestigationTasks({ ref: () => 'source-fix:first', check() {}, transfer: () => null, beforeDelete() {} })
+    const task = await service.createLinkedTask({
+      title: 'Repair redirect', details: 'Keep the return URL.', agent: 'claude', squadId: null, source,
+      launch: { modelProvider: providerId, model: 'repair' },
+      repos: [
+        { path: repo, branch: null, worktreePath: null, startRef: null, start: null },
+        { path: reference, branch: null, worktreePath: null, startRef: null, start: null, reference: true }
+      ]
+    }, { id: randomUUID(), investigationId: id, write() {} })
+    expect(task).toMatchObject({ id: reserved.id, conversationId: null, sourceInvestigationConversationId: id })
+    expect(task.sourceInvestigationOnly).toBeFalsy()
+
+    const started = await service.start(task.id, true, 'bypass')
+    await settle()
+    expect(started).toMatchObject({ conversationId: id, launch: { modelProvider: providerId, model: 'repair' } })
+    expect(conversations.get(id).modelProvider).toBe(providerId)
+    expect(conversations.list(true).map((conversation) => conversation.id)).toEqual([id])
+    expect(conversations.stages(id).map((stage) => stage.id)).toEqual([originalStage, expect.any(String)])
+    expect(told(task.id)).toContain('Keep the return URL.')
+    expect(told(task.id)).toContain('移交文件')
+    expect(conversations.sourceDeliveryReceipt(id, 'source-fix:first', 'uncertain')).toEqual({ state: 'submitted' })
+    expect(daemon.spawns.at(-1)?.cwd).toBe(realpathSync(started.repos[0]!.worktreePath!))
+    expect(started.repos[1]).toMatchObject({ path: reference, reference: true, worktreePath: null })
+
+    await service.delete(task.id)
+    expect(conversations.get(id)).toMatchObject({ taskId: null, archivedAt: expect.any(Number), sessionId: null })
+    expect(conversations.stages(id)).toHaveLength(2)
+    expect(conversations.messages(id).some((message) => message.text.includes('Investigate the broken redirect'))).toBe(true)
+    expect(existsSync(started.repos[0]!.worktreePath!)).toBe(true)
   })
 
   async function handIn(taskId: string): Promise<Task> {
@@ -758,6 +817,20 @@ describe('TaskService', () => {
     const task = readyTask('Cancelled', [initRepo('api')])
     await service.cancel(task.id, undefined)
     expect(() => service.update({ id: task.id, repos: [] })).toThrow(expect.objectContaining({ reason: 'task-abandoned' }))
+  })
+
+  it('accepts a task in review for core with nothing noted to write back, and nothing else', () => {
+    const noted: string[] = []
+    service.setStatusJournal((before, status) => { noted.push(`${before.status}->${status}`); return null })
+    const task = store.create('Finished elsewhere')
+    store.update(task.id, { status: 'review' })
+    expect(service.acceptFinished(task.id).status).toBe('done')
+    expect(noted).toEqual([])
+    expect(() => service.acceptFinished(task.id)).toThrow(expect.objectContaining({ reason: 'invalid-transition' }))
+    const other = store.create('Accepted by the user')
+    store.update(other.id, { status: 'review' })
+    service.move(other.id, 'done')
+    expect(noted).toEqual(['review->done'])
   })
 
   it('cancels a task any time before it is accepted, and reopens it where its work stands', async () => {
@@ -1335,9 +1408,9 @@ describe('TaskService', () => {
           commands.set(id, command)
           return { id, sessionId: command, cwd, title: command, createdAt: 0, conversationId, command }
         },
-        waitForExit: async (id: string) => { await held; return codes[commands.get(id) ?? ''] ?? 0 },
+        waitForExit: vi.fn(async (id: string) => { await held; return codes[commands.get(id) ?? ''] ?? 0 }),
         read: async (_: string, id: string) => ({ id, command: '', output: 'test failed: login.spec', truncated: false, running: false, exitCode: 1 }),
-        kill: async () => {}
+        kill: vi.fn(async (_id: string) => release())
       }
     }
 
@@ -1348,6 +1421,28 @@ describe('TaskService', () => {
       writeFileSync(path.join(repo, '.env'), 'TOKEN=1')
       return repo
     }
+
+    it('aborts held worktree setup and skips sending the initial prompt', async () => {
+      const configs = new ProjectConfigStore(path.join(dir, 'project-trust.json'))
+      const terminals = projectTerminals()
+      const send = vi.spyOn(conversations, 'send')
+      service.setWorktreeSetup(new WorktreeSetup(configs, terminals))
+      const repo = configured('app')
+      await configs.trust(repo, (await configs.info(repo))?.hash ?? '')
+      const task = readyTask('Abort setup', [repo])
+
+      terminals.hold()
+      const starting = service.start(task.id)
+      await expect.poll(() => terminals.waitForExit.mock.calls.length, { timeout: 10_000 }).toBe(1)
+      expect(service.get(task.id).status).toBe('running')
+      service.abortSetup(task.id, 'previous-run')
+      expect(terminals.kill).not.toHaveBeenCalled()
+      service.abortSetup(task.id)
+      expect(terminals.kill).toHaveBeenCalledWith(terminals.waitForExit.mock.calls[0]?.[0])
+
+      await expect(starting).resolves.toMatchObject({ status: 'running' })
+      expect(send).not.toHaveBeenCalled()
+    })
 
     it('asks for trust first, sets the worktree up before the agent hears of it, and checks before review', async () => {
       const configs = new ProjectConfigStore(path.join(dir, 'project-trust.json'))

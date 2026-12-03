@@ -6,7 +6,6 @@ import { getLocale, t, useLocale } from '../i18n'
 import { agentLabel, sourceProblemText } from '../labels'
 import { setPreference, usePreferences } from '../preferences'
 import { useProviderProbes } from '../provider-probes'
-import { useReducedMotion } from '../reduced-motion'
 import { updateSetup } from '../setup-controller'
 import { configuredSources, preferredSetupAgent, setupResumable, setupStep } from '../setup-progress'
 import { useExternalSessionsWhen } from '../external-sessions'
@@ -32,7 +31,6 @@ export function SetupGuide() {
   const readingGuide = useCore((state) => state.guideOpen && state.overviewOpen && !state.settingsOpen)
   const features = useCore((state) => state.rpc?.features)
   const probes = useProviderProbes((state) => state.probes)
-  const reduced = useReducedMotion()
   const [refreshing, setRefreshing] = useState(false)
   const [sourceId, setSourceId] = useState<string | null>(null)
   // Looked for from the start, so it is there by the time the agent is.

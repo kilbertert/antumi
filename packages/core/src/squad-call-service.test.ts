@@ -172,6 +172,27 @@ describe('a chat invoking a team', () => {
     expect(chats.allowsBypass(developer.id)).toBe(permissionMode === 'bypass')
     if (permissionMode === 'bypass') expect(daemon.spawns.at(-1)?.args).toEqual(expect.arrayContaining(['--allow-dangerously-skip-permissions', '--permission-mode', 'bypassPermissions']))
   })
+  it('takes a running team along when the calling conversation switches mode, until the run is switched itself', async () => {
+    const call = await dispatch()
+    await waitFor(() => store.get(call.id).state === 'running')
+    const leader = chats.get(squads.runs(call.taskId)[0]!.leaderConversationId!)
+    await squads.dispatch(leader.id, squad.members[1]!.id, 'Implement the feature', 'develop')
+    daemon.emit(leader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'delegated', terminal_reason: 'completed', duration_ms: 5 })
+    await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'running')
+    const developer = squads.runs(call.taskId)[0]!.works[0]!.conversationId!
+    expect(chats.get(developer).chatOptions?.permissionMode).toBe('acceptEdits')
+
+    await chats.setOption(parentId, 'permissionMode', 'ask')
+    await waitFor(() => chats.get(developer).chatOptions?.permissionMode === 'ask')
+    expect(store.get(call.id).permissionMode).toBe('ask')
+    expect(squads.runs(call.taskId)[0]?.permissionMode).toBe('ask')
+    expect(chats.get(leader.id).workspaceReadOnly).toBe(true)
+
+    await squads.setPermissionMode(squads.runs(call.taskId)[0]!.id, 'acceptEdits')
+    calls.tick()
+    await calls.reconcile()
+    expect(squads.runs(call.taskId)[0]?.permissionMode).toBe('acceptEdits')
+  })
   it('inherits a newly selected bypass mode when a queued team starts', async () => {
     const parent = await chats.create('claude', [repo], true, { permissionMode: 'ask' })
     chats.setCapacity({ maxConcurrentAgents: 1 }, () => calls.tick())

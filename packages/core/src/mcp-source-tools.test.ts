@@ -11,7 +11,7 @@ describe('source_report', () => {
   it('still takes a summary alone, as before it could say how the work ended', async () => {
     calls.length = 0
     const result = await tool!.run({ summary: ' Fixed the redirect. ' })
-    expect(result.isError).toBe(false)
+    expect(result).toMatchObject({ isError: false, content: [{ text: expect.stringContaining('省略工具名称、结果字段和草稿保存过程') }] })
     expect(calls).toEqual([{ conversationId: 'chat-1', text: 'Fixed the redirect.' }])
   })
 
@@ -83,17 +83,23 @@ describe('source_task_create', () => {
     expect(tool.spec).not.toHaveProperty('inputSchema.$schema')
   })
 
-  it('tells the user where to review the draft when core has saved one', async () => {
+  it.each([
+    { features: ['source-task-drafts'], draft: { kind: 'draft' }, guidance: '查看任务草稿' },
+    { features: ['source-task-drafts', 'source-start-repair'], draft: { kind: 'draft' }, guidance: '结论下点「开始执行」' },
+    { features: ['source-task-drafts', 'source-start-repair'], draft: { kind: 'draft', startsAfterReply: true }, guidance: '本轮正常结束后尝试开始执行' }
+  ])('gives the correct next step for a saved proposal ($guidance)', async ({ features, draft, guidance }) => {
     const calls: string[] = []
     const client = createRpcClient((raw) => {
       const request = RpcFrame.parse(JSON.parse(raw))
       if (!('method' in request) || !('id' in request)) throw new Error('Expected request')
       calls.push(request.method)
-      client.receive(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { kind: 'draft' } }))
+      client.receive(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: draft }))
     })
-    const connection: RpcConnection = { ...client, features: ['source-task-drafts'], close: () => {}, closed: Promise.resolve() }
+    const connection: RpcConnection = { ...client, features, close: () => {}, closed: Promise.resolve() }
     const tool = sourceToolsOverCore((action) => action(connection), 'hub').find((entry) => entry.spec.name === 'source_task_create')!
-    expect(await tool.run(task)).toMatchObject({ isError: false, content: [{ text: expect.stringContaining('查看任务草稿') }] })
+    const result = await tool.run(task)
+    expect(result).toMatchObject({ isError: false, content: [{ text: expect.stringContaining(guidance) }] })
+    if (draft.startsAfterReply) expect(result.content[0]?.text).not.toContain('点「开始执行」')
     expect(calls).toEqual(['sources.proposeTask'])
   })
 

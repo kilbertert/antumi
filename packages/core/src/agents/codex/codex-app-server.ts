@@ -514,7 +514,7 @@ export class CodexAppServer implements ChatDriver {
   private readonly endedTurns = new Set<string>()
   // Messages sent into the running turn, by request, until Codex takes or refuses them: one taken
   // shows as sent then; one refused waits in the queue for the turn to end instead.
-  private readonly steering = new Map<string, { text: string; images: ChatImage[]; ref: string; strict: boolean }>()
+  private readonly steering = new Map<string, { text: string; images: ChatImage[]; ref: string; strict: boolean; references?: ChatReference[]; deliveryAttempt?: string; literalSlashPrompt?: boolean }>()
   // Questions asked in passing and not yet answered, by request id, oldest first.
   private readonly asks = new Map<string, string>()
   private steers = 0
@@ -593,7 +593,7 @@ export class CodexAppServer implements ChatDriver {
       }
       case 'out': {
         const frame = Frame.safeParse(record.frame)
-        if (frame.success) this.sent(frame.data, record.at, record.ref, record.images ?? [], record.strict === true)
+        if (frame.success) this.sent(frame.data, record.at, record.ref, record.images ?? [], record.strict === true, record)
         break
       }
       case 'note':
@@ -679,6 +679,7 @@ export class CodexAppServer implements ChatDriver {
   }
 
   activeTurnRef(): string | null { return this.turn?.ref ?? null }
+  interruptTurnKey(): string | null { return this.turn ? String(this.turns) : null }
 
   // Between turns, a command left running in its session keeps the stage busy, so it is neither
   // stopped as idle nor out of sight.
@@ -732,7 +733,7 @@ export class CodexAppServer implements ChatDriver {
       ...images.map((image) => ({ type: 'localImage', path: image.path }))
     ]
     const frame = { id: `antumi-steer-${this.steers + 1}`, method: 'turn/steer', params: { threadId: this.threadId, input, expectedTurnId: this.turn.turnId } }
-    return { wire: frame, logged: frame }
+    return { wire: frame, logged: frame, answered: true }
   }
 
   canSteer(): boolean {
@@ -1096,7 +1097,7 @@ export class CodexAppServer implements ChatDriver {
         this.startError = error ?? 'Codex did not open a thread'
       }
     } else if (method === 'turn/steer') {
-      this.steered(String(frame.id), error, at)
+      if (error !== null || frame.result !== undefined) this.steered(String(frame.id), error, at)
     } else if (method === 'thread/backgroundTerminals/list') {
       if (this.listingTerminals === String(frame.id)) this.listingTerminals = null
       for (const terminal of TerminalList.safeParse(frame.result).data?.data ?? []) {
@@ -1487,7 +1488,7 @@ export class CodexAppServer implements ChatDriver {
       const title = tool?.kind === 'tool' && tool.title ? tool.title : ((request.itemId && this.childFiles.get(request.itemId)) || '修改文件')
       const files = tool?.kind === 'tool' && tool.diffs.length ? tool.diffs.map((diff) => diff.path) : ((request.itemId && this.childFiles.get(request.itemId)) || '').split(', ').filter(Boolean)
       // An edit of a reference project is refused here, whoever would have answered it.
-      const fenced = referencePathIn(this.options.references ?? [], files)
+      const fenced = referencePathIn(this.options.references ?? [], files, this.options.cwd)
       if (fenced) {
         this.items.put({ id: `a:${requestId}`, kind: 'approval', requestId, tool: 'fileChange', title, detail: `参考项目只读，Antumi 已拒绝修改 ${fenced}`, toolItemId: request.itemId ? `t:${request.itemId}` : null, decisions: ['allow', 'deny'], resolution: 'denied' }, at)
         this.refused.set(requestId, rawId)
@@ -1581,7 +1582,7 @@ export class CodexAppServer implements ChatDriver {
     this.asks.set(requestId, itemId)
   }
 
-  private sent(frame: Frame, at: number, ref: string | undefined, images: readonly ChatImage[], strict = false): void {
+  private sent(frame: Frame, at: number, ref: string | undefined, images: readonly ChatImage[], strict = false, out?: Extract<ChatRecord, { dir: 'out' }>): void {
     // Whatever the user says next answers, or passes over, what was asked in passing.
     if (frame.method === 'turn/start' || frame.method === 'turn/steer') {
       for (const requestId of [...this.asks.keys()]) this.closeAsk(requestId, null, at)
@@ -1611,7 +1612,7 @@ export class CodexAppServer implements ChatDriver {
       if (TURN_METHODS.has(frame.method)) this.startTurn(frame, at, ref, images)
       if (frame.method === 'turn/steer') {
         this.steers++
-        this.steering.set(String(frame.id), { text: inputText(frame.params), images: [...images], ref: ref ?? `steer-${this.steers}`, strict })
+        this.steering.set(String(frame.id), { text: inputText(frame.params), images: [...images], ref: ref ?? `steer-${this.steers}`, strict, references: out?.references, deliveryAttempt: out?.deliveryAttempt, literalSlashPrompt: out?.literalSlashPrompt })
       }
       return
     }
@@ -1660,13 +1661,14 @@ export class CodexAppServer implements ChatDriver {
     const message = this.steering.get(requestId)
     if (!message) return
     this.steering.delete(requestId)
-    if (error) {
+    this.items.rememberDelivery(message.ref, error !== null ? 'undelivered' : 'submitted', at)
+    if (error !== null) {
       const why = /no active turn/i.test(error) ? '这一轮刚好结束了' : error
       if (message.strict) {
         this.items.notice('warning', steerRefusedText(message.text, why), at, { id: `steer-refused:${message.ref}` })
         return
       }
-      this.queue.add(message.text, message.ref, message.images)
+      this.queue.add(message.text, message.ref, message.images, false, message.references, undefined, message.deliveryAttempt, message.literalSlashPrompt)
       this.items.notice('info', `没能插进正在进行的这一轮（${why}），已排到回合结束后发送`, at)
       return
     }

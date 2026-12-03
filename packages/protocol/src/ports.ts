@@ -14,13 +14,15 @@ export type PortRef = z.infer<typeof PortRef>
 // process it starts inherits: a server that left the process tree it came from (its shell gone, its
 // agent stopped) still names whose it is. The daemon reads it only where the tree no longer tells.
 export const PROCESS_OWNER_ENV = 'ANTUMI_OWNER'
-export type ProcessOwner = { kind: 'conversation' | 'terminal'; id: string }
+export type ProcessOwner = { kind: 'conversation'; id: string; stageId?: string } | { kind: 'terminal'; id: string }
 export function processOwner(owner: ProcessOwner): string {
-  return `${owner.kind}:${owner.id}`
+  return `${owner.kind}:${owner.id}${owner.kind === 'conversation' && owner.stageId ? ':' + owner.stageId : ''}`
 }
 export function parseProcessOwner(value: string): ProcessOwner | null {
-  const match = /^(conversation|terminal):([0-9a-f-]{36})$/.exec(value)
-  return match && (match[1] === 'conversation' || match[1] === 'terminal') && match[2] ? { kind: match[1], id: match[2] } : null
+  const match = /^(conversation|terminal):([0-9a-f-]{36})(?::([0-9a-f-]{36}))?$/.exec(value)
+  if (!match?.[2]) return null
+  if (match[1] === 'conversation') return { kind: 'conversation', id: match[2], ...(match[3] ? { stageId: match[3] } : {}) }
+  return match[3] ? null : { kind: 'terminal', id: match[2] }
 }
 
 // owner: for a process no session's tree leads to, what it was started under (PROCESS_OWNER_ENV);

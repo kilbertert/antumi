@@ -12,7 +12,8 @@ export function isLiteralSlashPrompt(text: string, references?: readonly ChatRef
 // the process ending. A stage's log holds these, and replaying them rebuilds the stage.
 export type ChatRecord =
   | { dir: 'receipt'; at: number; ref: string }
-  | { dir: 'undelivered'; at: number; ref: string }
+  // requeued: the agent turned the message down and it waits in the queue for the turn's end.
+  | { dir: 'undelivered'; at: number; ref: string; requeued?: boolean }
   | { dir: 'retry'; at: number; noticeId: string; ref: string }
   | { dir: 'in'; at: number; frame: unknown }
   // ref names the item an outgoing user message becomes, images what it showed the agent.
@@ -71,8 +72,9 @@ export function steerRefusedText(text: string, why: string): string {
 export type ChatImageFile = ChatImage & AttachmentFile
 
 // A message as the agent takes it, and as the log keeps it: the same, unless the message carries
-// an image's bytes, which the log leaves out for the record's images.
-export type ChatOutgoing = { wire: unknown; logged: unknown }
+// an image's bytes, which the log leaves out for the record's images. answered: the agent says
+// whether it took the message, so a finished write is no receipt; its answer is.
+export type ChatOutgoing = { wire: unknown; logged: unknown; answered?: boolean }
 
 // saved: a plan kept for later rather than carried out. Core's own answer, never a client's.
 // choice: one of the approval's choices, which the driver turns into its decision.
@@ -157,11 +159,14 @@ export interface ChatDriver {
   // message, and a new model or effort, as when idle. Only an agent that runs on between turns.
   betweenTurns?(): boolean
   activeTurnRef?(): string | null
+  // Stable per attempted turn in this process, including while its start request awaits a reply.
+  interruptTurnKey?(): string | null
   providerSessionId(): string | null
   // Frames for the user's actions; each throws a Rejection when the stage cannot take it now.
   send(text: string, images?: readonly ChatImageFile[], references?: readonly ChatReference[], literalSlashPrompt?: boolean): ChatOutgoing
   // A message into the running turn, for an agent that takes one (canSteer); a Rejection otherwise.
   steer(text: string, images?: readonly ChatImageFile[], references?: readonly ChatReference[], literalSlashPrompt?: boolean): ChatOutgoing
+  supportsImageInput?(): boolean
   canSteer(): boolean
   respond(requestId: string, answer: ChatAnswer): unknown[]
   // A question the agent asked in passing, which nothing waits on: answered by a message rather

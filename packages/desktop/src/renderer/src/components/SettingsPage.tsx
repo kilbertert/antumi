@@ -1,7 +1,7 @@
 import { UsageSettings } from './UsageSettings'
 import { getLocale, localized, messageSearchText, t, tr, useLocale } from '../i18n'
 import type { BrowserSite, BrowserStatus, WireUsage } from '@antumi/protocol'
-import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react'
 import { ProviderPicker } from './ProviderPicker'
 import { useProviderCatalog } from '../agent-models'
 import { AGENT_KINDS, agentDescriptor, LANGUAGE_NAMES, PROTOCOL_VERSION, quickModel, TRANSLATE_LANGUAGES, UNATTENDED_MODES, type AgentKind, type SourceDescriptor, type UnattendedMode } from '@antumi/protocol'
@@ -26,6 +26,8 @@ import { WorktreeRootSettings } from './WorktreeRootSettings'
 import { PullRequestSettings } from './PullRequestSettings'
 import { agentLabel, agoText } from '../labels'
 import { appVersion, canNotify, canShowIsland, canShowRequestPopup } from '../desktop-bridge'
+import { updateCloseBehavior, useCloseBehavior, useCloseBehaviorSupported } from '../close-behavior'
+import type { CloseBehavior } from '../../../shared/close-behavior'
 import { formatBytes } from '../wire-entries'
 import {
   AgentIcon,
@@ -47,13 +49,13 @@ import {
   PuzzleIcon,
   SourceIcon,
   SearchIcon,
-  SparkIcon,
   LockIcon,
   BoltIcon,
   RobotIcon,
   PulseIcon,
   ProxyIcon,
-  TerminalIcon, PhoneIcon, ArchiveIcon, LaptopIcon } from './icons'
+  DanmakuIcon,
+  TerminalIcon, PhoneIcon, ArchiveIcon, LaptopIcon, MonitorIcon } from './icons'
 import { ChatCommandSettings } from './ChatCommandSettings'
 import { KnowledgeBaseSettings } from './KnowledgeBaseSettings'
 import { SkillsSettingsSection } from './SkillsSettingsSection'
@@ -108,6 +110,24 @@ function NotificationSettings() {
         />
       )}
     </>
+  )
+}
+
+function WindowTraySettings() {
+  const behavior = useCloseBehavior()
+  const options: readonly { value: CloseBehavior; label: string }[] = [
+    { value: 'tray', label: t('WindowTray.optionTray') },
+    { value: 'quit', label: t('WindowTray.optionQuit') },
+    { value: 'ask', label: t('WindowTray.optionAsk') }
+  ]
+  return (
+    <SettingsRow
+      label={t('WindowTray.closeActionLabel')}
+      description={t('WindowTray.closeActionDescription')}
+      control={(labelId) => (
+        <Segmented labelId={labelId} value={behavior} options={options} onChange={(next) => void updateCloseBehavior(next)} />
+      )}
+    />
   )
 }
 
@@ -630,6 +650,16 @@ type Section = {
   grouped?: true
 }
 
+// Off for most, and its settings bring the stage, the lines and their styles: loaded when opened.
+const LazyDanmakuSettings = lazy(() => import('./DanmakuSettings').then((module) => ({ default: module.DanmakuSettings })))
+function DanmakuSettings() {
+  return (
+    <Suspense fallback={null}>
+      <LazyDanmakuSettings />
+    </Suspense>
+  )
+}
+
 const SECTIONS: readonly Section[] = localized(() => ([
   {
     id: 'appearance',
@@ -639,6 +669,16 @@ const SECTIONS: readonly Section[] = localized(() => ([
     keywords: [t('MarkdownTheme.reading'), 'Markdown', 'md', t('MarkdownTheme.title'), 'language', 'locale', 'English', '简体中文', '语言', t('language.interfaceLanguage'), t('SettingsPage.theme'), t('SettingsPage.light'), t('SettingsPage.dark'), t('SettingsPage.system'), t('SettingsPage.colors'), t('SettingsPage.palette'), t('SettingsPage.terminal'), t('SettingsPage.code'), t('SettingsPage.fontSize'), t('SettingsPage.font'), t('SettingsPage.lineHeight'), t('SettingsPage.prompt'), 'zsh', t('SettingsPage.chat'), t('SettingsPage.width'), t('SettingsPage.fullWidth'), t('FileSource.fold'), t('ModelBreakdown.turns'), t('SettingsPage.worked'), t('SettingsPage.chineseFont'), t('SettingsControls.resetToDefault_1523'), t('CjkFontPicker.default')],
     Icon: ContrastIcon,
     Body: AppearanceSettings,
+    grouped: true
+  },
+  {
+    id: 'danmaku',
+    group: t('SettingsPage.interface'),
+    title: t('Danmaku.title'),
+    description: t('Danmaku.description'),
+    keywords: ['danmaku', 'bullet', 'commentary', 'roast', 'encourage', 'skin', '弹幕', '毒舌', '激励', '抽象', '吐槽', '自定义人设', '混合', '皮肤', t('Danmaku.title'), t('Danmaku.scope'), t('Danmaku.areaPercent'), t('Danmaku.maxVisible')],
+    Icon: DanmakuIcon,
+    Body: DanmakuSettings,
     grouped: true
   },
   {
@@ -709,6 +749,21 @@ const SECTIONS: readonly Section[] = localized(() => ([
     Body: AboutSettings
   }
 ]))
+
+// Windows and Linux only: macOS keeps the app in the dock and plain browsers have no tray.
+const WINDOW_TRAY_SECTION: Section = localized(() => ({
+  id: 'window-tray',
+  group: t('SettingsPage.interface'),
+  title: t('WindowTray.title'),
+  description: t('WindowTray.description'),
+  keywords: [
+    'tray', 'system tray', 'close', 'window', 'minimize', 'quit', 'exit', 'ask',
+    '托盘', '系统托盘', '关闭', '最小化', '退出', '窗口', '询问',
+    t('WindowTray.closeActionLabel'), t('WindowTray.optionTray'), t('WindowTray.optionQuit'), t('WindowTray.optionAsk')
+  ],
+  Icon: MonitorIcon,
+  Body: WindowTraySettings
+}))
 
 // Keep the permissions id for links from scheduled runs and the setup guide.
 const RUN_PERMISSIONS_SECTION: Section = localized(() => ({
@@ -957,17 +1012,22 @@ export function SettingsPage() {
   const run = useRunSettingsShown()
   const permissions = usePermissionSettingsShown()
   const backendLocation = useBackendLocationShown()
+  const closeBehavior = useCloseBehaviorSupported()
   const sections = useMemo(() => {
     // 更新 leads the final utility pages; 调试 sits last, after every section a user visits by choice.
     const update = SECTIONS.filter((section) => section.id === 'about')
     const support = SECTIONS.filter((section) => section.id === 'support')
     const own = SECTIONS.filter((section) => section.id !== 'about' && section.id !== 'support' && (section.id !== 'notifications' || canNotify() || canShowRequestPopup()))
-      .flatMap((section) => (section.id === 'agents' ? [
-        section, ...(accounts ? [ACCOUNTS_SECTION] : []), ...(modelProviders ? [MODEL_PROVIDERS_SECTION] : []), ...(agentProxy ? [AGENT_PROXY_SECTION] : []), ...(run || permissions ? [RUN_PERMISSIONS_SECTION] : []),
-        ...(backendLocation ? [BACKEND_LOCATION_SECTION] : []), CONVERSATION_SECTION, ...(chatCommands ? [CHAT_COMMANDS_SECTION] : []), ...(sessionImport ? [SESSION_IMPORT_SECTION] : [])
-      ] : [section]))
+      .flatMap((section) => {
+        if (section.id === 'keyboard-shortcuts') return closeBehavior ? [section, WINDOW_TRAY_SECTION] : [section]
+        if (section.id === 'agents') return [
+          section, ...(accounts ? [ACCOUNTS_SECTION] : []), ...(modelProviders ? [MODEL_PROVIDERS_SECTION] : []), ...(agentProxy ? [AGENT_PROXY_SECTION] : []), ...(run || permissions ? [RUN_PERMISSIONS_SECTION] : []),
+          ...(backendLocation ? [BACKEND_LOCATION_SECTION] : []), CONVERSATION_SECTION, ...(chatCommands ? [CHAT_COMMANDS_SECTION] : []), ...(sessionImport ? [SESSION_IMPORT_SECTION] : [])
+        ]
+        return [section]
+      })
     return [...own, ...(plugins ? [PLUGINS_SECTION] : []), ...sourceSections(sources ?? []), ...(knowledge ? [KNOWLEDGE_SECTION] : []), ...(browser ? [BROWSER_SECTION] : []), ...(phones ? [MOBILE_SECTION] : []), ...(skills ? [SKILLS_SECTION] : []), ...(mcp ? [MCP_SECTION] : []), ...update, ...(storage ? [STORAGE_SECTION] : []), ...support, ...(wireLog ? [DEBUG_SECTION] : [])]
-  }, [sources, browser, phones, storage, knowledge, skills, mcp, sessionImport, accounts, modelProviders, agentProxy, chatCommands, wireLog, plugins, run, permissions, backendLocation, locale])
+  }, [sources, browser, phones, storage, knowledge, skills, mcp, sessionImport, accounts, modelProviders, agentProxy, chatCommands, wireLog, plugins, run, permissions, backendLocation, closeBehavior, locale])
   const requestedId = useCore((state) => state.settingsSection)
   const activeId = requestedId === 'run' ? 'permissions' : requestedId ?? SECTIONS[0]?.id ?? ''
   const [query, setQuery] = useState('')

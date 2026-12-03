@@ -8,7 +8,7 @@ import { ArrowUp, ChevronDown, MessageSquare, Plus, SlidersHorizontal, Square, X
 import { MAX_CHAT_IMAGES, chatItemKey, conversationAsking, conversationWaiting, conversationWorking, formatTokens, isSubagent, type ChatContextUse, type ChatItem, type ChatOption, type Conversation } from '@antumi/protocol'
 import {
   ApprovalDock, AssistantText, ChatImageView, ChatNotice, NoticeLine, ProjectRoots, QuestionDock, ReasoningLine, RequestLine, TodosCard, ToolGroup, TurnEnd, TurnHead, UsageLimitLine, UserMessage,
-  WorkingLine, type Approval, type Question, type Tool
+  WorkingLine, type Tool
 } from '../components/chat'
 import { ChoiceList, Sheet } from '../components/sheet'
 import { EmptyState, IconButton, Muted, Screen, confirmTap, tap } from '../components/ui'
@@ -19,6 +19,7 @@ import { agentName, effortName, modeName, where } from '../labels'
 import { pop, push, useNavigation } from '../navigation'
 import { canHandOff, canOperate, cancelQueued, EMPTY_DRAFT, interrupt, loadOlder, releaseQueued, restoreDelivery, synchronizeDelivery, submitDraft, setDraft, setDraftText, setOption, unwatch, uploadImage, useSession, viewsOnly, watch } from '../session'
 import { withDeliveries } from '../chat-deliveries'
+import { openRequest } from '../open-request'
 import { showingConversation } from '../push'
 import { radius, space, type, useTheme } from '../theme'
 import { handOffable } from './HandoffScreen'
@@ -53,14 +54,6 @@ function Subtitle({ place, context }: { place: string; context: ChatContextUse |
       {context ? <> · <Text style={{ color }}>{t('contextUse', { value: ratio === null ? formatTokens(context.used) : `${Math.round(ratio * 100)}%` })}</Text></> : null}
     </Text>
   )
-}
-
-function openRequest(items: readonly ChatItem[]): Approval | Question | null {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const item = items[i]!
-    if ((item.kind === 'approval' || (item.kind === 'question' && !item.async)) && item.resolution === null) return item
-  }
-  return null
 }
 
 // Chat items in reading order as rows: runs of tool calls become one, each turn opens with the
@@ -316,7 +309,8 @@ export function ChatScreen({ id }: { id: string }) {
   const items = useMemo(() => withDeliveries(chat?.items ?? [], deliveries ?? []), [chat?.items, deliveries])
   const request = useMemo(() => openRequest(items), [items])
   const state = useMemo(() => latestState(items), [items])
-  const working = conversation ? conversationWorking(conversation) && !request : false
+  // A question asked in passing leaves the agent at work.
+  const working = conversation ? conversationWorking(conversation) && (!request || (request.kind === 'question' && request.async === true)) : false
   const rows = useMemo(() => rowsOf(items, working, request).reverse(), [items, working, request])
   if (!conversation) {
     // Opened from a push, the conversation arrives once the computer is reached.

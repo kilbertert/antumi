@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { Rejection } from './rejection'
 import type { TaskCreationLink } from './task-store'
 import { AutoInvestigationConfig, AutoInvestigationRun, SourceId, SourceTaskDraft } from '@antumi/protocol'
+import { SourceRunFacts } from './source-run-reconcile'
 
 export const InvestigationSettings = z.object({
   provider: SourceId, instance: SourceId, config: AutoInvestigationConfig,
@@ -13,7 +14,12 @@ export type InvestigationSettings = z.infer<typeof InvestigationSettings>
 export const InvestigationRun = AutoInvestigationRun.extend({
   taskDraft: SourceTaskDraft.optional(),
   binding: z.string(), scope: z.string(), config: AutoInvestigationConfig.nullable(),
-  submitted: z.boolean(), imagesPending: z.boolean().default(false), aliases: z.array(z.string()).default([])
+  submitted: z.boolean(), imagesPending: z.boolean().default(false), aliases: z.array(z.string()).default([]),
+  // The issue as it was when the run took it up; absent where the source cannot say. One a later
+  // core wrote in a shape this one does not know is as good as none.
+  startFacts: SourceRunFacts.optional().catch(undefined),
+  // A stop that cut a turn short, and the go-ahead sent once the user went on from one.
+  interrupted: z.boolean().optional(), continueRef: z.string().optional()
 })
 export type InvestigationRun = z.infer<typeof InvestigationRun>
 const JsonRow = z.object({ data: z.string() })
@@ -87,10 +93,10 @@ export class SourceInvestigationStore {
   }
   // Claim the reviewed version in the same transaction that inserts its task.
   draftLink(id: string, draftId: string): TaskCreationLink {
-    return { id: draftId, write: (db) => {
+    return { id: draftId, investigationId: id, write: (db) => {
       const result = db.prepare(`UPDATE source_investigation_runs SET data = json_remove(data, '$.taskDraft')
         WHERE id = ? AND json_extract(data, '$.taskDraft.id') = ?
-        AND json_extract(data, '$.conversationId') = ? AND json_extract(data, '$.status') = 'handed-over'`).run(id, draftId, id)
+        AND json_extract(data, '$.conversationId') = ? AND json_extract(data, '$.status') IN ('handed-over','completed')`).run(id, draftId, id)
       if (!result.changes) throw new Rejection('source-draft-changed', '任务草稿已更新，请重新打开')
     } }
   }

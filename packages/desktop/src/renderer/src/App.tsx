@@ -1,7 +1,7 @@
 import { AgentsView } from './components/AgentProfiles'
 import { t, useLocale } from './i18n'
 import { useEffect } from 'react'
-import { selectTask, setSettingsOpen, useCore, useSplitPanes } from './core-store'
+import { conversationDraftKey, selectTask, setSettingsOpen, useCore, useSplitPanes } from './core-store'
 import { NewTaskDialog } from './components/NewTaskDialog'
 import { SettingsPage } from './components/SettingsPage'
 import { SourceInboxView } from './components/SourceInboxView'
@@ -47,13 +47,14 @@ import { useUpdateFeed } from './update-state'
 import { useMaintenancePolling } from './maintenance-updates'
 import { ReleaseNotesDialog } from './components/ReleaseNotesDialog'
 import { useBackendLocationFeed } from './backend-location-state'
+import { AppDanmaku } from './components/AppDanmaku'
 import { recordingPanelShortcut, usePanelShortcuts } from './panel-shortcuts'
 
-// Esc goes from a task back to the board, unless it is meant for what has the focus:
-// typing (the composer interrupts the agent with it), a terminal, or a menu or dialog, which close first.
+// Esc goes from a task's details back to the board (its chat stays, as any chat does), unless it is
+// meant for what has the focus: typing, a terminal, or a menu or dialog, which close first.
 function leavesTask(event: KeyboardEvent): boolean {
   const s = useCore.getState()
-  if (event.defaultPrevented || s.section !== 'tasks' || s.selectedId === null) return false
+  if (event.defaultPrevented || s.section !== 'tasks' || s.selectedId === null || s.view === 'chat') return false
   if (s.settingsOpen || s.newTaskOpen || s.taskLaunchId || s.worktreesOpen || s.routinesOpen || s.overviewOpen || s.inboxOpen) return false
   const typing = event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"], .xterm, [role="menu"], dialog')
   return !typing && !document.querySelector('dialog[open]')
@@ -190,7 +191,7 @@ export function App() {
               splitPanes && selectedConversationId ? <ConversationSplit panes={splitPanes} active={selectedConversationId} /> :
               selectedConversationId ? <ConversationView key={selectedConversationId} id={selectedConversationId} /> :
                 conversationDraft && draftMode === 'group' ? <DiscussionDraft key={discussionDraftFrom?.discussion.id ?? 'blank'} from={discussionDraftFrom?.discussion ?? null} /> :
-                conversationDraft ? <ConversationDraft key={draftProfileId ?? conversationDraftFrom?.key ?? 'blank'} /> :
+                conversationDraft ? <ConversationDraft key={conversationDraftKey(draftProfileId, conversationDraftFrom)} /> :
                 <section className="detail-empty"><div className="detail-empty-body">{t('App.chooseOrCreateAConversation')}</div></section>
             ) : selectedId && view === 'chat' ? (
               <TaskChat key={selectedId} taskId={selectedId} />
@@ -223,6 +224,7 @@ export function App() {
       {loginOpen && <SourceLoginDialog />}
       <ProjectTrustDialog />
       {error && !newTaskOpen && !taskLaunchId && <ErrorToast message={error} />}
+      <AppDanmaku />
     </div>
   )
 }

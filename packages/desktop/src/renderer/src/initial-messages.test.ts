@@ -96,6 +96,21 @@ describe('initial message delivery', () => {
     expect(useInitialMessages.getState()[id]).toBeUndefined()
   })
 
+  it('shows the blocking conversation from a branch switch refusal before submitting the first message', async () => {
+    const { rpc, sent } = connection(['deferred-workspace'])
+    keepInitialMessage(id, 'start here', [image])
+    const delivery = sendInitialMessage(id, rpc)
+    const detail = '目标分支「main」。会话「Review deployment plan」正在使用项目「magi」，等待计划审批。请回到该会话处理，等它空闲后重试。'
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, error: {
+      code: -32000, message: detail, data: { reason: 'branch-switch-busy' }
+    } }))
+    await delivery
+    expect(sent.map((frame) => frame.method)).toEqual(['conversations.continue'])
+    expect(useInitialMessages.getState()[id]).toMatchObject({
+      phase: 'failed', uncertain: false, error: `切换分支失败：${detail}`, text: 'start here', images: [image]
+    })
+  })
+
   it('retains a stable ref if the send reply is lost', async () => {
     const { rpc, sent, reply, fail } = connection()
     keepInitialMessage(id, 'once', [])

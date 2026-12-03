@@ -11,7 +11,8 @@ import { referencePathIn } from '../../reference-paths'
 import { startNote } from '../../agent-prompt'
 import { withoutCost } from '../../model-metering'
 import semver from 'semver'
-import { ACP_LITERAL_PROMPT, type AcpDialect, type AcpSteer, type AcpTodos } from './acp-dialect'
+import { ACP_LITERAL_PROMPT, commandStartMode, type AcpDialect, type AcpSteer, type AcpTodos } from './acp-dialect'
+import { PLAN_RUN, PLAN_SAVED, planContinue } from '../../plan-replies'
 import { AcpConfig, AcpConfigs, valuesOf, type AcpOptionValue } from './acp-schema'
 
 // ACP lists a server's env as name and value pairs.
@@ -47,7 +48,7 @@ const Plan = z.looseObject({ toolCallId: z.string(), plan: z.string(), name: z.s
 // choices the oneOf constants. A field with no choices of its own (TRAE's "Other") takes free text,
 // which Antumi does not offer, so it is left out.
 const FormChoice = z.looseObject({ const: z.string(), title: z.string().optional() })
-const FormField = z.looseObject({ title: z.string().optional(), description: z.string().optional(), oneOf: z.array(FormChoice).optional(), items: z.looseObject({ anyOf: z.array(FormChoice).optional(), oneOf: z.array(FormChoice).optional() }).optional() })
+const FormField = z.looseObject({ title: z.string().optional(), description: z.string().optional(), oneOf: z.array(FormChoice).optional(), enum: z.array(z.string()).optional(), items: z.looseObject({ anyOf: z.array(FormChoice).optional(), oneOf: z.array(FormChoice).optional() }).optional() })
 const FormQuestion = z.looseObject({ mode: z.literal('form'), message: z.string(), requestedSchema: z.looseObject({ properties: z.record(z.string(), FormField) }) })
 const Prompt = z.looseObject({ sessionId: z.string(), prompt: z.array(Content) })
 const SteerParams = z.looseObject({ _meta: z.object({ [ACP_LITERAL_PROMPT]: z.boolean().optional() }).nullish() })
@@ -116,7 +117,8 @@ const SubagentState = z.looseObject({ subagentSessionId: z.string(), state: z.st
 // calls: those already counted, as an agent may announce a call more than once.
 type Subagent = { card: string; text: string; said: string; calls: Set<string> }
 const PermissionOutcome = z.looseObject({ outcome: z.looseObject({ outcome: z.string(), optionId: z.string().optional() }) })
-type Pending = { rawId: string | number; itemId: string; kind: 'permission' | 'permissionQuestion' | 'question' | 'formQuestion' | 'plan'; options?: z.infer<typeof Permission>['options']; planRunMode?: ChatPermissionMode; multiple?: ReadonlySet<string> }
+type FormApproval = NonNullable<ReturnType<NonNullable<AcpDialect['formApproval']>>>
+type Pending = { rawId: string | number; itemId: string; kind: 'permission' | 'permissionQuestion' | 'question' | 'formQuestion' | 'formApproval' | 'plan'; options?: z.infer<typeof Permission>['options']; planRunMode?: ChatPermissionMode; multiple?: ReadonlySet<string>; form?: FormApproval }
 const FORM = 'elicitation/create'
 type Request = { method: string; params: unknown }
 // A user message as the agent's session holds it: its text, and the agent's own messages just before
@@ -200,7 +202,7 @@ export class AcpDriver implements ChatDriver {
   // The start note went with a prompt: told from the logged prompt, which leaves the note out.
   private noted = false
   private stopping = false
-  private turn: { id: string; ref: string; began: number; text: string; block: string | null; blocks: number; usage?: AccumulatedTokens; interrupted?: boolean; error?: string | null; separateText?: boolean } | null = null
+  private turn: { id: string; ref: string; began: number; text: string; block: string | null; blocks: number; usage?: AccumulatedTokens; interrupted?: boolean; error?: string | null; separateText?: boolean; plan?: boolean } | null = null
   private lastTurnState: ChatTurnState | null = null
   private messages: StageMessage[] = []
   private execution: { text: string; images: ChatImage[]; ref: string; references?: ChatReference[] } | null = null
@@ -214,6 +216,12 @@ export class AcpDriver implements ChatDriver {
   private sessionCost: number | null = null
   private turnCost: number | null = null
   private turnCostReported = false
+  // The mode Antumi's extension holds (AcpDialect.modeCommand); null until the session opens.
+  private held: ChatPermissionMode | null = null
+  // Mode commands sent and not yet answered, and the reply plan each carries out, if any.
+  private readonly modeChanges = new Map<string, { mode: ChatPermissionMode; plan: string | null }>()
+  // Plans offered from a reply (AcpDialect.replyPlan) and waiting, by request id, until answered.
+  private readonly plans = new Map<string, string>()
 
   constructor(private readonly dialect: AcpDialect, private readonly stageId: string, private readonly options: ChatStageOptions, private readonly catalogOnly = false) {
     this.todos = dialect.createTodos?.()
@@ -250,7 +258,22 @@ export class AcpDriver implements ChatDriver {
   // The agent's own requests Antumi answers by asking the user.
   private asked(method: string | undefined): boolean {
     const requests = this.dialect.requests
-    return method === 'session/request_permission' || (method !== undefined && (method === requests?.question || method === requests?.plan?.method)) || (method === FORM && this.dialect.formQuestions === true)
+    return method === 'session/request_permission' || (method !== undefined && (method === requests?.question || method === requests?.plan?.method)) || (method === FORM && (this.dialect.formQuestions === true || this.dialect.formApproval !== undefined))
+  }
+  // The mode a prompt switches to, where it is the extension's command (AcpDialect.modeCommand).
+  private commandMode(text: string): ChatPermissionMode | null {
+    const command = this.dialect.modeCommand
+    if (!command) return null
+    return CHAT_PERMISSION_MODES.find((mode) => { const own = this.dialect.modes[mode]; return own !== undefined && command(own) === text.trim() }) ?? null
+  }
+  // The modes the extension may be switched to in this stage.
+  private commandModes(): ChatPermissionMode[] {
+    if (this.options.planOnly) return ['plan']
+    if (this.options.readOnly) return [this.readOnlyPermissionMode()]
+    return CHAT_PERMISSION_MODES.filter((mode) => this.dialect.modes[mode] !== undefined && (mode !== 'bypass' || Boolean(this.options.allowBypass)))
+  }
+  private modePrompt(id: string, mode: ChatPermissionMode): unknown {
+    return rpc(id, 'session/prompt', { sessionId: this.session, prompt: [{ type: 'text', text: this.dialect.modeCommand?.(this.dialect.modes[mode] ?? mode) ?? '' }] })
   }
 
   apply(record: ChatRecord): void {
@@ -277,6 +300,7 @@ export class AcpDriver implements ChatDriver {
       this.antumi.cancelAll(record.at)
       this.cancelPending(record.at)
       for (const id of [...this.steering.keys()]) this.steered(id, `${this.name} 进程已退出`, record.at)
+      for (const requestId of [...this.plans.keys()]) this.resolvePlan(requestId, 'cancelled', null, record.at)
       this.finish(this.stopping || this.turn?.interrupted ? 'interrupted' : 'failed', this.startError ?? (record.stderr.trim() || `${this.name} 进程已退出`), record.at, this.turnMetering(null))
     }
     this.state.set({ queued: this.queue.first, queue: this.queue.view, steerable: this.canSteer() })
@@ -287,7 +311,7 @@ export class AcpDriver implements ChatDriver {
     if (this.exited) return []
     const frames = [...this.owed.values()]
     if (this.startError) return frames
-    if (!this.initSent) return [...frames, rpc(this.id('init'), 'initialize', { protocolVersion: 1, clientInfo: { name: 'antumi', version: '1' }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...(this.dialect.formQuestions ? { elicitation: { form: {} } } : {}), ...(this.dialect.clientMeta ? { _meta: this.dialect.clientMeta } : {}) } })]
+    if (!this.initSent) return [...frames, rpc(this.id('init'), 'initialize', { protocolVersion: 1, clientInfo: { name: 'antumi', version: '1' }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...(this.dialect.formQuestions || this.dialect.formApproval ? { elicitation: { form: {} } } : {}), ...(this.dialect.clientMeta ? { _meta: this.dialect.clientMeta } : {}) } })]
     if (!this.initialized) return frames
     if (this.auth && !this.authenticated) return this.authSent ? frames : [...frames, rpc(this.id('auth'), 'authenticate', { methodId: this.dialect.authMethod })]
     const listing = this.dialect.models
@@ -299,6 +323,8 @@ export class AcpDriver implements ChatDriver {
       if (forking && !this.forks) { this.startError = `此 ${this.name} CLI 不支持分叉会话，请升级`; return frames }
       if (this.options.resume && !forking && !this.load) { this.startError = `此 ${this.name} CLI 不支持恢复会话，请升级`; return frames }
       const mcp = this.options.mcp
+      const userMcp = this.options.userMcp ?? []
+      const own = this.catalogOnly || !this.dialect.ownMcpServers ? [] : this.dialect.ownMcpServers(this.options.cwd).filter((server) => server.name !== RESERVED_MCP_SERVER_NAME && !userMcp.some((picked) => picked.name === server.name))
       const openId = this.loadFallback ? this.id('session-load') : this.id('session')
       return [...frames, rpc(openId, forking ? 'session/fork' : this.options.resume ? this.resumeMethod : 'session/new', {
         cwd: this.options.cwd,
@@ -308,9 +334,9 @@ export class AcpDriver implements ChatDriver {
         ...(!this.catalogOnly && this.roots().length && this.directories ? { additionalDirectories: this.roots() } : {}),
         mcpServers: this.catalogOnly ? [] : [
           ...(mcp && !this.dialect.ownMcpOnCommand ? [{ name: RESERVED_MCP_SERVER_NAME, command: mcp.command, args: mcp.args, env: acpEnv(mcp.env) }] : []),
-          ...(this.options.userMcp ?? []).map((server) => server.type === 'stdio'
+          ...[...userMcp, ...own].map((server) => server.type === 'stdio'
             ? { name: server.name, command: server.command, args: server.args, env: acpEnv(server.env) }
-            : { type: 'http', name: server.name, url: server.url, headers: [] })
+            : { type: 'http', name: server.name, url: server.url, headers: acpEnv(server.headers) })
         ]
       })]
     }
@@ -329,6 +355,7 @@ export class AcpDriver implements ChatDriver {
     if (!parsed.success) return null
     const { method, id } = parsed.data
     if (dir === 'out' && method === 'session/prompt' && id !== undefined && String(id).startsWith(this.id('steer-'))) return null
+    if (dir === 'out' && method === 'session/prompt' && this.commandMode(Prompt.safeParse(parsed.data.params).data?.prompt.map((part) => part.text ?? '').join('') ?? '')) return null
     if (dir === 'out') return method === 'session/prompt' ? 'prompt' : method && RESTORING.has(method) ? 'session-load' : method === 'session/new' || method === 'session/fork' ? 'session-new' : method === 'session/cancel' ? 'cancel' : null
     // Updates, the agent's own requests, and the answer to the prompt itself.
     return method === 'session/update' || (method !== undefined && id !== undefined) || (id !== undefined && (String(id).startsWith(this.id('prompt-')) || String(id).startsWith(this.id('steer-')))) ? 'turn' : null
@@ -339,7 +366,8 @@ export class AcpDriver implements ChatDriver {
   sessionLost(): boolean { return this.lost }
   activeTurnRef(): string | null { return this.turn?.ref ?? null }
 
-  activity(): ChatTurnActivity { return this.pending.size || this.antumi.pending ? 'awaiting' : this.turn || this.changing() ? 'running' : 'idle' }
+  activity(): ChatTurnActivity { return this.pending.size || this.antumi.pending || (!this.turn && this.plans.size) ? 'awaiting' : this.turn || this.changing() ? 'running' : 'idle' }
+  waitingPlans(): string[] { return this.turn ? [] : [...this.plans.keys()] }
   providerSessionId(): string | null { return this.session }
   canSteer(): boolean { return Boolean(this.steerBy && this.session && this.turn && !this.stopping && !(this.steerBy.mode === 'takeover' && this.pending.size > 0)) }
 
@@ -376,6 +404,8 @@ export class AcpDriver implements ChatDriver {
   queuedToSend() { return this.ready() && !this.turn && !this.changing() ? this.execution ?? this.queue.next() : null }
   takeMessages(): StageMessage[] { const taken = this.messages; this.messages = []; return taken }
 
+  supportsImageInput(): boolean { return this.images }
+
   send(text: string, images: readonly ChatImageFile[] = [], references?: readonly ChatReference[], literalSlashPrompt?: boolean): ChatOutgoing {
     if (!this.ready()) throw new Rejection('chat-starting', `${this.name} 尚未就绪`)
     if (this.turn) throw new Rejection('chat-busy', `${this.name} 正在处理上一条消息`)
@@ -387,8 +417,8 @@ export class AcpDriver implements ChatDriver {
     // ACP has no system prompt, so the start note goes ahead of the process's first prompt, and
     // only on the wire: the chat, its search and its handoffs show the message alone. A command
     // goes as it is, the note waiting for the next message that is none.
-    const start = !this.noted && !this.command(text, literal) ? [startNote({ instructions: this.options.instructions, knowledgeBase: this.options.knowledgeBase, todos: Boolean(this.options.mcp) && this.options.todos !== false }), this.dialect.startNote?.(this.options)].filter(Boolean).join('\n\n') : null
-    const note = start ? `${start}\n\n` : ''
+    const start = !this.dialect.noteAtLaunch && !this.noted && !this.command(text, literal) ? [startNote({ instructions: this.options.instructions, knowledgeBase: this.options.knowledgeBase, todos: Boolean(this.options.mcp) && this.options.todos !== false }), this.dialect.startNote?.(this.options)].filter(Boolean).join('\n\n') : null
+    const note = `${start ? `${start}\n\n` : ''}${this.planNote(text, literal)}`
     const wire = rpc(this.id(`prompt-${this.turns + 1}`), 'session/prompt', {
       ...base,
       prompt: [{ type: 'text', text: `${note}${text}` }, ...images.map((image) => ({ type: 'image', mimeType: image.mime, data: Buffer.from(image.read()).toString('base64') }))],
@@ -396,6 +426,11 @@ export class AcpDriver implements ChatDriver {
     })
     this.assertWireSize(wire)
     return { wire, logged }
+  }
+
+  // What leads a message in plan mode where the agent plans in its reply (AcpDialect.replyPlan).
+  private planNote(text: string, literal = false): string {
+    return this.dialect.replyPlan && this.held === 'plan' && !this.command(text, literal) ? `${this.dialect.replyPlan.note}\n\n` : ''
   }
 
   private literal(text: string, references: readonly ChatReference[] | undefined, literalSlashPrompt: boolean | undefined): boolean {
@@ -428,7 +463,7 @@ export class AcpDriver implements ChatDriver {
   }
 
   private changing(): boolean {
-    return [...this.requests.values()].some((request) => ['session/set_config_option', 'session/set_mode', 'session/set_model'].includes(request.method))
+    return this.modeChanges.size > 0 || [...this.requests.values()].some((request) => ['session/set_config_option', 'session/set_mode', 'session/set_model'].includes(request.method))
   }
 
   optionResult(frame: unknown): { pending: boolean; error: string | null } {
@@ -439,6 +474,11 @@ export class AcpDriver implements ChatDriver {
   private change(option: ChatOption, value: string, id: string): unknown {
     if (option === 'permissionMode' && this.options.planOnly && value !== 'plan') throw new Rejection('plan-only', '此阶段只能规划')
     if (option === 'permissionMode' && !this.options.planOnly && this.options.readOnly && value !== this.readOnlyPermissionMode()) throw new Rejection('plan-only', '只读成员不能换模式')
+    if (option === 'permissionMode' && this.dialect.modeCommand) {
+      const mode = this.commandModes().find((offered) => offered === value)
+      if (!mode) throw new Rejection('chat-option-invalid', `${this.name} 不支持 ${value}`)
+      return this.modePrompt(id, mode)
+    }
     if (option === 'permissionMode' && this.dialect.processBypass && (this.inProcessBypass() || value === 'bypass')) {
       throw new Rejection('chat-option-invalid', `${this.name} 切换全部放行模式需要重启会话进程`)
     }
@@ -472,8 +512,14 @@ export class AcpDriver implements ChatDriver {
   }
 
   respond(requestId: string, answer: ChatAnswer): unknown[] {
+    if (this.plans.has(requestId)) return this.respondPlan(requestId, answer)
     const pending = this.pending.get(requestId)
     if (!pending) throw new Rejection('chat-request-gone', '这个请求已结束')
+    if (pending.kind === 'formApproval' && pending.form) {
+      const { field, allow, allowForSession, deny } = pending.form
+      const value = answer.decision === 'deny' ? deny : answer.decision === 'allowForSession' ? allowForSession ?? allow : allow
+      return [result(pending.rawId, { action: 'accept', content: { [field]: value } })]
+    }
     if (pending.kind === 'permissionQuestion') {
       if (answer.decision === 'deny') return [result(pending.rawId, { outcome: { outcome: 'cancelled' } })]
       const selected = answer.answers?.question
@@ -523,13 +569,48 @@ export class AcpDriver implements ChatDriver {
     return [this.change('permissionMode', runMode, this.id(`plan-mode-${encodeURIComponent(requestId)}`))]
   }
 
+  // A reply's plan (AcpDialect.replyPlan): keeping it for later, or sending it back, is one more
+  // turn in plan mode; carrying it out switches to the mode picked for it, then runs it (execution).
+  private respondPlan(requestId: string, answer: ChatAnswer): unknown[] {
+    if (this.turn) throw new Rejection('chat-busy', `${this.name} 正在处理上一条消息`)
+    const prompt = (text: string) => rpc(this.id(`prompt-${this.turns + 1}`), 'session/prompt', { sessionId: this.session, prompt: [{ type: 'text', text: `${this.planNote(text)}${text}` }] })
+    if (answer.saved) return [prompt(PLAN_SAVED)]
+    if (answer.decision === 'deny') return [prompt(planContinue(answer.message))]
+    if (this.options.planOnly || this.options.readOnly) throw new Rejection('plan-only', '此阶段只能规划，请先保存计划')
+    const wanted = answer.mode ?? (answer.decision === 'allowForSession' ? 'acceptEdits' : 'ask')
+    const mode = this.commandModes().find((offered) => offered === wanted && offered !== 'plan')
+    if (!mode) throw new Rejection('chat-option-invalid', `${this.name} 不能在 ${wanted} 模式执行计划`)
+    return [this.modePrompt(this.id(`reply-plan-${encodeURIComponent(requestId)}`), mode)]
+  }
+
+  private offerPlan(ref: string, text: string, at: number): void {
+    const requestId = `plan:${ref}`
+    const itemId = `a:${requestId}`
+    this.items.put({ id: itemId, kind: 'approval', requestId, tool: 'plan', title: '计划', detail: text, toolItemId: null, decisions: ['allow', 'allowForSession', 'deny'], resolution: null }, at)
+    this.plans.set(requestId, itemId)
+  }
+
+  // A message answers the plans waiting by the mode it goes in: plan keeps planning, any other
+  // carries them out.
+  private answerPlans(at: number): void {
+    const mode = this.held === 'plan' ? null : this.held
+    for (const requestId of [...this.plans.keys()]) this.resolvePlan(requestId, mode === null ? 'denied' : mode === 'ask' ? 'allowed' : 'allowedForSession', mode, at)
+  }
+
+  private resolvePlan(requestId: string, resolution: 'allowed' | 'allowedForSession' | 'denied' | 'cancelled', mode: ChatPermissionMode | null, at: number): void {
+    const itemId = this.plans.get(requestId)
+    this.plans.delete(requestId)
+    const item = itemId ? this.items.get(itemId) : undefined
+    if (item?.kind === 'approval') this.items.put({ ...item, resolution, ...(mode ? { mode } : {}) }, at)
+  }
+
   interrupt(): unknown[] {
     if (!this.turn) throw new Rejection('chat-idle', '没有正在执行的回合')
     return this.cancelFrames()
   }
 
   private cancelFrames(): unknown[] {
-    return [...[...this.pending.values()].map((pending) => result(pending.rawId, pending.kind === 'formQuestion' ? { action: 'cancel' } : { outcome: { outcome: 'cancelled' } })), { jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.session } }]
+    return [...[...this.pending.values()].map((pending) => result(pending.rawId, pending.kind === 'formQuestion' || pending.kind === 'formApproval' ? { action: 'cancel' } : { outcome: { outcome: 'cancelled' } })), { jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.session } }]
   }
 
   logged(frame: unknown): unknown | null {
@@ -589,14 +670,24 @@ export class AcpDriver implements ChatDriver {
       else if (frame.method === 'session/prompt' && frame.id !== undefined) {
         const prompt = Prompt.safeParse(frame.params)
         if (!prompt.success) return
-        const text = prompt.data.prompt.map((part) => part.text ?? '').join('')
+        const sentText = prompt.data.prompt.map((part) => part.text ?? '').join('')
+        const mode = ref ? null : this.commandMode(sentText)
+        if (mode) {
+          const planRun = this.id('reply-plan-')
+          this.modeChanges.set(keyOf(frame.id), { mode, plan: String(frame.id).startsWith(planRun) ? decodeURIComponent(String(frame.id).slice(planRun.length)) : null })
+          return
+        }
+        // A reply plan's answer goes with the plan note on it, which the chat leaves out.
+        const note = this.dialect.replyPlan ? `${this.dialect.replyPlan.note}\n\n` : null
+        const text = note && sentText.startsWith(note) ? sentText.slice(note.length) : sentText
         if (!this.command(text, this.literal(text, references, literalSlashPrompt))) this.noted = true
+        this.answerPlans(at)
         const eventRef = ref ?? `${this.dialect.idPrefix}:${++this.turns}`
         if (ref) this.turns++
         this.queue.sent(ref)
         if (ref === this.execution?.ref) this.execution = null
         this.stopping = false
-        this.turn = { id: keyOf(frame.id), ref: eventRef, began: at, text: '', block: null, blocks: 0 }
+        this.turn = { id: keyOf(frame.id), ref: eventRef, began: at, text: '', block: null, blocks: 0, ...(this.dialect.replyPlan && this.held === 'plan' ? { plan: true } : {}) }
         this.turnCost = this.sessionCost
         this.turnCostReported = false
         this.items.put({ id: `u:${eventRef}`, kind: 'user', text, images: [...images] }, at)
@@ -612,7 +703,12 @@ export class AcpDriver implements ChatDriver {
     if (!pending) return
     const outcome = PermissionOutcome.safeParse(frame.result).data?.outcome
     const item = this.items.get(pending.itemId)
-    if (item?.kind === 'approval') {
+    if (item?.kind === 'approval' && pending.form) {
+      const { field, allow, allowForSession, deny } = pending.form
+      const value = z.looseObject({ action: z.literal('accept'), content: z.record(z.string(), z.unknown()) }).safeParse(frame.result).data?.content[field]
+      const resolution = value === allow ? 'allowed' : value !== undefined && value === allowForSession ? 'allowedForSession' : value === deny ? 'denied' : 'cancelled'
+      this.items.put({ ...item, resolution, chosen: typeof value === 'string' ? value : null }, at)
+    } else if (item?.kind === 'approval') {
       const choice = pending.options?.find((option) => option.optionId === outcome?.optionId)
       const resolution = outcome?.outcome === 'accepted' || choice?.kind === 'allow_once' ? 'allowed' : choice?.kind === 'allow_always' ? 'allowedForSession' : outcome?.outcome === 'cancelled' ? 'cancelled' : 'denied'
       this.items.put({ ...item, resolution, chosen: outcome?.optionId ?? null, ...(pending.planRunMode && resolution === 'allowed' ? { mode: pending.planRunMode } : outcome?.outcome === 'accepted' ? { mode: 'ask' as const } : {}) }, at)
@@ -725,6 +821,22 @@ export class AcpDriver implements ChatDriver {
       this.steered(id, entry.steerBy.outcome(frame.result), at)
       return
     }
+    const change = this.modeChanges.get(id)
+    if (change) {
+      this.modeChanges.delete(id)
+      if (frame.error) {
+        this.optionErrors.set(id, frame.error.message)
+        if (change.plan) this.items.notice('error', `${this.name} 没能切换到执行计划的模式：${frame.error.message}`, at)
+      } else {
+        this.held = change.mode
+        if (change.plan) {
+          this.resolvePlan(change.plan, change.mode === 'ask' ? 'allowed' : 'allowedForSession', change.mode, at)
+          this.execution = { text: PLAN_RUN, images: [], ref: `${this.id('plan')}:${this.stageId}:${change.plan}` }
+        }
+      }
+      this.publishConfig()
+      return
+    }
     const probing = String(frame.id).startsWith(this.id('probe-'))
     if (request.method === this.dialect.models?.method) {
       this.modelsRead = true
@@ -753,7 +865,8 @@ export class AcpDriver implements ChatDriver {
             this.steered(next[0], null, at)
             return
           }
-          this.finish(this.stopping || this.turn.interrupted ? 'interrupted' : 'failed', frame.error.message, at, this.turnMetering(null))
+          const detail = errorDetail(frame.error.data)
+          this.finish(this.stopping || this.turn.interrupted ? 'interrupted' : 'failed', detail && this.dialect.promptError ? this.dialect.promptError(detail) : frame.error.message, at, this.turnMetering(null))
         }
       }
       else if (!this.setup || String(frame.id).startsWith(this.id('initial-')) || OPENING.has(request.method)) {
@@ -812,10 +925,12 @@ export class AcpDriver implements ChatDriver {
         if (!this.probeModels.length && !this.initial.size) this.publishConfig()
         return
       }
+      // The extension holding the modes was started in its mode (commandStartMode): none to set.
+      if (this.dialect.modeCommand) this.held = commandStartMode(this.dialect, this.options)
       this.catalog(opened.data)
       this.setup = true
       const preferred = { ...this.options.preferred, ...(this.options.planOnly ? { permissionMode: 'plan' } : this.options.readOnly ? { permissionMode: this.readOnlyPermissionMode() } : {}) }
-      this.initialChoices = (['permissionMode', 'model', 'effort'] as const).flatMap((option) => preferred[option] ? [{ option, value: preferred[option] }] : [])
+      this.initialChoices = (this.dialect.modeCommand ? ['model', 'effort'] as const : ['permissionMode', 'model', 'effort'] as const).flatMap((option) => preferred[option] ? [{ option, value: preferred[option] }] : [])
       // A log from before the catalog came second has it already.
       if (this.modelsRead) this.nextInitial(at)
     } else if (request.method === 'session/prompt') {
@@ -906,7 +1021,7 @@ export class AcpDriver implements ChatDriver {
   // A model switch answers with the whole config. A level the new model lacks is left out, and the
   // previous model's level must not stay selected. A one-option update is not that answer.
   private catalog(opened: z.infer<typeof Opened>, dropThought = false): void {
-    const config = opened.configOptions ?? []
+    const config = (opened.configOptions ?? []).filter((entry) => !(this.dialect.sessionModes && entry.category === 'mode'))
     if ((dropThought || (!this.dialect.models && config.some((entry) => entry.category === 'model'))) && !config.some((entry) => entry.category === 'thought_level')) {
       this.config = this.config.filter((entry) => entry.category !== 'thought_level')
     }
@@ -959,9 +1074,10 @@ export class AcpDriver implements ChatDriver {
     const readOnlyMode = this.readOnlyPermissionMode()
     const mappedModes = mode ? valuesOf(mode).flatMap((entry) => { const mapped = this.antumiMode(entry.value); return mapped && (!this.options.planOnly || mapped === 'plan') && (this.options.planOnly || !this.options.readOnly || mapped === readOnlyMode) ? [mapped] : [] }) : []
     const permissionModes = this.allowProcessBypass() && !mappedModes.includes('bypass') ? [...mappedModes, 'bypass'] : mappedModes
+    const commanded = Boolean(this.dialect.modeCommand)
     this.state.set({
-      permissionMode: this.inProcessBypass() ? 'bypass' : (mode ? this.antumiMode(mode.currentValue) : null),
-      permissionModes,
+      permissionMode: commanded ? this.held : this.inProcessBypass() ? 'bypass' : (mode ? this.antumiMode(mode.currentValue) : null),
+      permissionModes: commanded ? this.commandModes() : permissionModes,
       model: model?.currentValue ?? null,
       models: model ? this.offered(valuesOf(model)).map((entry) => ({ id: entry.value, label: entry.name, description: entry.description ?? null, ...(entry.contextWindow != null ? { contextWindow: entry.contextWindow } : {}), ...(entry.costRate != null ? { costRate: entry.costRate } : {}), efforts: this.models.find((one) => one.id === entry.value)?.efforts ?? (entry.value === model.currentValue ? (effort ? valuesOf(effort).map((one) => one.value) : []) : this.thoughts.get(entry.value)?.values.map((one) => one.value) ?? []), isDefault: entry.value === (this.catalogOnly ? (this.defaultModel ?? model.currentValue) : model.currentValue) })) : [],
       effort: effort?.currentValue ?? null
@@ -970,7 +1086,7 @@ export class AcpDriver implements ChatDriver {
   }
 
   private enforceLockedMode(): void {
-    if (this.startError || !this.setup || this.initial.size || this.initialChoices.length) return
+    if (this.startError || !this.setup || this.initial.size || this.initialChoices.length || this.dialect.modeCommand) return
     const mode = this.config.find((entry) => entry.category === 'mode')
     if (this.options.planOnly && mode && mode.currentValue !== 'plan') {
       this.startError = `${this.name} 离开了仅规划模式`
@@ -1018,7 +1134,9 @@ export class AcpDriver implements ChatDriver {
       this.publishConfig(); return
     }
     if (update.sessionUpdate === 'available_commands_update') {
-      this.state.set({ commands: (update.availableCommands ?? []).map((command) => ({ name: command.name, description: command.description, argumentHint: command.input?.hint ?? null, kind: command.kind === 'skill' ? 'skill' : 'command' })) }); return
+      // The extension's mode command is Antumi's to send: picked by hand, the mode would change behind the chat's back.
+      const own = (name: string) => CHAT_PERMISSION_MODES.some((mode) => { const value = this.dialect.modes[mode]; return value !== undefined && Boolean(this.dialect.modeCommand?.(value).startsWith(`/${name} `)) })
+      this.state.set({ commands: (update.availableCommands ?? []).filter((command) => !own(command.name)).map((command) => ({ name: command.name, description: command.description, argumentHint: command.input?.hint ?? null, kind: command.kind === 'skill' ? 'skill' : 'command' })) }); return
     }
     // Compactions past are replayed too, before the session is set up.
     if (update.sessionUpdate === 'session_info_update') {
@@ -1214,7 +1332,7 @@ export class AcpDriver implements ChatDriver {
           this.items.put({ id: itemId, kind: 'approval', requestId: id, tool: name, title: tool.title ?? target ?? `${this.name} 文件修改`, detail: target ? `只读模式，Antumi 已拒绝修改 ${target}` : '只读模式，Antumi 已拒绝修改文件', toolItemId: tool.toolCallId ? `tool:${tool.toolCallId}` : null, decisions: ['allow', 'deny'], resolution: 'denied' }, at)
           return
         }
-        const fenced = referencePathIn(this.options.references ?? [], writePaths)
+        const fenced = referencePathIn(this.options.references ?? [], writePaths, this.options.cwd)
         if (fenced) {
           this.owed.set(id, result(frame.id, { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } }))
           this.items.put({ id: itemId, kind: 'approval', requestId: id, tool: name, title: tool.title ?? fenced, detail: `参考项目只读，Antumi 已拒绝修改 ${fenced}`, toolItemId: tool.toolCallId ? `tool:${tool.toolCallId}` : null, decisions: ['allow', 'deny'], resolution: 'denied' }, at)
@@ -1248,14 +1366,22 @@ export class AcpDriver implements ChatDriver {
         return
       }
     } else if (frame.method === FORM) {
+      const approval = this.dialect.formApproval?.(frame.params)
+      if (approval) {
+        const itemId = `a:${id}`
+        this.pending.set(id, { rawId: frame.id, itemId, kind: 'formApproval', form: approval })
+        this.items.put({ id: itemId, kind: 'approval', requestId: id, tool: approval.tool, title: approval.title, detail: approval.detail, toolItemId: null, decisions: approval.allowForSession ? ['allow', 'allowForSession', 'deny'] : ['allow', 'deny'], resolution: null }, at)
+        return
+      }
       const form = FormQuestion.safeParse(frame.params)
       const fields = form.success ? Object.entries(form.data.requestedSchema.properties).flatMap(([field, schema]) => {
         const many = schema.items?.anyOf ?? schema.items?.oneOf
-        const choices = schema.oneOf ?? many
+        const choices = schema.oneOf ?? many ?? schema.enum?.map((value) => ({ const: value, title: value }))
         return choices?.length ? [{ field, schema, choices, many: many !== undefined }] : []
       }) : []
       // The form's message is the question where it asks one; asking several, each field says its own.
-      const questions = fields.map(({ field, schema, choices, many }) => ({ id: field, header: schema.title ?? '', question: fields.length > 1 ? schema.description ?? schema.title ?? form.data?.message ?? '' : form.data?.message ?? '', options: choices.map((choice) => ({ id: choice.const, label: choice.title ?? choice.const, description: null })), multiSelect: many }))
+      const titled = this.dialect.formFieldTitles === true
+      const questions = fields.map(({ field, schema, choices, many }) => ({ id: field, header: titled ? '' : schema.title ?? '', question: titled ? schema.title ?? schema.description ?? form.data?.message ?? '' : fields.length > 1 ? schema.description ?? schema.title ?? form.data?.message ?? '' : form.data?.message ?? '', options: choices.map((choice) => ({ id: choice.const, label: choice.title ?? choice.const, description: null })), multiSelect: many }))
       if (questions.length) {
         const itemId = `q:${id}`
         this.pending.set(id, { rawId: frame.id, itemId, kind: 'formQuestion', multiple: new Set(questions.filter((question) => question.multiSelect).map((question) => question.id)) })
@@ -1340,15 +1466,19 @@ export class AcpDriver implements ChatDriver {
     for (const item of this.items.list()) if ((item.kind === 'assistant' || item.kind === 'reasoning') && item.streaming) this.items.put({ ...item, streaming: false }, at)
     this.items.settleTools(state === 'failed' ? 'failed' : 'interrupted', at)
     this.items.put({ id: `turn:${turn.ref}`, kind: 'turn', state, error, durationMs: at - turn.began, ...used }, at)
+    const limit = state === 'failed' && error ? this.dialect.usageLimit?.(error) ?? null : null
+    if (limit) this.items.usageLimit(`turn:${turn.ref}`, { message: error, resetsAt: limit.resetsAt }, at)
     if (turn.text) this.messages.push({ role: 'assistant', text: turn.text, eventKey: `chat:${turn.ref}:assistant`, complete: state === 'completed' })
+    if (state === 'completed' && turn.plan && turn.text.trim()) this.offerPlan(turn.ref, turn.text.trim(), at)
     this.queue.turnEnded(state)
     this.state.endTurn()
     this.turn = null
   }
 }
 
-// What an error says beyond its JSON-RPC title ("Invalid params"): Cursor puts the reason in data.message.
+// What an error says beyond its JSON-RPC title ("Invalid params"): Cursor puts the reason in
+// data.message, omp in data.details.
 function errorDetail(data: unknown): string | null {
-  const message = z.looseObject({ message: z.string() }).safeParse(data).data?.message.trim()
-  return message || null
+  const said = z.looseObject({ message: z.string().optional(), details: z.string().optional() }).safeParse(data).data
+  return said?.message?.trim() || said?.details?.trim() || null
 }

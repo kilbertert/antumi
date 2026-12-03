@@ -38,6 +38,15 @@ it('remembers the release already introduced after restarting', async () => {
   expect(usePreferences.getState().releaseNotesVersion).toBe('0.22.0-beta.3')
 })
 
+it('remembers ignored Agent releases by backend after restarting', async () => {
+  const ignored = { local: { codex: '0.173.0' }, 'ssh:dev@box': { pi: '1.7.0' } }
+  const { setPreference } = await import('./preferences')
+  setPreference('ignoredAgentUpdates', ignored)
+  vi.resetModules()
+  const { usePreferences } = await import('./preferences')
+  expect(usePreferences.getState().ignoredAgentUpdates).toEqual(ignored)
+})
+
 it('remembers a provider per agent, including native configuration and unavailable provider IDs', async () => {
   storage.set('antumi.preferences', JSON.stringify({ defaultProviders: { claude: 'gateway-123', codex: null } }))
   const { usePreferences, setPreference } = await import('./preferences')

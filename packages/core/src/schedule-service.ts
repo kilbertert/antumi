@@ -48,7 +48,7 @@ const KEEP_SETTLED = 50
 // was wrong, so the next waits a while rather than trying every minute.
 const RELIMIT_MS = 2 * 60_000
 // Refusals that another try may get past: the agent is busy, or the daemon is not back yet.
-const TRANSIENT = new Set(['chat-busy', 'conversation-running', 'daemon-unavailable'])
+const TRANSIENT = new Set(['chat-busy', 'branch-switch-busy', 'conversation-running', 'daemon-unavailable'])
 
 const SELECT = `SELECT id, target, title, agent, not_before AS notBefore, check_at AS checkAt, resets_at AS resetsAt,
   held_by AS heldBy, position, status, conversation_id AS conversationId, attempts, error, created_at AS createdAt, settled_at AS settledAt,

@@ -1,11 +1,13 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { AGENT_KINDS, ChatItem as ProtocolChatItem, agentDescriptor, appendChatText as protocolAppend, mergeChatItems as protocolMerge, prependChatItems as protocolPrepend, replaceChatStage as protocolReplace } from '@antumi/protocol'
-import { appendChatText, chatItemKey, mergeChatItems, openRequest, parseChatItems, prependChatItems, replaceChatStage } from '../entry/src/main/ets/model/chat'
+import { AGENT_KINDS, ChatItem as ProtocolChatItem, Conversation as ProtocolConversation, agentDescriptor, waitingCount as protocolWaitingCount, appendChatText as protocolAppend, mergeChatItems as protocolMerge, prependChatItems as protocolPrepend, replaceChatStage as protocolReplace } from '@antumi/protocol'
+import { appendChatText, chatItemKey, latestState, mergeChatItems, openRequest, parseCachedChatItem, parseChatItems, prependChatItems, replaceChatStage, shownOptions } from '../entry/src/main/ets/model/chat'
 import { chatRows } from '../entry/src/main/ets/model/chat-rows'
 import { diffCounts, modeName, runSummary, toolLabel, toolStatus, turnText, usageLimitText } from '../entry/src/main/ets/model/chat-text'
 import { backgroundCount, backgroundLabel, backgroundWork, bareCommand, canStop, limitText } from '../entry/src/main/ets/model/background'
 import { checklistDone, checklistOpen, currentStep, doneTodoCount, openTodoCount, parseTodoGroups, todoGroupDone, todoView } from '../entry/src/main/ets/model/todos'
-import { listed, parseConversation, where } from '../entry/src/main/ets/model/conversation'
+import { listed, parseCachedConversation, parseConversation, waitingCount, where } from '../entry/src/main/ets/model/conversation'
+import { parseJson } from '../entry/src/main/ets/link/json'
+import type { JsonRecord } from '../entry/src/main/ets/link/json'
 import { useResourceWords } from './words'
 
 // The HarmonyOS app reads chat items without zod; what it keeps must match protocol's own rules.
@@ -137,5 +139,175 @@ describe('the HarmonyOS chat model', () => {
     expect(listed({ ...waiting, parentId: 'p' })).toBe(true)
     expect(parseConversation({ ...base, chat: { turn: 'dancing' } })!.turn).toBe('idle')
     expect(parseConversation({ title: 'no id' })).toBeNull()
+  })
+
+  it('counts for the app icon what the computer\'s pushes count', () => {
+    const base = { title: 't', titleLocked: false, agent: 'claude', workspacePath: '/w', projectPaths: ['/w'], managedWorkspace: false, sessionId: 's', createdAt: 1, updatedAt: 5 }
+    const question = (requestId: string, async = false) => ({ requestId, kind: 'question', tool: null, title: 'Which?', decisions: [], open: 1, ...(async ? { async: true } : {}) })
+    const id = (n: number) => `${n}${n}${n}${n}${n}${n}${n}${n}-${n}${n}${n}${n}-4${n}${n}${n}-8${n}${n}${n}-${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}`
+    const all: JsonRecord[] = [
+      { ...base, id: id(1), chat: { turn: 'awaiting', request: question('a') } },
+      { ...base, id: id(2), chat: { turn: 'idle', request: question('b', true) } },
+      { ...base, id: id(3), chat: { turn: 'running', request: null } },
+      { ...base, id: id(4), chat: { turn: 'idle', request: null } },
+      { ...base, id: id(5), parentConversationId: id(1), chat: { turn: 'awaiting', request: question('c') } },
+      { ...base, id: id(6), helperOf: id(1), chat: { turn: 'awaiting', request: question('d') } },
+      { ...base, id: id(7), archivedAt: 3, chat: { turn: 'awaiting', request: question('e') } },
+      { ...base, id: id(8), sessionId: null, chat: { turn: 'awaiting', request: question('f') } }
+    ]
+    const phone = all.map((each) => parseConversation(each)!)
+    expect(waitingCount(phone)).toBe(3)
+    expect(waitingCount(phone)).toBe(protocolWaitingCount(all.map((each) => ProtocolConversation.parse(each))))
+  })
+
+  it('shows the options a stopped agent starts with next, as the desktop does', () => {
+    const base = { id: 'c', title: 't', agent: 'claude', projectPaths: [], sessionId: null, updatedAt: 5 }
+    const stage = latestState(parseChatItems([{ ...at, id: 'state', kind: 'state', permissionMode: 'default', permissionModes: ['default', 'plan'], model: 'opus',
+      models: [{ id: 'opus', label: 'Opus', description: null, efforts: ['high', 'max'] }, { id: 'sonnet', label: 'Sonnet', description: null, efforts: [] }],
+      effort: 'max', queue: [], context: null, activity: null }]))!
+    const next = (conversation: Record<string, unknown>) => {
+      const read = parseConversation({ ...base, ...conversation })!
+      return shownOptions(stage, { running: read.sessionId !== null, permissionMode: read.permissionMode, model: read.nextModel, effort: read.nextEffort })
+    }
+    // Stopped, a model picked on the phone is the one shown; its effort is its own default until one is picked.
+    expect(next({ chatOptions: { permissionMode: 'plan', model: 'sonnet', effort: null } })).toEqual({ permissionMode: 'plan', model: 'sonnet', effort: null })
+    expect(next({ chatOptions: { permissionMode: null, model: 'opus', effort: 'high' } })).toEqual({ permissionMode: 'default', model: 'opus', effort: 'high' })
+    // Nothing picked since: as the last stage left it. An older core sends no choices at all.
+    expect(next({ chatOptions: { permissionMode: null, model: null, effort: null } })).toEqual({ permissionMode: 'default', model: 'opus', effort: 'max' })
+    expect(next({})).toEqual({ permissionMode: 'default', model: 'opus', effort: 'max' })
+    // Running, the agent's own report wins.
+    expect(next({ sessionId: 's', chatOptions: { permissionMode: 'plan', model: 'sonnet', effort: null } })).toEqual({ permissionMode: 'default', model: 'opus', effort: 'max' })
+  })
+
+  it('round-trips cached conversations and every chat item kind, filling missing fields and dropping corrupt ones', () => {
+    const roundTrip = <T>(value: T) => parseJson(JSON.stringify(value))
+    const fullConversation = parseConversation({
+      id: 'c1',
+      title: 'Fix cache',
+      agent: 'claude',
+      projectPaths: ['/repo/a', '/repo/b'],
+      sessionId: 'sess-1',
+      updatedAt: 1234,
+      chat: {
+        turn: 'awaiting',
+        betweenTurns: true,
+        doing: { title: 'Running tests' },
+        request: { requestId: 'req-1', kind: 'approval', tool: 'Bash', title: 'pnpm test', decisions: ['allow', 'deny'], async: true }
+      },
+      lastExit: { code: 2 },
+      archivedAt: 99,
+      helperOf: 'parent-helper',
+      parentConversationId: 'parent-1',
+      delegation: { open: 3 },
+      context: { used: 4200, window: 200000 },
+      modelProvider: 'custom-provider',
+      starting: true,
+      providerChangePending: true,
+      taskId: 'task-1',
+      chatOptions: { permissionMode: 'plan', model: 'opus', effort: 'high' }
+    })!
+    expect(parseCachedConversation(roundTrip(fullConversation))).toEqual(fullConversation)
+
+    // Minimal conversation from an older cache gets safe defaults for all newer fields.
+    expect(parseCachedConversation({ id: 'old-c', agent: 'codex', turn: 'bogus' })).toEqual({
+      id: 'old-c',
+      title: '',
+      agent: 'codex',
+      projectPaths: [],
+      sessionId: null,
+      updatedAt: 0,
+      turn: null,
+      betweenTurns: false,
+      doing: null,
+      request: null,
+      lastExitCode: null,
+      archived: false,
+      helper: false,
+      parentId: null,
+      delegationOpen: 0,
+      contextUsed: null,
+      contextWindow: null,
+      modelProvider: null,
+      managed: false,
+      starting: false,
+      providerChangePending: false,
+      taskId: null,
+      permissionMode: null,
+      nextModel: null,
+      nextEffort: null
+    })
+    expect(parseCachedConversation({ id: 'no-agent' })).toBeNull()
+    expect(parseCachedConversation({ agent: 'claude' })).toBeNull()
+    expect(parseCachedConversation({ id: '', agent: 'claude' })).toBeNull()
+    expect(parseCachedConversation({ id: 'c', agent: '' })).toBeNull()
+    expect(parseCachedConversation('not-an-object')).toBeNull()
+
+    const fullItems = parseChatItems([
+      { ...at, id: 'u', kind: 'user', text: 'hello', images: [{ id: 'img-1.png', width: 640, height: 480 }], delivery: 'submitted' },
+      { ...at, id: 'a', kind: 'assistant', text: 'world', streaming: true },
+      { ...at, id: 'r', kind: 'reasoning', text: 'thinking', streaming: true },
+      {
+        ...at, id: 't', kind: 'tool', name: 'Bash', title: 'run build', description: 'Build app', input: 'pnpm build', output: 'ok',
+        status: 'running', execution: { status: 'failed', exitCode: 1 }, background: true, backgroundLimitMs: 30000, stoppable: true,
+        stopReason: 'timeout', diffs: [{ path: 'a.ts', change: 'update', patch: '-1\n+2' }], images: [{ id: 'img-2.png', width: 100, height: 50 }],
+        display: { name: 'Build', server: 'ci' }
+      },
+      {
+        ...at, id: 'ap', kind: 'approval', requestId: 'req-a', tool: 'Bash', title: 'rm', detail: 'rm -rf dist', reason: 'cleanup',
+        decisions: ['allow', 'allowForSession', 'deny'], choices: [{ id: 'c1', label: 'Allow', decision: 'allow' }],
+        resolution: 'allowed', runModes: ['default', 'plan']
+      },
+      {
+        ...at, id: 'q', kind: 'question', requestId: 'req-q', resolution: 'answered', async: true,
+        questions: [{ id: 'q1', header: 'Pick', question: 'Which?', multiSelect: true, options: [{ id: 'o1', label: 'A', description: 'First' }] }]
+      },
+      {
+        ...at, id: 'tu', kind: 'turn', state: 'failed', error: 'timeout', durationMs: 5000,
+        usage: { input: 100, output: 50, total: 150 }, resumed: true, resumedBy: 'user'
+      },
+      { ...at, id: 'n', kind: 'notice', level: 'warning', text: 'retrying', action: { kind: 'retryTurn', stop: true } },
+      {
+        ...at, id: 'ul', kind: 'usageLimit', message: 'limit hit', status: 'waiting',
+        resetsAt: 1000, autoContinue: true, continueAt: 2000, continuedAt: 3000
+      },
+      { ...at, id: 'td', kind: 'todos', todos: [{ content: 'Ship', status: 'in_progress', activeForm: 'Shipping' }] },
+      {
+        ...at, id: 'st', kind: 'state', permissionMode: 'plan', permissionModes: ['default', 'plan'], model: 'opus',
+        models: [{ id: 'opus', label: 'Opus', description: 'Best', efforts: ['high', 'max'] }], effort: 'high',
+        context: { used: 10, window: 100 }, activity: 'thinking',
+        queue: [{ ref: 'q1', text: 'next', held: true, images: [{ id: 'img-3.png', width: 10, height: 10 }] }],
+        steerable: true, todos: [{ content: 'Step 1', status: 'completed', activeForm: null }],
+        commands: [{ name: 'review', description: 'Review diff', argumentHint: '<pr>', kind: 'skill' }]
+      }
+    ])
+    for (const item of fullItems) {
+      expect(parseCachedChatItem(roundTrip(item)), `cached ${item.kind}`).toEqual(item)
+    }
+
+    // Older cached items missing newly added fields fill defaults instead of leaving undefined.
+    const oldState = parseCachedChatItem({ id: 'st-old', stageId: STAGE, kind: 'state', state: { permissionMode: 'default' } })!
+    expect(oldState.state).toEqual({
+      permissionMode: 'default', permissionModes: [], model: null, models: [], effort: null,
+      contextUsed: null, contextWindow: null, activity: null, queue: [], steerable: false, todos: [], commands: []
+    })
+    const oldTool = parseCachedChatItem({ id: 't-old', stageId: STAGE, kind: 'tool', tool: { name: 'Read', status: 'weird', execution: 'weird' } })!
+    expect(oldTool.tool).toEqual({
+      name: 'Read', title: '', description: null, input: null, output: null, status: 'done',
+      execution: null, exitCode: null, background: false, backgroundLimitMs: null, stoppable: false,
+      stopReason: null, diffs: [], images: [], displayName: null, displayServer: null
+    })
+
+    // Unknown kinds, empty identifiers, or missing required payloads are dropped.
+    expect(parseCachedChatItem({ id: 'bad1', stageId: STAGE, kind: 'hologram' })).toBeNull()
+    expect(parseCachedChatItem({ id: '', stageId: STAGE, kind: 'user', text: 'hi' })).toBeNull()
+    expect(parseCachedChatItem({ id: 'u', stageId: '', kind: 'user', text: 'hi' })).toBeNull()
+    expect(parseCachedChatItem({ id: 'bad2', stageId: STAGE, kind: 'tool', tool: null })).toBeNull()
+    expect(parseCachedChatItem({ id: 'bad3', stageId: STAGE, kind: 'approval', approval: { tool: 'Bash' } })).toBeNull()
+    expect(parseCachedChatItem({ id: 'bad4', stageId: STAGE, kind: 'question', question: null })).toBeNull()
+    expect(parseCachedChatItem({ id: 'bad5', stageId: STAGE, kind: 'turn' })).toBeNull()
+    expect(parseCachedChatItem({ id: 'bad6', stageId: STAGE, kind: 'notice' })).toBeNull()
+    expect(parseCachedChatItem({ id: 'bad7', stageId: STAGE, kind: 'usageLimit' })).toBeNull()
+    expect(parseCachedChatItem({ id: 'bad8', stageId: STAGE, kind: 'state' })).toBeNull()
+    expect(parseCachedChatItem({ id: 'no-stage', kind: 'user', text: 'hi' })).toBeNull()
   })
 })

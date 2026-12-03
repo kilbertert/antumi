@@ -198,7 +198,8 @@ it('forks instead, saying why, where the message cannot be placed in its session
   const source = await twoTurns()
   kept.set('ses_1', [{ id: 'msg_001', text: 'something else' }, { id: 'msg_003', text: 'and another' }])
   const second = userItem(source, 'second')
-  expect(await service.rewindCheck(source, second.stageId, second.id)).toEqual({ inPlace: false, reason: '没能在 OpenCode 的会话里对上这条消息', files: false, preview: null })
+  // OpenCode forks its session only whole, which holds what came after the message.
+  expect(await service.rewindCheck(source, second.stageId, second.id)).toEqual({ inPlace: false, reason: '没能在 OpenCode 的会话里对上这条消息', files: false, preview: null, forkHandoff: true })
   await expect(service.rewind(source, second.stageId, second.id, 'again')).rejects.toMatchObject({ reason: 'rewind-unsupported' })
   expect(userTexts(source)).toEqual(['first', 'second'])
   expect(api.mock.calls.some(([method]) => method === 'POST')).toBe(false)

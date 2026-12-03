@@ -234,11 +234,13 @@ claude -p --verbose --output-format stream-json --input-format stream-json --inc
 
 - 启动前核对 CLI 至少为 0.160.1；不认识的版本或配置直接拒绝启动（`--strict-config`）。普通 Codex 会话不受此版本检查影响。
 - `features.shell_tool=false`、`unified_exec=false`，同时关闭本地图片查看、浏览器、电脑操作、图片生成、子智能体、记忆、目标、code mode、插件、Apps 和 hooks；禁用 web search、宿主技能发现和 `AGENTS.md` 读取。命令行只配置 Antumi 的 channel MCP，`enabled_tools` 是登记表里的工具。
+- code mode 关闭，但保留它的宿主（`code_mode_host`）：0.172 起 gpt-6.2-astra 等模型标为 code-mode-only，只能写 JS 交给 `exec`、在宿主里调工具，关掉宿主就读不了项目。宿主里的 `tools` 只有上面开放的工具，没有 `exec_command`；`apply_patch` 因为 `environments: []` 没有执行环境，写不了文件；JS 跑在没有 Node、文件系统和网络的 V8 隔离环境里。普通模型拿到的工具列表不变。
+- Antumi 的 MCP 设 `default_tools_approval_mode="approve"`：`task_create` 不是只读工具，Codex 默认要人批准，而 `approval_policy="never"` 下批准请求会直接被拒。渠道里没人能批准，由 core 把关（只开放 `enabled_tools`、只读授权项目、建任务要看「允许创建任务」和项目名），和 Claude 的 `--allowedTools`、Pi 的 `--tools` 一样预先批准这份清单。
 - 每个 stage 的 `CODEX_HOME`、`HOME`（Windows 还有 `USERPROFILE`）都是私有启动目录。账号来源只共享 `auth.json`，硬链接让凭据刷新仍写回选中账号；跨卷时用文件链接，无法建立链接就拒绝启动。模型服务商仍走普通的服务商启动配置，不需要账号凭据。用户的配置、MCP、插件、技能和其他会话均不带入。
 - `sessions` 只链接到当前会话自己的持久目录，因此重启可继续原线程；启动目录随 stage 清理，历史随会话清理。Codex 自带的固定系统技能说明可能仍被注入，但没有读取技能或执行其指令的本机工具。
 - 线程新建和恢复都使用 channel 的完整 `baseInstructions`，清空额外 developer instructions，并强制 `approvalPolicy: never`、只读沙箱；新线程和每次 `turn/start` 都带 `environments: []`。图片由宿主传入 `localImage` 后直接转成模型图片内容，不开放本地图片读取工具。
 - 不请求 `skills/list`，不提供或执行斜杠命令。Codex 仍列出 `request_user_input`（普通模式下不可用，core 也会拒绝提问）和 MCP 资源读取入口（仅能访问此 channel MCP，它不提供资源）；它们不能读本机文件或增加服务器。
-- `codex-lockdown-live.test.ts` 用真实 CLI、本地模拟 Responses 服务和真实 channel MCP handler / 项目工具，验证工具清单、强行调用 shell / 本地图片工具被拒、项目读取、越界拒绝、图片输入及跨进程恢复。设 `ANTUMI_LIVE_CODEX_LOCKDOWN=1` 才运行，不使用真实账号或付费模型。
+- `codex-lockdown-live.test.ts` 用真实 CLI、本地模拟 Responses 服务和真实 channel MCP handler / 项目工具，验证工具清单、强行调用 shell / 本地图片工具被拒、项目读取、越界拒绝、图片输入及跨进程恢复；另对普通模型（gpt-6）和 code-mode-only 模型（gpt-6.2-astra）各跑一次读项目加建任务，确认无需批准、宿主可用，且宿主里没有 shell、写不了文件。设 `ANTUMI_LIVE_CODEX_LOCKDOWN=1` 才运行，不使用真实账号或付费模型。
 
 **Pi 的锁死运行**（`pi-command.ts`、`pi-extension.ts`、`pi-lockdown.ts`、`pi-rpc.ts`）：
 
@@ -441,7 +443,7 @@ claude -p --verbose --output-format stream-json --input-format stream-json --inc
 | | 状态 |
 |---|---|
 | 锁死的 Claude Code | 用真的 CLI 验证过（`lockdown-live.test.ts`，2026-11-15） |
-| 锁死的 Codex | 用真的 CLI 0.160.1 和本地模拟模型验证过（`codex-lockdown-live.test.ts`，2026-11-15），尚未用 Codex 在真实平台提问联调 |
+| 锁死的 Codex | 用真的 CLI 0.160.1 和本地模拟模型验证过（`codex-lockdown-live.test.ts`，2026-11-15），0.160.1 和 0.172.0 上的读项目、建任务和 code-mode-only 模型于 2026-12-01 验证，尚未用 Codex 在真实平台提问联调 |
 | 锁死的 Pi | 用真的 CLI 1.3.0 和本地模拟模型验证过（`pi-lockdown-live.test.ts`，2026-11-15），尚未用 Pi 在真实平台提问联调 |
 | 网关子进程 | 从源码 fork 起来，用假 token 连真的 Slack API，得到 `invalid_auth` 并显示在界面上 |
 | 桌面端「聊天平台」区块 | 在一次性的测试实例里用界面添加、保存、看到失败状态 |

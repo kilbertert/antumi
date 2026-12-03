@@ -7,11 +7,13 @@ import { App } from './App'
 import { startAppearance } from './appearance'
 import { startBackgroundRest } from './background-rest'
 import { startCodeFont } from './code-font'
+import { startCloseBehavior } from './close-behavior'
 import { followRequestPopup, RequestPopup } from './components/RequestPopup'
 import { startCoreConnection, useCore } from './core-store'
 import { startPanelWindowHost } from './panel-window-host'
 import { startPanelWindowPage, thisPanelKind } from './panel-window-page'
 import { PanelWindow } from './components/PanelWindow'
+import { CloseConfirmDialog } from './components/CloseConfirmDialog'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ContactAuthorDialog } from './components/ContactAuthor'
 import { WindowErrorBoundary } from './components/WindowErrorBoundary'
@@ -62,6 +64,7 @@ if (popup) {
   startInboxSeen()
   startDisabledAgentsMirror()
   startPanelWindowHost()
+  startCloseBehavior()
 }
 
 const root = document.getElementById('root')
@@ -73,6 +76,7 @@ createRoot(root).render(
     <WindowErrorBoundary>
       {settingsPreview ? <div className="app"><SettingsPage /></div> : popup ? <RequestPopup /> : panelKind ? <PanelWindow kind={panelKind} /> : <App />}
       <ConfirmDialog />
+      <CloseConfirmDialog />
       <ServerFolderDialog />
     </WindowErrorBoundary>
     <ContactAuthorDialog />

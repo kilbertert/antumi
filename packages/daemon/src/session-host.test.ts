@@ -174,6 +174,52 @@ describe('pipe sessions', () => {
   })
 })
 
+describe('processes under a conversation\'s agent', () => {
+  it('takes what the agent started and refuses what left its tree or is another\'s', async () => {
+    const { host, until, stdout, exited } = pipeHost()
+    const owner = 'conversation:11111111-1111-4111-8111-111111111111'
+    // The agent starts a server of its own, and a background service that leaves its tree, as
+    // \`opencode service start\` does: through a process that exits once it has started it.
+    const script = [
+      "const { spawn } = require('node:child_process')",
+      "const keep = ['-e', 'setTimeout(() => {}, 15000)']",
+      "const server = spawn(process.execPath, keep, { stdio: 'ignore' })",
+      "const starter = spawn(process.execPath, ['-e', \"const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { detached: true, stdio: 'ignore' }); c.unref(); process.stdout.write(String(c.pid))\"], { stdio: ['ignore', 'pipe', 'ignore'] })",
+      "let service = ''",
+      "starter.stdout.on('data', (d) => { service += d })",
+      "starter.on('exit', () => process.stdout.write(JSON.stringify({ server: server.pid, service: Number(service) })))",
+      "setTimeout(() => {}, 15000)"
+    ].join('\n')
+    const agent = host.handlers.spawnPipe({ command: process.execPath, args: ['-e', script], cwd: process.cwd(), env: { ANTUMI_OWNER: owner } }).sessionId
+    let started: { server: number; service: number } | null = null
+    try {
+      await until(() => stdout(agent).length > 0, 10_000)
+      started = JSON.parse(stdout(agent).map((event) => event.data).join(''))
+      if (!started) throw new Error('no pids')
+      expect(await host.handlers.processUnder({ pid: started.server, owner })).toEqual({ under: true })
+      expect(await host.handlers.processUnder({ pid: started.service, owner })).toEqual({ under: false })
+      expect(await host.handlers.processUnder({ pid: started.server, owner: 'conversation:22222222-2222-4222-8222-222222222222' })).toEqual({ under: false })
+      expect(await host.handlers.processUnder({ pid: process.pid, owner })).toEqual({ under: false })
+      host.handlers.kill({ sessionId: agent })
+      await until(() => exited(agent), 8000)
+      // Once the agent has gone, nothing is under it.
+      expect(await host.handlers.processUnder({ pid: started.server, owner })).toEqual({ under: false })
+    } finally {
+      if (!exited(agent)) host.handlers.kill({ sessionId: agent, force: true })
+      for (const pid of started ? [started.server, started.service] : []) {
+        try { process.kill(pid) } catch { /* already gone */ }
+      }
+    }
+  }, 30_000)
+
+  it('reads no process table when the conversation has no running agent', async () => {
+    const processes = vi.fn(async () => [])
+    const host = createSessionHost(() => {}, undefined, undefined, processes)
+    expect(await host.handlers.processUnder({ pid: process.pid, owner: 'conversation:11111111-1111-4111-8111-111111111111' })).toEqual({ under: false })
+    expect(processes).not.toHaveBeenCalled()
+  })
+})
+
 describe('retiring for an update', () => {
   it('says what it is, refuses while anything runs, and leaves once nothing does', async () => {
     const leave = vi.fn()

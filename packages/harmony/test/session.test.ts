@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentUsage, ChatItem, Conversation, Environment, ModelProvider, RpcParams, Task, TodoGroup } from '@antumi/protocol'
 import type { RpcHandlers } from '../../core/src/rpc-server'
 import { Rejection } from '../../core/src/rejection'
-import { Session, type SessionStore } from '../entry/src/main/ets/session/session'
+import { Session, readCache, type SessionStore } from '../entry/src/main/ets/session/session'
 import { conversationWaiting, listed } from '../entry/src/main/ets/model/conversation'
 import { latestState, openRequest } from '../entry/src/main/ets/model/chat'
 import { percentText, providerServes, resetText, tightestWindow, usedText } from '../entry/src/main/ets/model/usage'
@@ -231,7 +231,7 @@ describe('the HarmonyOS app\'s session against the real gateway', () => {
         return task({ ...tasks[0]!, status: 'abandoned' })
       },
       'conversations.sendQueued': (params) => {
-        steps.push(`sendQueued ${params.ref}`)
+        steps.push(`sendQueued ${params.ref}${params.now ? ' now' : ''}`)
         return { ok: true }
       },
       'attachments.begin': ({ size }) => {
@@ -517,6 +517,7 @@ describe('the HarmonyOS app\'s session against the real gateway', () => {
     expect(startMode(dependent, phone.tasks)).toBe('plan')
     expect(startBlocker({ ...dependent, conversationId: ID }, phone.tasks)).toBe('planning')
     expect(startBlocker({ ...first, repos: [] }, phone.tasks)).toBe('missing-repo')
+    expect(startBlocker({ ...first, sourceInvestigationOnly: true }, phone.tasks)).toBe('missing-repo')
     expect(canMarkDone(phone.tasks.get('task-2')!)).toBe(true)
     expect(canCancel({ ...first, status: 'done' })).toBe(false)
     expect(await phone.startTask('task-1', 'acceptEdits')).toMatchObject({ status: 'running', conversationId: ID })
@@ -550,6 +551,13 @@ describe('the HarmonyOS app\'s session against the real gateway', () => {
     expect(phone.chatItems(ID).at(-1)?.images).toEqual([image])
     await phone.releaseQueued(ID, 'queued-ref')
     expect(steps).toContain('sendQueued queued-ref')
+    // 「立刻插入」: a new message into the running turn, and a waiting one taken out of the queue into it.
+    phone.submit(ID, 'also check the cookie', [], true)
+    await until(() => (sent.length === 2 ? true : undefined))
+    expect(sent[1]).toMatchObject({ id: ID, text: 'also check the cookie', steer: true })
+    expect(sent[1]!.queue).toBeUndefined()
+    await phone.insertQueued(ID, 'queued-ref')
+    expect(steps).toContain('sendQueued queued-ref now')
   })
 
   it('keeps the list and the chats opened lately for reading offline, and drops them when forgotten', async () => {
@@ -570,6 +578,73 @@ describe('the HarmonyOS app\'s session against the real gateway', () => {
     offline.forget(key)
     expect(store.files.has(`file:cache-${key.slice(0, 43)}.json`)).toBe(false)
     // The suite's own computer is closed above; start another for afterEach to close.
+    computer = await startComputer({})
+  })
+
+  it('re-validates cached conversations and chats on offline boot, filling missing fields and skipping corrupt entries', async () => {
+    expect(readCache('not json')).toBeNull()
+    expect(readCache(JSON.stringify({ v: 2, conversations: [], chats: [] }))).toBeNull()
+    expect(readCache(JSON.stringify({ v: 1, conversations: {}, chats: [] }))).toBeNull()
+    expect(readCache(JSON.stringify({ v: 1, conversations: [], chats: {} }))).toBeNull()
+
+    const deduped = readCache(JSON.stringify({
+      v: 1,
+      conversations: [
+        { id: ID, title: 'Older', agent: 'claude' },
+        { id: ID, title: 'Newer', agent: 'claude' }
+      ],
+      chats: [
+        { id: '', items: [] },
+        { id: ID, items: [{ id: 'u1', stageId: STAGE, kind: 'user', text: 'first' }] },
+        { id: ID, items: [{ id: 'u2', stageId: STAGE, kind: 'user', text: 'second' }] }
+      ]
+    }))
+    expect(deduped?.conversations.map((item) => [item.id, item.title])).toEqual([[ID, 'Newer']])
+    expect(deduped?.chats.map((chat) => [chat.id, chat.items.map((item) => item.id)])).toEqual([[ID, ['u2']]])
+
+    const store = new MemoryStore()
+    const phone = session(store)
+    await paired(phone)
+    const key = phone.current!
+    phone.close()
+    await computer.close()
+
+    // Overwrite the cache file with an older build's shape mixed with corrupt entries.
+    store.writeFile(`cache-${key.slice(0, 43)}.json`, JSON.stringify({
+      v: 1,
+      conversations: [
+        { id: ID, title: 'Legacy cached chat', agent: 'claude' },
+        { title: 'missing id and agent' },
+        42
+      ],
+      chats: [
+        'not-a-chat',
+        { id: 'no-items', items: 'bad' },
+        {
+          id: ID,
+          items: [
+            { id: 'u1', stageId: STAGE, kind: 'user', text: 'saved offline' },
+            { id: 'bad-tool', stageId: STAGE, kind: 'tool', tool: null },
+            { id: 'unknown', stageId: STAGE, kind: 'hologram' },
+            { id: 'st1', stageId: STAGE, kind: 'state', state: { permissionMode: 'default' } }
+          ]
+        }
+      ]
+    }))
+
+    const offline = session(store)
+    await until(() => (offline.conversations.size > 0 ? true : undefined))
+    expect([...offline.conversations.keys()]).toEqual([ID])
+    expect(offline.conversations.get(ID)).toMatchObject({
+      id: ID,
+      title: 'Legacy cached chat',
+      agent: 'claude',
+      projectPaths: [],
+      permissionMode: null,
+      providerChangePending: false
+    })
+    expect(offline.chatItems(ID).map((item) => item.id)).toEqual(['u1', 'st1'])
+    expect(offline.chatItems(ID)[1]!.state).toMatchObject({ permissionMode: 'default', todos: [], commands: [], queue: [] })
     computer = await startComputer({})
   })
 
@@ -725,6 +800,56 @@ describe('the HarmonyOS app\'s session against the real gateway', () => {
     computer.server.broadcast('conversations.chatItems', { conversationId: ID, items: [{ ...running, status: 'interrupted', stopReason: 'user' }] })
     await until(() => (!phone.stoppingWork(ID, 'bg1') ? true : undefined))
     expect(backgroundWork(phone.chats.get(ID)!.items)).toEqual([])
+  })
+
+  it('looks up what @ and / offer through the gateway, only where the computer says it may', async () => {
+    const asked: string[] = []
+    const team = '44444444-4444-4444-8444-444444444444'
+    computer = await startComputer({
+      'conversations.list': () => [conversation({})],
+      'tasks.list': () => [], 'usage.list': () => [],
+      'conversations.searchFiles': ({ id, query }) => {
+        asked.push(`files ${id} ${query}`)
+        return [{ path: '/Users/me/web/src/login.ts', root: '/Users/me/web', relative: 'src/login.ts', kind: 'file' }]
+      },
+      'agentCalls.targets': ({ id }) => {
+        asked.push(`agents ${id}`)
+        return [{ profileId: null, name: 'Reviewer', description: 'reads diffs', agent: 'codex' as const, capability: null, readOnly: true, quota: { state: 'unknown' as const, window: null, stale: false } }]
+      },
+      'squadCalls.targets': ({ id }) => {
+        asked.push(`teams ${id}`)
+        const member = (id: string, capability: 'readOnly' | 'develop') => ({ id, name: id, agent: 'claude' as const, capability, role: '', model: null, effort: null, modelProvider: null, profileId: null })
+        const lead = '66666666-6666-4666-8666-666666666666'
+        const dev = '77777777-7777-4777-8777-777777777777'
+        return [{ squad: { id: team, name: 'Web', description: '', instructions: '', members: [member(lead, 'readOnly'), member(dev, 'develop')], leaderId: lead, archivedAt: null, createdAt: 1, updatedAt: 1 }, reason: null, permissionMode: null, quotas: [] }]
+      },
+      'chatCommands.list': () => {
+        asked.push('commands')
+        return [{ id: '55555555-5555-4555-8555-555555555555', name: 'review', description: 'Review', prompt: 'Review $ARGUMENTS', projectPath: null, createdAt: 1 }]
+      }
+    }, null, ['mobile-mentions', 'direct-agent-calls', 'squad-calls'])
+    const phone = session()
+    await paired(phone)
+    await until(() => (phone.status === 'online' ? true : undefined))
+    expect(phone.mentionsSupported()).toBe(true)
+    // The gateway lets an operating phone ask, and each answer arrives as core sent it.
+    const files = await phone.searchFiles(ID, 'log')
+    expect(files).toMatchObject([{ relative: 'src/login.ts', kind: 'file' }])
+    const targets = await phone.callTargets(ID)
+    expect(targets.agents).toMatchObject([{ name: 'Reviewer' }])
+    expect(targets.squads).toMatchObject([{ squad: { id: team, name: 'Web' } }])
+    expect(await phone.savedCommands()).toMatchObject([{ name: 'review' }])
+    expect(asked).toEqual([`files ${ID} log`, `agents ${ID}`, `teams ${ID}`, 'commands'])
+  })
+
+  it('asks nothing of a computer that offers phones no @ and / lookups', async () => {
+    computer = await startComputer({ 'conversations.list': () => [conversation({})], 'tasks.list': () => [], 'usage.list': () => [] })
+    const phone = session()
+    await paired(phone)
+    await until(() => (phone.status === 'online' ? true : undefined))
+    expect(phone.mentionsSupported()).toBe(false)
+    expect(await phone.searchFiles(ID, 'log')).toBeNull()
+    expect(await phone.savedCommands()).toBeNull()
   })
 
   it('tells a pairing code from anything else', async () => {

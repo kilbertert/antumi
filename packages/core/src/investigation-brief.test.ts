@@ -10,12 +10,14 @@ describe('investigationBrief', () => {
     const brief = investigationBrief(source, snapshot, [])
     expect(brief).toContain('缺什么信息就问我')
     expect(brief).toContain('到这里停下，不要修改代码')
+    expect(brief).toContain('缺陷要定位根因')
+    expect(brief).toContain('需求要看现在是怎么实现的')
   })
 
   it('hands over only the issue when automatic, leaving what to do to the prompt', () => {
     const brief = investigationBrief(source, snapshot, [], 0, true)
     expect(brief).toContain('It breaks')
-    expect(brief).not.toContain('请这样排查')
+    expect(brief).not.toContain('请这样分析')
   })
 })
 
@@ -28,10 +30,10 @@ describe('automaticInstructions', () => {
   it('explains automatic creation and the draft available after takeover', () => {
     const allowed = automaticInstructions('', true)
     expect(allowed).toContain('source_task_create')
-    expect(allowed).toContain('PR 类事项不能新建任务')
+    expect(allowed).toContain('PR 类事项只做审查')
     const refused = automaticInstructions('', false)
-    expect(refused).toContain('不允许自动新建任务')
-    expect(refused).toContain('source_task_create 提交关联任务草稿')
+    expect(refused).toContain('只有工具返回方案待确认时，才提示用户可在结论下点「开始执行」')
+    expect(refused).toContain('source_task_create 提交执行方案')
     for (const text of [allowed, refused]) expect(text).toContain('source_report')
   })
 })

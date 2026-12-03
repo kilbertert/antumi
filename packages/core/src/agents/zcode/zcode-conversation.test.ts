@@ -196,15 +196,9 @@ describe('ZCode on a model provider', () => {
 
   it('leaves a folder a process may still use when the conversation goes, until none does', async () => {
     const { id: providerId } = await providers.save(glm())
-    const request = daemon.request
-    daemon.request = async (method, params) => {
-      if (method === 'spawnPipe') throw new Rejection('daemon-unavailable', 'daemon disconnected')
-      return request(method, params)
-    }
     const created = await service.create('zcode', [root], undefined, { deferStart: true, modelProvider: providerId })
-    await expect(service.continue(created.id)).rejects.toThrow('daemon disconnected')
-    daemon.request = request
-    // The daemon started it after all: the process names the folder.
+    // A surviving process still names a launch folder that neither core nor the daemon tracks.
+    mkdirSync(launchOf(created.id, 'stage-gone'), { recursive: true })
     service.inspectLaunches = async (dirs) => new Set(dirs)
     await service.delete(created.id)
     expect(readLaunches(created.id)).toHaveLength(1)
@@ -295,11 +289,16 @@ describe('ZCode on a model provider', () => {
     daemon.request = request
     const conversationId = store.list()[0]!.id
     const owner = `conversation:${conversationId}`
+    const { at: launchFailedAt } = store.pendingLaunch(conversationId)!
     service.inspectLaunches = async () => new Set()
     // A core started afresh knows the process by the owner the daemon reports, nothing else.
     const fresh = new ConversationService(store, daemon, sessions, () => {}, projects, new AttachmentStore(path.join(root, 'attachments')))
     fresh.inspectLaunches = async () => new Set()
-    await fresh.reconcile([{ sessionId: 'pipe-1', exited: false, exitCode: null, io: 'pipe', agent: 'zcode', owner }])
+    const listed = [{ sessionId: 'pipe-1', exited: false, exitCode: null, io: 'pipe' as const, agent: 'zcode' as const, owner }]
+    // A list taken in the same millisecond cannot prove it was taken after the failed launch.
+    await fresh.reconcile(listed, launchFailedAt)
+    expect(daemon.killed).toEqual([])
+    await fresh.reconcile(listed, launchFailedAt + 1)
     expect(daemon.killed).toEqual([{ sessionId: 'pipe-1', force: true }])
     // Not one a conversation holds, nor one whose start is still under way, nor another's.
     daemon.killed.length = 0
@@ -314,11 +313,24 @@ describe('ZCode on a model provider', () => {
     expect(daemon.killed).toEqual([])
   })
 
-  it('stops a process whose stage could not be recorded', async () => {
+  it.each([true, false])('stops a process whose stage could not be recorded (exits on kill: %s)', async (exitOnKill) => {
     const { id: providerId } = await providers.save(glm())
-    vi.spyOn(store, 'attachStage').mockImplementation(() => { throw new Error('SQLITE_FULL') })
-    await expect(service.create('zcode', [root], undefined, { modelProvider: providerId })).rejects.toThrow('SQLITE_FULL')
+    const created = await service.create('zcode', [root], undefined, { modelProvider: providerId, deferStart: true })
+    vi.spyOn(store, 'attachStage').mockImplementationOnce(() => { throw new Error('SQLITE_FULL') })
+    daemon.exitOnKill = exitOnKill
+    await expect(service.continue(created.id)).rejects.toThrow('SQLITE_FULL')
     expect(daemon.killed).toEqual([{ sessionId: 'pipe-1', force: true }])
+    expect(daemon.spawns).toHaveLength(1)
+    if (!exitOnKill) {
+      expect(store.pendingLaunch(created.id)?.stage.sessionId).toBeNull()
+      await expect(service.continue(created.id)).rejects.toMatchObject({ reason: 'chat-stop-timeout' })
+      expect(daemon.spawns).toHaveLength(1)
+      expect(service.get(created.id).sessionId).toBe('pipe-1')
+      daemon.exit('pipe-1', 137)
+    }
+    await vi.waitFor(() => expect(service.stages(created.id)).toEqual([]))
+    await expect(service.continue(created.id)).resolves.toMatchObject({ sessionId: 'pipe-2' })
+    expect(daemon.spawns).toHaveLength(2)
   })
 
   it('starts nothing on a conversation being deleted', async () => {

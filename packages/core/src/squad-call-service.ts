@@ -188,6 +188,7 @@ export class SquadCallService {
       const run = this.squads.runs(task.id)[0]
       if (task.status === 'abandoned') { if (call.state !== 'cancelled') this.patch(call.id, { state: 'cancelled', version: call.version + 1 }); continue }
       if (run) {
+        if (run.state === 'running' || run.state === 'paused') this.followParent(call, run)
         if (run.state === 'cancelled') { if (call.state !== 'cancelled') this.patch(call.id, { state: 'cancelled', version: call.version + 1 }); continue }
         if (run.state === 'review' && (call.state !== 'review' || call.runId !== run.id)) {
           const outcomes = await this.outcomes(call)
@@ -226,6 +227,20 @@ export class SquadCallService {
     allowBypass = permissionMode === 'bypass' && allowBypass
     this.patch(call.id, { permissionMode, allowBypass })
     await this.squads.start(call.taskId, allowBypass, { permissionMode }, call.squad.id)
+  }
+  // The team works on in the mode its conversation is switched to, picked as when it was called.
+  // A mode set on the run itself stands until the conversation's changes again.
+  private followParent(call: SquadCall, run: SquadRun): void {
+    let parent: Conversation
+    try { parent = this.chats.get(call.parentId) } catch { return }
+    if (parent.archivedAt != null) return
+    const allowBypass = run.allowBypass && this.chats.allowsBypass(parent.id)
+    const modes = squadModes(run.squad, allowBypass)
+    const mode = ChatPermissionMode.parse(delegatedMode(parent.chatOptions?.permissionMode, allowBypass, modes))
+    if (mode === call.permissionMode || !modes.includes(mode)) return
+    this.patch(call.id, { permissionMode: mode })
+    // Not awaited: the run's chain may be busy starting a member, and calls must not wait on it.
+    void this.squads.setPermissionMode(run.id, mode).catch((error: unknown) => console.error('[antumi-core] following the calling conversation\'s mode failed', error))
   }
   private patch(id: string, fields: Partial<SquadCall>): SquadCall {
     const call = this.store.patch(id, fields); this.options.changed(call); return call

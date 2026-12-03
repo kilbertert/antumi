@@ -3,10 +3,11 @@ import { PullRequestChip } from './PullRequestChip'
 import { livePullRequests, usePullRequests } from '../pull-requests'
 import { localized, t, tr } from '../i18n'
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
-import { sourceLabel, type Conversation, type Discussion, type Task } from '@antumi/protocol'
+import { sourceLabel, type Conversation, type ConversationSearchHit, type Discussion, type Task } from '@antumi/protocol'
 import { openBeside, selectConversation, selectDiscussion, selectTask, useCore, useDiscussionsSupported, useSplitPanes, useTaskRowsSupported } from '../core-store'
 import { arrangeItems, conversationItem, discussionItem, GROUP_LIMIT, itemArchived, itemConversation, itemMatches, itemShown, shownRows, sortItems, taskItem, type ItemGroup, type ListItem } from '../conversation-list-items'
 import { isListedConversation } from '../search-palette'
+import { requestChatFind } from '../chat-find-requests'
 import { attentionSummaryMode } from '../attention-summaries'
 import { saveTaskText } from '../unsaved-edits'
 import { STATUS_LABEL } from '../labels'
@@ -29,7 +30,6 @@ import { ContextMenu, MenuCheckboxItem, MenuItem, menuPoint, MenuRadioItem, Menu
 import { AgentIcon, BoardIcon, ChatIcon, ChevronDownIcon, CloseIcon, FolderIcon, GroupChatIcon, PencilIcon, PinIcon, PlusIcon, SlidersIcon } from './icons'
 import { ProjectIcon } from './ProjectIcon'
 import { projectName, projectNames } from './ProjectPicker'
-import { SidebarCollapseButton } from './SidebarCollapseButton'
 import { SidebarSearchField, SidebarSearchToggle } from './SidebarSearch'
 import { TitleEditor } from './TitleEditor'
 import { renameProject } from '../project-names'
@@ -56,19 +56,19 @@ function groupMark(group: ItemGroup, by: GroupBy) {
 
 const SEARCH_DELAY_MS = 200
 
-// Snippets by conversation id, kept with the query they answer so a slow reply for an older
+// Hits by conversation id, kept with the query they answer so a slow reply for an older
 // query cannot label rows for a newer one.
-type MessageHits = { query: string; snippets: Map<string, string> }
+type MessageHits = { query: string; hits: Map<string, ConversationSearchHit> }
 
 // Asks core once typing pauses. An older core without the method answers with no hits,
 // which leaves title and project matches.
 function useMessageHits(query: string, includeTasks: boolean): MessageHits {
   const rpc = useCore((s) => s.rpc)
-  const [hits, setHits] = useState<MessageHits>({ query: '', snippets: new Map() })
+  const [hits, setHits] = useState<MessageHits>({ query: '', hits: new Map() })
   useEffect(() => {
     if (!query) return
     if (!rpc) {
-      setHits({ query, snippets: new Map() })
+      setHits({ query, hits: new Map() })
       return
     }
     let current = true
@@ -76,7 +76,7 @@ function useMessageHits(query: string, includeTasks: boolean): MessageHits {
       void rpc.call('conversations.search', { query: query.slice(0, 200), ...(includeTasks ? { includeTasks } : {}) })
         .catch(() => [])
         .then((found) => {
-          if (current) setHits({ query, snippets: new Map(found.map((hit) => [hit.conversationId, hit.snippet])) })
+          if (current) setHits({ query, hits: new Map(found.map((hit) => [hit.conversationId, hit])) })
         })
     }, SEARCH_DELAY_MS)
     return () => {
@@ -117,7 +117,8 @@ function ConversationMeta({ conversation, heading = 'none' }: { conversation: Co
   const agent = agentLabel(conversation.agent)
   const activity = conversationActivity(conversation, conversation.agent)
   const state = activity?.detail ?? conversationState(conversation).label
-  const projects = metaProjects(conversation.projectPaths, heading === 'project')
+  const paths = conversation.projectGroupPath ? [conversation.projectGroupPath, ...conversation.projectPaths.slice(1)] : conversation.projectPaths
+  const projects = metaProjects(paths, heading === 'project')
   return (
     <>
       {conversation.source && <><span className="conversation-source-info" title={sourceLabel(conversation.source)}>{sourceLabel(conversation.source)}</span><span aria-hidden="true">·</span></>}
@@ -262,7 +263,6 @@ function ViewMenu({ at, trigger, archived, kinds, onClose }: { at: MenuPoint; tr
 
 export function ConversationList() {
   const now = useMinute()
-  const [collapsed, setCollapsed] = useState(false)
   const conversations = useCore((s) => s.conversations)
   const discussions = useCore((s) => s.discussions)
   const tasks = useCore((s) => s.tasks)
@@ -311,8 +311,8 @@ export function ConversationList() {
   const messageHits = useMessageHits(needle, tasksListed && taskRowsSupported)
   // Null until core has answered this query. Only conversations and tasks' chats are searched by
   // what was said; a hit names the chat, which a task's row holds.
-  const snippets = messageHits.query === needle ? messageHits.snippets : null
-  const snippetOf = (item: ListItem) => snippets?.get(itemConversation(item)?.id ?? '')
+  const hits = messageHits.query === needle ? messageHits.hits : null
+  const snippetOf = (item: ListItem) => hits?.get(itemConversation(item)?.id ?? '')?.snippet
   const found = (item: ListItem) => itemMatches(item, needle) || snippetOf(item) !== undefined
   const visible = searching ? all.filter(found) : all
   const groups = arrangeItems(visible, groupBy, sortBy)
@@ -322,10 +322,23 @@ export function ConversationList() {
   // A search opens every group, so nothing it found is folded away.
   const folded = usePreferences((p) => p.foldedConversationGroups)
   const foldKey = (key: string) => `${groupBy}:${key}`
-  const isFolded = (key: string) => !searching && folded.includes(foldKey(key))
-  const toggleFold = (key: string) => {
-    const id = foldKey(key)
-    setPreference('foldedConversationGroups', folded.includes(id) ? folded.filter((each) => each !== id) : [...folded, id])
+  const legacyFoldKey = (group: ItemGroup) => group.project && group.label !== null ? foldKey(`group:${group.label}`) : undefined
+  const wasFolded = (group: ItemGroup) => {
+    const legacy = legacyFoldKey(group)
+    return folded.includes(foldKey(group.key)) || (legacy !== undefined && folded.includes(legacy))
+  }
+  const toggleFold = (group: ItemGroup) => {
+    const id = foldKey(group.key)
+    const legacy = legacyFoldKey(group)
+    const next = new Set(folded)
+    // Carry over a saved fold by name for groups that now have their own path keys.
+    if (legacy && next.delete(legacy)) {
+      for (const other of groups) {
+        if (legacyFoldKey(other) === legacy) next.add(foldKey(other.key))
+      }
+    }
+    if (!next.delete(id)) next.add(id)
+    setPreference('foldedConversationGroups', [...next])
   }
   // How many rows each group shows beyond the first few; a search shows every row anyway.
   const [limits, setLimits] = useState<Record<string, number>>({})
@@ -356,7 +369,8 @@ export function ConversationList() {
 
   // heading: what the group the row is listed under is named after (its primary project, its agent).
   const conversationRow = (conversation: Conversation, heading: GroupBy) => {
-    const snippet = searching ? snippets?.get(conversation.id) : undefined
+    const hit = searching ? hits?.get(conversation.id) : undefined
+    const snippet = hit?.snippet
     return <li key={conversation.id}>
       {renamingId === conversation.id
         ? <div className="task-row conversation-row" data-renaming>
@@ -378,7 +392,11 @@ export function ConversationList() {
           onDragStart={(event) => startConversationDrag(event.dataTransfer, conversation.id)}
           onDragEnd={endConversationDrag}
           // ⌘-click opens it beside the one in front, as a link opens in a new tab.
-          onClick={(event) => (hasPrimaryModifier(event) && splitWith(conversation) ? openBeside(conversation.id) : selectConversation(conversation.id))}
+          onClick={(event) => {
+            if (hit) requestChatFind(conversation.id, needle, hit.message)
+            if (hasPrimaryModifier(event) && splitWith(conversation)) openBeside(conversation.id)
+            else selectConversation(conversation.id)
+          }}
           onContextMenu={openMenu(conversation.id)}
         >
           <ConversationMark conversation={conversation} />
@@ -428,7 +446,8 @@ export function ConversationList() {
   // A task's row opens the task on its chat, where the task's own header and toolbar are; it is not
   // dragged into a split, as its chat cannot stand beside a conversation.
   const taskRow = (task: Task, conversation: Conversation, heading: GroupBy) => {
-    const snippet = searching ? snippets?.get(conversation.id) : undefined
+    const hit = searching ? hits?.get(conversation.id) : undefined
+    const snippet = hit?.snippet
     return <li key={task.id}>
       {renamingId === task.id
         ? <div className="task-row conversation-row" data-renaming>
@@ -445,7 +464,10 @@ export function ConversationList() {
           data-menu-open={menu?.id === task.id || undefined}
           aria-current={section === 'tasks' && selectedTask === task.id}
           {...rowProps(task.id)}
-          onClick={() => selectTask(task.id, 'chat')}
+          onClick={() => {
+            if (hit) requestChatFind(conversation.id, needle, hit.message)
+            selectTask(task.id, 'chat')
+          }}
           onContextMenu={openMenu(task.id)}
         >
           <TaskMark task={task} conversation={conversation} />
@@ -471,16 +493,17 @@ export function ConversationList() {
   }
 
   return (
-    <nav className="conversation-list" data-collapsed={collapsed} data-density={density} aria-label={t('ConversationList.conversations')}>
+    <nav className="conversation-list" data-density={density} aria-label={t('ConversationList.conversations')}>
       <header className="task-list-header">
-        <SidebarCollapseButton icon={<ChatIcon />} label={t('sidebar.conversations')} count={visible.length} collapsed={collapsed} controls="sidebar-conversations" onToggle={() => setCollapsed((value) => !value)} />
+        <h2 className="sidebar-section-title">
+          <span className="sidebar-section-icon"><ChatIcon /></span>
+          <span>{t('sidebar.conversations')}</span>
+          <span className="count">{visible.length}</span>
+        </h2>
         <SidebarSearchToggle
           label={t('ConversationList.searchConversations')}
           query={query}
-          onToggle={() => {
-            setQuery((current) => (current === null ? '' : null))
-            setCollapsed(false)
-          }}
+          onToggle={() => setQuery((current) => (current === null ? '' : null))}
         />
         <button
           ref={viewButton}
@@ -499,21 +522,22 @@ export function ConversationList() {
         </button>
         <button type="button" className="icon-button task-list-add sidebar-add" aria-label={t('ConversationList.newConversation')} onClick={() => newConversation()}><PlusIcon /></button>
       </header>
-      {query !== null && !collapsed && (
+      {query !== null && (
         <SidebarSearchField label={t('ConversationList.searchConversations')} placeholder={t('ConversationList.titleProjectNameOrChatContent')} query={query} onChange={setQuery} />
       )}
-      {kinds !== 'all' && !collapsed && (
+      {kinds !== 'all' && (
         <p className="conversation-list-filter">
           <span>{KINDS_LABEL[kinds]}</span>
           <button type="button" className="icon-button" aria-label={t('ConversationList.showAllKinds')} data-tooltip={t('ConversationList.showAllKinds')} onClick={() => setPreference('conversationKinds', 'all')}><CloseIcon /></button>
         </p>
       )}
-      <div id="sidebar-conversations" className="sidebar-section-content" hidden={collapsed}>
+      <div id="sidebar-conversations" className="sidebar-section-content">
       {free.length === 0 ? <p className="task-list-empty">{kinds === 'discussions' ? t('ConversationList.noGroupChatsYet') : kinds === 'tasks' ? t('ConversationList.noStartedTasksYet') : t('ConversationList.noConversationsYetClickAtTheTopRight')}</p> :
-        visible.length === 0 && archived.length === 0 ? snippets && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
+        visible.length === 0 && archived.length === 0 ? hits && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
         groups.map((group) => {
           if (group.label === null) return <ul key={group.key}>{group.items.map((item) => row(item))}</ul>
           const mark = groupMark(group, groupBy)
+          const isFolded = !searching && wasFolded(group)
           return <section key={group.key} className="conversation-group" data-tree={mark ? '' : undefined} aria-label={group.label}>
             <h3 className="conversation-group-title">
               {group.project && renamingProject === group.project
@@ -521,17 +545,17 @@ export function ConversationList() {
                 : <button
                   type="button"
                   className="conversation-group-fold"
-                  aria-expanded={!isFolded(group.key)}
-                  onClick={() => toggleFold(group.key)}
+                  aria-expanded={!isFolded}
+                  onClick={() => toggleFold(group)}
                   onContextMenu={group.project ? (event) => {
                     event.preventDefault()
                     if (group.project) setProjectMenu({ path: group.project, at: menuPoint(event) })
                   } : undefined}
                 >
                   {mark ? <span className="conversation-group-mark">{mark}</span> : <ChevronDownIcon />}
-                  <span className="conversation-group-label">{group.label}</span>
+                  <span className="conversation-group-label" title={group.project}>{group.label}</span>
                   <span className="count">{group.items.length}</span>
-                  {isFolded(group.key) && <ConversationGroupActivity items={group.items} />}
+                  {isFolded && <ConversationGroupActivity items={group.items} />}
                   {mark && <ChevronDownIcon />}
                 </button>}
               {group.project && renamingProject !== group.project && (
@@ -546,7 +570,7 @@ export function ConversationList() {
                 </button>
               )}
             </h3>
-            {!isFolded(group.key) && <ul>
+            {!isFolded && <ul>
               {shownRows(group.items, current, limitOf(group.key)).map((item) => row(item, group.key === 'pinned' ? 'none' : groupBy))}
               {!searching && group.items.length > GROUP_LIMIT && (() => {
                 const hidden = group.items.length - shownRows(group.items, current, limitOf(group.key)).length

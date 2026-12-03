@@ -1,10 +1,33 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
+import type { AgentCliStatus, AgentKind } from '@antumi/protocol'
+import type { BackendLocationState } from '../../shared/backend-location'
 import { mergeCliStatuses } from './agent-cli-state'
 import { receivePlugins, useCore } from './core-store'
+import { setPreference, usePreferences, type Preferences } from './preferences'
 
 export const useMaintenanceUpdates = create<{ checking: boolean; error: string | null }>(() => ({ checking: false, error: null }))
 let checkingRpc: ReturnType<typeof useCore.getState>['rpc'] = null
+
+type IgnoredVersions = Preferences['ignoredAgentUpdates'][string]
+
+export function agentUpdateScope(backend: BackendLocationState | null): string {
+  if (backend?.running === 'ssh' && backend.chosen.kind === 'ssh') return `ssh:${backend.chosen.host}`
+  if (backend?.running === 'wsl' && backend.chosen.kind === 'wsl') return `wsl:${backend.chosen.distro}`
+  return 'local'
+}
+
+export function agentUpdateOffered(status: AgentCliStatus, ignored?: IgnoredVersions): boolean {
+  return status.availability === 'available' && status.latestVersion !== ignored?.[status.agent]
+}
+
+export function ignoreAgentUpdate(scope: string, agent: AgentKind, version: string): void {
+  const { ignoredAgentUpdates } = usePreferences.getState()
+  setPreference('ignoredAgentUpdates', {
+    ...ignoredAgentUpdates,
+    [scope]: { ...ignoredAgentUpdates[scope], [agent]: version }
+  })
+}
 
 export async function checkMaintenanceUpdates(refresh = false): Promise<void> {
   const rpc = useCore.getState().rpc

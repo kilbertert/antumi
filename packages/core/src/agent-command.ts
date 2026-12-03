@@ -9,7 +9,7 @@ export type McpServer = { command: string; args: string[]; env?: Record<string, 
 
 // One of the user's MCP servers as an agent is given it: started through Antumi's launcher, which
 // adds what is secret, or reached at its address where nothing is.
-export type AgentMcpServer = { name: string } & ({ type: 'stdio'; command: string; args: string[]; env?: Record<string, string> } | { type: 'http'; url: string })
+export type AgentMcpServer = { name: string } & ({ type: 'stdio'; command: string; args: string[]; env?: Record<string, string> } | { type: 'http'; url: string; headers?: Record<string, string> })
 
 // The browser tools that only read: what the page shows, says in its console, or is waited on,
 // and the user's bookmarks.

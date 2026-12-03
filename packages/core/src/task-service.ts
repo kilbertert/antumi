@@ -4,6 +4,7 @@ import type { TaskCreationLink, TaskWriteLink } from './task-store'
 import type { AgentProfile } from '@antumi/protocol'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import {
   agentDescriptor,
   checkCancel,
@@ -24,6 +25,7 @@ import {
   checkSubmit,
   checkTaskHandoff,
   imageLabel,
+  handoffMessage,
   isStartRef,
   MAX_CHAT_IMAGES,
   MAX_TASK_IMAGES,
@@ -51,7 +53,7 @@ import {
 import { agentPrompt, chatPlanPrompt, chatStartPrompt, leaderStartPrompt, type PlanBrief, type PreviousAttempt, type PromptImages } from './agent-prompt'
 import type { AgentRunStore } from './agent-run-store'
 import type { AttachmentStore } from './attachment-store'
-import type { ConversationService, HandoffChoice, ModelChoice } from './conversation-service'
+import type { ConversationService, HandoffChoice, ModelChoice, TaskChatLaunch } from './conversation-service'
 import type { ProjectRegistry } from './project-registry'
 import { needsSlug } from './branch-slug'
 import { Rejection } from './rejection'
@@ -73,7 +75,7 @@ export type BranchNamer = (agent: AgentKind, title: string, modelProvider: strin
 const SLUG_WAIT_MS = 10_000
 
 // What a task needs of its chat.
-export type TaskConversations = Pick<ConversationService, 'startForTask' | 'send' | 'markUnattended' | 'savePlan' | 'stopForTask' | 'deleteForTask' | 'get' | 'runUsage' | 'capacityAvailable' | 'validateStartOptions' | 'pickedProvider' | 'unattendedStartMode'>
+export type TaskConversations = Pick<ConversationService, 'startForTask' | 'send' | 'markUnattended' | 'savePlan' | 'stopForTask' | 'deleteForTask' | 'get' | 'runUsage' | 'capacityAvailable' | 'validateStartOptions' | 'pickedProvider' | 'unattendedStartMode'> & Partial<Pick<ConversationService, 'prepareInvestigationHandoff' | 'publishTaskConversation' | 'sourceDeliveryReceipt' | 'takeDeferredOpening' | 'sentRef'>>
 
 export type TaskSquads = {
   preparing(id: string): boolean
@@ -86,6 +88,14 @@ export type TaskSquads = {
   awaiting(id: string): boolean
 }
 
+type InvestigationTaskHooks = {
+  ref(task: Task): string
+  check(task: Task, unattended: boolean): void
+  transfer(task: Task, toTask: boolean): TaskWriteLink | null
+  transferred?(task: Task): void
+  beforeDelete(task: Task): void | Promise<void>
+}
+
 type TaskDraftSource = {
   source: TaskSource
   snapshot: SourceSnapshot
@@ -94,12 +104,136 @@ type TaskDraftSource = {
   link: TaskCreationLink
 }
 
+const openingCancelled = Symbol('opening cancelled')
+
+type SquadOpeningHooks = {
+  setupKey?: string
+  deliveryRef?: string
+  shouldSendInitial?: () => boolean
+  onSetupDone?: () => void
+  onInitialSent?: () => void
+}
+
 export class TaskService {
-  private sourcePrompt: ((task: Task, conversationId: string, text: string) => Promise<{ text: string; ref?: string }>) | null = null
-  setSourcePrompt(enrich: (task: Task, conversationId: string, text: string) => Promise<{ text: string; ref?: string }>): void { this.sourcePrompt = enrich }
-  private async sendInitial(task: Task, conversationId: string, text: string, imageIds: readonly string[]): Promise<void> {
-    const initial = await this.sourcePrompt?.(task, conversationId, text) ?? { text }
-    await this.requireChats().send(conversationId, initial.text, imageIds, false, false, initial.ref)
+  private investigationTasks: InvestigationTaskHooks | null = null
+  setInvestigationTasks(hooks: InvestigationTaskHooks): void { this.investigationTasks = hooks }
+  taskForInvestigation(id: string): Task | null { return this.store.taskForInvestigation(id) }
+  sourceRepairDraftId(id: string): string | null { return this.store.sourceRepairDraftId(id) }
+
+  ensureInvestigationTask(conversation: Conversation, snapshot?: SourceSnapshot): void {
+    const source = conversation.source
+    if (!source) return
+    const existing = this.store.taskForInvestigation(conversation.id)
+    if (existing) {
+      if (snapshot && existing.sourceInvestigationOnly) this.changed(this.store.update(existing.id, { source, sourceSnapshot: snapshot }))
+      return
+    }
+    if (this.importedKeys(source.provider, source.instance).has(source.key)) throw new Rejection('source-already-imported', '事项已有任务')
+    this.changed(this.store.create(conversation.title, { source, agent: conversation.agent, sourceSnapshot: snapshot }, {
+      id: randomUUID(), investigationId: conversation.id, investigationOnly: true, write() {}
+    }))
+  }
+
+  finishInvestigationTask(conversationId: string, status: 'done' | 'abandoned'): void {
+    const task = this.store.taskForInvestigation(conversationId)
+    if (task?.sourceInvestigationOnly && task.status === 'pending') this.changed(this.store.update(task.id, { status }))
+  }
+
+  private sourcePrompt: ((task: Task, conversationId: string, text: string, ref?: string) => Promise<{ text: string; ref?: string }>) | null = null
+  setSourcePrompt(enrich: (task: Task, conversationId: string, text: string, ref?: string) => Promise<{ text: string; ref?: string }>): void { this.sourcePrompt = enrich }
+  private async sendInitial(task: Task, conversationId: string, text: string, imageIds: readonly string[], handoff?: { note: string; ref: string }, unattended = false, canSend?: () => boolean, deliveryRef?: string): Promise<boolean> {
+    const prompt = handoff ? `${handoff.note}\n\n${text}` : text
+    const ref = handoff?.ref ?? deliveryRef
+    const initial = await this.sourcePrompt?.(this.get(task.id), conversationId, prompt, ref) ?? { text: prompt }
+    if (canSend?.() === false) return false
+    const beforeSend = handoff || canSend ? () => {
+      if (canSend?.() === false) throw openingCancelled
+      if (!handoff) return
+      const current = this.get(task.id)
+      this.investigationTasks?.check(current, unattended)
+      if (unattended) {
+        const blocker = checkScheduleTask({ ...current, status: 'pending', conversationId: null }, this.dependenciesOf(current))
+        if (blocker) throw new Rejection(blocker)
+      }
+    } : undefined
+    try {
+      await this.requireChats().send(conversationId, initial.text, imageIds, false, false, ref ?? initial.ref, undefined, false, beforeSend)
+    } catch (error) {
+      if (error === openingCancelled) return false
+      throw error
+    }
+    if (handoff) {
+      this.store.settleSourceInitial(task.id)
+      this.chatChanged(this.requireChats().get(conversationId))
+    }
+    return true
+  }
+
+  private sourceInitial(task: Task): { id: string; ref: string } | undefined {
+    const id = task.sourceInvestigationConversationId
+    if (!id || !this.store.sourceInitialPending(task.id)) return
+    if (!this.investigationTasks || !this.chats?.sourceDeliveryReceipt) throw new Rejection('source-investigate-unavailable')
+    const ref = this.investigationTasks.ref(task)
+    if (this.chats?.sourceDeliveryReceipt?.(id, ref, 'uncertain')?.state === 'submitted') {
+      this.store.settleSourceInitial(task.id)
+      return
+    }
+    return { id, ref }
+  }
+
+  capacityConversationId(id: string): string | null {
+    const task = this.get(id)
+    return this.sourceInitial(task)?.id ?? task.conversationId
+  }
+
+  squadSourceOpeningDelivered(id: string, conversationId: string, since: number): boolean {
+    const task = this.get(id)
+    if (task.sourceInvestigationConversationId !== conversationId || !this.investigationTasks) return false
+    const ref = this.investigationTasks.ref(task)
+    // The investigation can hand off to planning before a squad run exists.
+    if (!this.chats?.sentRef?.(conversationId, ref, since, true)) return false
+    this.store.settleSourceInitial(id)
+    return true
+  }
+
+  private checkSourceInitial(task: Task, initial: { id: string; ref: string }, unattended: boolean): void {
+    if (this.delegationBusy?.(initial.id)) throw new Rejection('source-investigation-busy', '请等待分析委派结束')
+    if (unattended && this.store.sourceInitialSetup(task.id) === 'running') {
+      throw new Rejection('source-setup-interrupted', '工作区初始化中断，请打开任务检查后继续')
+    }
+    if (this.chats?.sourceDeliveryReceipt?.(initial.id, initial.ref, 'uncertain')) {
+      throw new Rejection('delivery-uncertain', '执行指令可能已经送达，请打开原会话确认')
+    }
+    this.investigationTasks?.check(task, unattended)
+  }
+
+  private async startTaskChat(
+    task: Task, agent: AgentKind, launch: TaskChatLaunch, initial: { id: string; ref: string } | undefined,
+    unattended = false, beforeLaunch?: (id: string) => Promise<void>, canLaunch?: () => boolean
+  ) {
+    const chats = this.requireChats()
+    const target = { id: task.id, title: task.title, agent }
+    if (!initial) return { conversation: await chats.startForTask(target, launch), handoff: undefined }
+    if (!chats.prepareInvestigationHandoff) throw new Rejection('chat-unavailable')
+    this.checkSourceInitial(this.get(task.id), initial, unattended)
+    const handoff = await chats.prepareInvestigationHandoff(initial.id, agent, () => {
+      const current = this.get(task.id)
+      this.checkSourceInitial(current, initial, unattended)
+      if (!current.conversationId) {
+        this.store.adoptInvestigation(task.id, initial.id, this.investigationTasks?.transfer(current, true) ?? null)
+        this.changed(this.get(task.id))
+      } else if (current.conversationId !== initial.id) throw new Rejection('source-chat-taken')
+    })
+    this.investigationTasks?.transferred?.(this.get(task.id))
+    if (beforeLaunch) await beforeLaunch(initial.id)
+    if (canLaunch?.() === false) throw openingCancelled
+    if (beforeLaunch) this.checkSourceInitial(this.get(task.id), initial, unattended)
+    const { modelProvider, ...options } = launch
+    const conversation = await chats.startForTask(target, {
+      ...options, opening: undefined, session: 'new', handoffProvider: modelProvider ?? null,
+      readable: [...(launch.readable ?? []), handoff.path]
+    })
+    return { conversation, handoff: { note: handoff.note, ref: initial.ref } }
   }
 
   private squads: TaskSquads | null = null
@@ -117,8 +251,8 @@ export class TaskService {
   setGitGuard(guard: (dirs: readonly string[]) => Promise<void>): void { this.gitGuard = guard }
   private setup: Pick<WorktreeSetup, 'requireTrusted' | 'setUp' | 'check'> | null = null
   private readonly checking = new Set<string>()
-  // Tasks whose agent is up but waits on setup: not yet waiting on the user.
-  private readonly settingUp = new Set<string>()
+  // Setup and its first message belong to the launch that started them.
+  private readonly settingUp = new Map<string, { key: string | null; controller: AbortController }>()
   setWorktreeSetup(setup: Pick<WorktreeSetup, 'requireTrusted' | 'setUp' | 'check'>): void { this.setup = setup }
   private namer: BranchNamer | null = null
   private readonly naming = new Map<string, Promise<void>>()
@@ -195,7 +329,11 @@ export class TaskService {
   setWorkspaceStarts(starts: (taskId: string) => ReadonlyMap<string, string>): void { this.workspaceStarts = starts }
   async createLinkedTask(fields: Pick<Task, 'title' | 'details' | 'repos' | 'agent' | 'squadId'> & { images?: string[]; source?: Task['source']; sourceSnapshot?: Task['sourceSnapshot']; launch?: Task['launch']; dependsOn?: string[] }, link: TaskCreationLink): Promise<Task> {
     const images = await this.resolveImages((fields.images ?? []).map((id) => ({ id, name: 'image' })))
-    const task = this.store.create(fields.title, { ...fields, images }, link)
+    const existing = link.investigationId ? this.store.taskForInvestigation(link.investigationId) : null
+    const dependsOn = fields.dependsOn && this.resolveIds(fields.dependsOn)
+    const task = existing?.sourceInvestigationOnly
+      ? this.configureInvestigation(existing, { ...fields, images, dependsOn }, link)
+      : this.store.create(fields.title, { ...fields, images, dependsOn }, link)
     this.projects.remember(fields.repos.map((repo) => repo.path))
     return this.named(this.changed(task))
   }
@@ -203,7 +341,6 @@ export class TaskService {
   create({ title, details, repos, dependsOn, agent, squadId, launch }: RpcParsedParams<'tasks.create'>, images?: TaskImage[], draft?: TaskDraftSource): Task {
     // Validate before the row exists, so a bad repo path or id leaves nothing behind.
     const repoPaths = repos && [...new Set(repos.map(normalizeRepoPath))]
-    // Nothing depends on a task that does not exist yet, so no loop is possible.
     const dependencyIds = dependsOn && this.resolveIds(dependsOn)
     const squadAgent = squadId ? this.requireSquads().agent(squadId) : undefined
     const repoOptions = new Map(draft?.repos.map((repo) => [normalizeRepoPath(repo.path), repo]))
@@ -212,12 +349,20 @@ export class TaskService {
       return options ? { ...repo, startRef: options.startRef ?? null, reference: index > 0 && !!options.reference } : repo
     })
     draft?.check()
-    const task = this.store.create(title, {
-      details, squadId, agent: squadAgent ?? agent, repos: projects, dependsOn: dependencyIds, images,
-      launch: squadId ? undefined : launch, source: draft?.source, sourceSnapshot: draft?.snapshot
-    }, draft?.link)
+    const fields = { details, squadId, agent: squadAgent ?? agent, repos: projects, dependsOn: dependencyIds, images,
+      launch: squadId ? undefined : launch, source: draft?.source, sourceSnapshot: draft?.snapshot }
+    const existing = draft?.link.investigationId ? this.store.taskForInvestigation(draft.link.investigationId) : null
+    const task = existing?.sourceInvestigationOnly && draft
+      ? this.configureInvestigation(existing, { title, ...fields }, draft.link)
+      : this.store.create(title, fields, draft?.link)
     if (repoPaths) this.projects.remember(repoPaths)
     return this.named(this.changed(task))
+  }
+
+  private configureInvestigation(task: Task, fields: TaskPatch, link: TaskCreationLink): Task {
+    const blocker = checkDependencies((id) => this.store.dependsOn(id), task.id, fields.dependsOn ?? task.dependsOn)
+    if (blocker) throw new Rejection(blocker, '任务不能直接或间接依赖自己')
+    return this.store.configureInvestigation(task.id, fields, link)
   }
 
   // Synchronous and atomic: retries of a platform message keep the first task, even after restart.
@@ -252,11 +397,11 @@ export class TaskService {
   }
 
   // Keys of the issues tasks were imported from, abandoned ones included: a redo keeps its source.
-  importedKeys(provider: string, instance: string): Set<string> {
+  importedKeys(provider: string, instance: string, excludeTaskId?: string): Set<string> {
     return new Set(
       this.store
         .list()
-        .flatMap((task) => (task.source?.provider === provider && task.source.instance === instance ? [task.source.key] : []))
+        .flatMap((task) => (task.id !== excludeTaskId && task.source?.provider === provider && task.source.instance === instance ? [task.source.key] : []))
     )
   }
 
@@ -496,6 +641,18 @@ export class TaskService {
     return this.changed(this.save(task.id, { status }))
   }
 
+  // Core accepting a task in review whose work was finished elsewhere (its issue closed by someone
+  // else, its pull requests merged): not the user's say-so, so nothing that follows the user
+  // accepting a task (a source's rule for it) is noted to write back.
+  acceptFinished(id: string): Task {
+    const task = this.get(id)
+    if (task.status !== 'review') throw new Rejection('invalid-transition', `cannot accept a task that is ${task.status}`)
+    if (this.isLaunching(task.id)) throw new Rejection('run-in-progress')
+    if (this.squads?.busy(task.id)) throw new Rejection('squad-busy')
+    if (task.conversationId && this.delegationBusy?.(task.conversationId)) throw new Rejection('agent-call-writing', '请先等待委派工作结束')
+    return this.changed(this.save(task.id, { status: 'done' }, false))
+  }
+
   // For "wrong approach, start over", in place: the agent stops, the work so far goes on a branch of
   // its own (see restartBranches), and the task is pending again, its plan with the attempt. Its
   // chat stays, and the next start begins there afresh, told why and where the last go is.
@@ -547,15 +704,23 @@ export class TaskService {
   // What `options` leaves out comes from the task's launch, which a start by hand then keeps.
   // coordinator: a squad leader's brief; resume, when the leader planned the task itself, goes on
   // from that planning with what it read and settled instead of starting over.
-  async start(id: string, allowBypass?: boolean, unattended?: UnattendedMode, options: TaskLaunchOptions = {}, coordinator?: string, resume = false, profile?: AgentProfile): Promise<Task> {
+  async start(id: string, allowBypass?: boolean, unattended?: UnattendedMode, options: TaskLaunchOptions = {}, coordinator?: string, resume = false, profile?: AgentProfile, hooks?: SquadOpeningHooks & {
+    onLeaderReady?: (conversationId: string, handoffPath: string | null, worktrees: string[]) => void
+    onAdoptedSetup?: (conversationId: string, worktrees: string[]) => void
+    onLaunchSaved?: (launch: Task['launch']) => void
+  }): Promise<Task> {
     if (this.get(id).squadId && !coordinator) {
       if (unattended) throw new Rejection('squad-schedule-unsupported')
       return this.requireSquads().start(id, allowBypass, options)
     }
     const chats = this.requireChats()
     const task = this.get(id)
+    if (task.sourceInvestigationOnly) throw new Rejection('missing-repo', '请在原分析会话确认要改的项目后启动')
+    const initial = this.sourceInitial(task)
+    const firstStart = initial && task.status === 'running' ? { ...task, status: 'pending' as const } : task
+    const startable = initial ? { ...firstStart, conversationId: null } : firstStart
     const dependencies = this.dependenciesOf(task)
-    const blocker = unattended ? checkScheduleTask(task, dependencies) : checkStart(task, dependencies)
+    const blocker = unattended ? checkScheduleTask(startable, dependencies) : checkStart(startable, dependencies)
     if (blocker) {
       throw new Rejection(blocker)
     }
@@ -563,32 +728,39 @@ export class TaskService {
     if (!agent) {
       throw new Rejection('invalid-task')
     }
-    if (!chats.capacityAvailable(agent, task.conversationId)) throw new Rejection('agent-capacity')
+    if (initial) this.checkSourceInitial(task, initial, unattended !== undefined)
+    if (!chats.capacityAvailable(agent, initial?.id ?? task.conversationId)) throw new Rejection('agent-capacity')
     return this.launchChat(task, async () => {
-      const launch = { ...task.launch, ...options, ...(task.conversationId ? { modelProvider: chats.get(task.conversationId).modelProvider ?? null } : {}), ...(profile?.modelProvider ? { modelProvider: profile.modelProvider } : {}) }
+      const launch = { ...task.launch, ...options, ...(task.conversationId && !initial ? { modelProvider: chats.get(task.conversationId).modelProvider ?? null } : {}), ...(profile?.modelProvider ? { modelProvider: profile.modelProvider } : {}) }
       // Unattended: the agent's own mode for how far the run may go, as its model takes it.
-      const permissionMode = unattended ? await chats.unattendedStartMode(agent, unattended, launch.model, this.providerOf(task, launch)) : launch.permissionMode ?? 'plan'
+      const provider = initial ? launch.modelProvider ?? undefined : this.providerOf(task, launch)
+      const permissionMode = unattended ? await chats.unattendedStartMode(agent, unattended, launch.model, provider) : launch.permissionMode ?? 'plan'
       const modeBlocker = checkStartMode(dependencies, permissionMode)
       if (modeBlocker) throw new Rejection(modeBlocker)
       if (permissionMode === 'bypass' && !allowBypass && unattended !== 'bypass') throw new Rejection('chat-option-invalid', '全部放行需要先在设置中开启')
-      await chats.validateStartOptions(agent, { ...launch, permissionMode: coordinator ? agentDescriptor(agent).readOnlyMode : permissionMode }, this.providerOf(task, launch))
-      if (!unattended) this.changed(this.store.update(task.id, { launch: { ...launch, permissionMode } }))
+      await chats.validateStartOptions(agent, { ...launch, permissionMode: coordinator ? agentDescriptor(agent).readOnlyMode : permissionMode }, provider)
+      if (!unattended) {
+        const saved = this.store.update(task.id, { launch: { ...launch, permissionMode } })
+        hooks?.onLaunchSaved?.(saved.launch)
+        this.changed(saved)
+      }
       const images = await this.images(task)
       const imageIds = this.chatImageIds(task, images.prompt)
       if (startKind(dependencies) === 'plan') {
         const workspace = await prepareRefineWorkspace(task, dependencies, await this.taskRoot(task))
-        const conversation = await chats.startForTask({ id: task.id, title: task.title, agent }, {
+        const { conversation, handoff } = await this.startTaskChat(task, agent, {
           cwd: workspace.cwd, extraDirs: workspace.dirs.filter((dir) => dir !== workspace.cwd && !workspace.references.has(dir)), referenceDirs: [...workspace.references], planOnly: true, session: 'new',
           readable: images.readable, allowBypass, ...launch, permissionMode
-        })
-        await this.sendInitial(task, conversation.id, chatPlanPrompt(task, workspace, dependencies, this.previousAttempt(task), images.prompt), imageIds)
+        }, initial)
+        await this.sendInitial(task, conversation.id, chatPlanPrompt(task, workspace, dependencies, this.previousAttempt(task), images.prompt), imageIds, handoff)
         return this.changed(this.get(task.id))
       }
       const setups = await this.trustedSetups(task)
       const checkDependenciesNow = () => {
         if (!unattended) return
         const current = this.get(task.id)
-        const blocker = checkScheduleTask(current, this.dependenciesOf(current))
+        const startable = initial ? { ...current, status: 'pending' as const, conversationId: null } : current
+        const blocker = checkScheduleTask(startable, this.dependenciesOf(current))
         if (blocker) throw new Rejection(blocker)
       }
       checkDependenciesNow()
@@ -596,32 +768,72 @@ export class TaskService {
       const workspace = await prepareWorkspace(await this.withSlug(task), dependencies, await this.taskRoot(task), Date.now(), this.workspaceStarts(task.id))
       checkDependenciesNow()
       this.store.update(task.id, { repos: workspace.repos })
-      const conversation = await chats.startForTask({ id: task.id, title: task.title, agent }, {
+      const setupWorktrees = workspace.entries.filter((entry) => entry.created && entry.topLevel).map((entry) => entry.dir)
+      const setupAbort = new AbortController()
+      const setupEntry = { key: hooks?.setupKey ?? null, controller: setupAbort }
+      const canLaunch = () => !setupAbort.signal.aborted && hooks?.shouldSendInitial?.() !== false
+      const shouldDeliver = () => canLaunch() && this.get(task.id).status === 'running'
+      let failures: string[] = []
+      const prepareAdoptedWorkspace = async (id: string) => {
+        await this.removePlanning(task.id)
+        this.settingUp.set(task.id, setupEntry)
+        try {
+          if (hooks?.onAdoptedSetup) {
+            this.changed(this.save(task.id, { status: 'running', awaitingInput: false }))
+            hooks.onAdoptedSetup(id, setupWorktrees)
+          }
+          if (this.store.sourceInitialSetup(task.id) === 'done') {
+            failures = await this.setUp(id, workspace, setups, setupAbort.signal)
+          } else {
+            this.store.setSourceInitialSetup(task.id, 'running')
+            // The worktree may already exist if core stopped before this task reached setup.
+            const entries = hooks ? workspace.entries : workspace.entries.map((entry) => ({ ...entry, created: !entry.reference }))
+            failures = await this.setUp(id, { entries }, setups, setupAbort.signal)
+            if (!setupAbort.signal.aborted) this.store.setSourceInitialSetup(task.id, 'done')
+          }
+          if (!setupAbort.signal.aborted) hooks?.onSetupDone?.()
+        } finally {
+          if (this.settingUp.get(task.id) === setupEntry) this.settingUp.delete(task.id)
+        }
+        checkDependenciesNow()
+      }
+      const started = await this.startTaskChat(task, agent, {
         cwd: workspace.cwd, extraDirs: workspace.extraDirs, referenceDirs: workspace.referenceDirs, planOnly: false, session: coordinator && resume ? 'resume' : 'new', readable: images.readable,
         allowBypass: coordinator ? false : unattended === 'bypass' || allowBypass, ...launch,
         permissionMode: coordinator ? agentDescriptor(agent).readOnlyMode : permissionMode, workspaceReadOnly: Boolean(coordinator), profile,
         // A leader going on from its planning reads its brief first, in a handoff if it moved.
+        deferOpening: Boolean(coordinator && (resume || initial)),
         ...(coordinator && resume ? { opening: { text: leaderStartPrompt(task, workspace, dependencies, this.previousAttempt(task), images.prompt, task.plan, coordinator), imageIds } } : {})
+      }, initial, unattended !== undefined, prepareAdoptedWorkspace, canLaunch).catch((error: unknown) => {
+        if (error === openingCancelled) return null
+        throw error
       })
+      if (!started) return this.changed(this.get(task.id))
+      const { conversation, handoff } = started
+      const deferredOpening = chats.takeDeferredOpening?.(conversation.id) ?? null
       if (unattended) chats.markUnattended(conversation.id, unattended, permissionMode)
-      // The planning agent stopped for the new stage, so nothing reads there any more.
-      await this.removePlanning(task.id)
-      // The agent waits for setup, so its first message finds the worktrees ready; the task shows
-      // as running meanwhile.
-      this.settingUp.add(task.id)
-      let failures: string[]
+      if (!handoff) await this.removePlanning(task.id)
+      this.settingUp.set(task.id, setupEntry)
       try {
+        if (!canLaunch()) {
+          await chats.stopForTask(task.id)
+          return this.changed(this.get(task.id))
+        }
         this.changed(this.save(task.id, { status: 'running', awaitingInput: false }))
-        failures = await this.setUp(conversation.id, workspace, setups)
+        hooks?.onLeaderReady?.(conversation.id, deferredOpening?.handoffPath ?? null, setupWorktrees)
+        if (!handoff) {
+          failures = await this.setUp(conversation.id, workspace, setups, setupAbort.signal)
+          if (!setupAbort.signal.aborted) hooks?.onSetupDone?.()
+        }
       } finally {
-        this.settingUp.delete(task.id)
+        if (this.settingUp.get(task.id) === setupEntry) this.settingUp.delete(task.id)
       }
-      if (!(coordinator && resume)) {
-        const prompt = coordinator
-          ? leaderStartPrompt(task, workspace, dependencies, this.previousAttempt(task), images.prompt, task.plan, coordinator)
-          : chatStartPrompt(task, workspace, dependencies, this.previousAttempt(task), images.prompt, task.plan, unattended !== undefined, permissionMode)
-        await this.sendInitial(task, conversation.id, [prompt, projectNote(setups, failures)].filter(Boolean).join('\n\n'), imageIds)
-      }
+      if (!shouldDeliver()) return this.changed(this.get(task.id))
+      const prompt = deferredOpening?.text ?? (coordinator
+        ? leaderStartPrompt(task, workspace, dependencies, this.previousAttempt(task), images.prompt, task.plan, coordinator)
+        : chatStartPrompt(task, workspace, dependencies, this.previousAttempt(task), images.prompt, task.plan, unattended !== undefined, permissionMode))
+      const sent = await this.sendInitial(task, conversation.id, [prompt, projectNote(setups, failures)].filter(Boolean).join('\n\n'), deferredOpening?.imageIds ?? imageIds, handoff, unattended !== undefined, shouldDeliver, hooks?.deliveryRef)
+      if (sent) hooks?.onInitialSent?.()
       return this.changed(this.get(task.id))
     })
   }
@@ -629,7 +841,9 @@ export class TaskService {
   // Whether the task could be carried out unattended as it stands (see checkScheduleTask).
   scheduleBlocker(id: string): ScheduleTaskBlocker | null {
     const task = this.get(id)
-    return checkScheduleTask(task, this.dependenciesOf(task))
+    const recovering = (task.status === 'pending' || task.status === 'running') && this.sourceInitial(task)
+    const startable = recovering ? { ...task, status: 'pending' as const, conversationId: null } : task
+    return checkScheduleTask(startable, this.dependenciesOf(task))
   }
 
   // Readies a chat task's agent before a message goes to it: planning goes on read-only, work goes on
@@ -655,6 +869,14 @@ export class TaskService {
   // byUser: the user going on in the chat themselves (ConversationService.setSquadGuard).
   async resumeChat(id: string, allowBypass?: boolean, byUser = false): Promise<Task> {
     const task = this.get(id)
+    const initial = task.conversationId ? this.sourceInitial(task) : undefined
+    if (initial && (task.status === 'pending' || task.status === 'running')) {
+      if (!byUser) throw new Rejection('run-in-progress', '任务正在等待首条指令')
+      const receipt = this.chats?.sourceDeliveryReceipt?.(initial.id, initial.ref, 'uncertain')
+      if (!receipt && !task.squadId) return this.start(task.id, allowBypass)
+      // The user can instruct the new stage after reviewing a possibly delivered opening.
+      if (receipt && !this.isLaunching(task.id)) this.store.settleSourceInitial(task.id)
+    }
     // Before its squad runs, the leader plans as any task's agent does.
     if (task.squadId && task.status !== 'pending') return this.requireSquads().resume(id, allowBypass)
     const dependencies = this.dependenciesOf(task)
@@ -750,19 +972,32 @@ export class TaskService {
     return task.conversationId ? (this.requireChats().get(task.conversationId).chat?.turn ?? null) : null
   }
 
+  async checkTrustedSetups(id: string): Promise<void> {
+    await this.trustedSetups(this.get(id))
+  }
+
+  abortSetup(id: string, key?: string): void {
+    const entry = this.settingUp.get(id)
+    if (entry && (key === undefined || entry.key === key)) entry.controller.abort()
+  }
+
   // The config of each project whose worktree this start lays out, refused before anything is laid
   // out when the user has yet to trust its commands; going on in worktrees already there asks nothing.
-  private async trustedSetups(task: Task): Promise<TrustedSetup[]> {
+  private async trustedSetups(task: Task, pendingWorktrees?: ReadonlySet<string>): Promise<TrustedSetup[]> {
     if (!this.setup) return []
+    if (pendingWorktrees) {
+      const paths = task.repos.flatMap((repo) => !repo.reference && repo.worktreePath && pendingWorktrees.has(repo.worktreePath) ? [repo.path] : [])
+      return paths.length ? this.setup.requireTrusted(paths) : []
+    }
     // A reference project is only read, where it is, so setup never runs there.
     const laidOut = await Promise.all(task.repos.map(async (repo) => repo.reference || (repo.worktreePath !== null && (await stat(repo.worktreePath).catch(() => null))?.isDirectory() === true)))
     return this.setup.requireTrusted(task.repos.filter((_, index) => !laidOut[index]).map((repo) => repo.path))
   }
 
-  private async setUp(conversationId: string, workspace: { entries: readonly { topLevel: string | null; dir: string; created: boolean }[] }, setups: readonly TrustedSetup[]): Promise<string[]> {
+  private async setUp(conversationId: string, workspace: { entries: readonly { topLevel: string | null; dir: string; created: boolean }[] }, setups: readonly TrustedSetup[], signal?: AbortSignal): Promise<string[]> {
     if (!this.setup || setups.length === 0) return []
     const made = workspace.entries.flatMap(({ topLevel, dir, created }) => (created && topLevel ? [{ topLevel, dir }] : []))
-    return made.length ? this.setup.setUp(conversationId, made, setups) : []
+    return made.length ? this.setup.setUp(conversationId, made, setups, signal) : []
   }
 
   // A chat task is handed in for review by the user: its agent does not end with the work. A squad
@@ -807,7 +1042,7 @@ export class TaskService {
   setDelegationBusy(busy: (id: string) => boolean): void { this.delegationBusy = busy }
   chatChanged(conversation: Conversation): void {
     const task = conversation.taskId ? this.store.get(conversation.taskId) : null
-    if (!task) {
+    if (!task || this.store.sourceInitialPending(task.id)) {
       return
     }
     const provider = conversation.modelProvider ?? null
@@ -835,51 +1070,120 @@ export class TaskService {
     return this.changed(this.store.update(id, { squadId, agent, status: 'pending', ...(launch ? { launch } : {}) }))
   }
 
+  restoreSquadAssignment(id: string, previous: Pick<Task, 'status' | 'squadId' | 'agent' | 'plan' | 'launch'>, expected: Pick<Task, 'squadId' | 'agent' | 'plan' | 'launch'>): void {
+    const current = this.store.get(id)
+    if (current?.status === 'pending' && current.squadId === expected.squadId && current.agent === expected.agent) {
+      const { plan, launch, ...assignment } = previous
+      this.changed(this.store.update(id, {
+        ...assignment,
+        ...(isDeepStrictEqual(current.plan, expected.plan) ? { plan } : {}),
+        ...(isDeepStrictEqual(current.launch, expected.launch) ? { launch } : {})
+      }))
+    }
+  }
+
   // A squad's leader plans the task with the user first, read-only, on its own model; the plan it
   // settles on is carried out when the squad starts (SquadService.start), by the same leader.
-  async planForSquad(id: string, choice: ModelChoice & Pick<TaskLaunchOptions, 'modelProvider'>, brief: PlanBrief, profile?: AgentProfile): Promise<Task> {
+  async planForSquad(id: string, choice: ModelChoice & Pick<TaskLaunchOptions, 'modelProvider'>, brief: PlanBrief, profile?: AgentProfile, onStarted?: () => void): Promise<Task> {
     const chats = this.requireChats()
     const task = this.get(id)
     if (task.status !== 'pending') throw new Rejection('not-pending')
     if (!task.repos.length) throw new Rejection('missing-repo')
     const { agent } = task
     if (!agent) throw new Rejection('invalid-task')
-    if (!chats.capacityAvailable(agent, task.conversationId)) throw new Rejection('agent-capacity')
+    const initial = this.sourceInitial(task)
+    if (initial) this.checkSourceInitial(task, initial, false)
+    if (!chats.capacityAvailable(agent, initial?.id ?? task.conversationId)) throw new Rejection('agent-capacity')
     return this.launchChat(task, async () => {
       const dependencies = this.dependenciesOf(task)
       const images = await this.images(task)
       const workspace = await prepareRefineWorkspace(task, dependencies, await this.taskRoot(task))
-      const conversation = await chats.startForTask({ id: task.id, title: task.title, agent }, {
+      const { conversation, handoff } = await this.startTaskChat(task, agent, {
         cwd: workspace.cwd, extraDirs: workspace.dirs.filter((dir) => dir !== workspace.cwd && !workspace.references.has(dir)), referenceDirs: [...workspace.references], planOnly: true, session: 'new',
         readable: images.readable, allowBypass: false, permissionMode: 'plan', ...choice, profile, ...(profile?.modelProvider ? { modelProvider: profile.modelProvider } : {})
-      })
-      await chats.send(conversation.id, chatPlanPrompt(task, workspace, dependencies, this.previousAttempt(task), images.prompt, brief), this.chatImageIds(task, images.prompt))
+      }, initial)
+      onStarted?.()
+      const prompt = chatPlanPrompt(task, workspace, dependencies, this.previousAttempt(task), images.prompt, brief)
+      const imageIds = this.chatImageIds(task, images.prompt)
+      if (handoff) await this.sendInitial(task, conversation.id, prompt, imageIds, handoff)
+      else await chats.send(conversation.id, prompt, imageIds)
       return this.changed(this.get(task.id))
     })
   }
 
-  keepSquadPlan(id: string, plan: NonNullable<Task['plan']>): void {
-    this.changed(this.store.update(id, { plan }))
+  keepSquadPlan(id: string, plan: NonNullable<Task['plan']>): Task {
+    return this.changed(this.store.update(id, { plan }))
   }
 
-  async resumeSquadLeader(id: string, allowBypass?: boolean): Promise<Task> {
+  async resumeSquadLeader(id: string, _allowBypass?: boolean, opening?: SquadOpeningHooks & {
+    setupWorktrees: readonly string[]
+    coordinator: string
+    handoffPath: string | null
+    profile?: AgentProfile
+  }): Promise<Task> {
     const task = this.get(id)
     if (task.status === 'abandoned' || task.status === 'pending') throw new Rejection('not-running')
     const dependencies = this.dependenciesOf(task)
     if (dependencies.some((dependency) => dependency.status !== 'done')) throw new Rejection('dependencies-unfinished')
-    const conversation = task.conversationId ? this.requireChats().get(task.conversationId) : null
+    const chats = this.requireChats()
+    const conversation = task.conversationId ? chats.get(task.conversationId) : null
     if (!conversation) throw new Rejection('no-chat')
     return this.launchChat(task, async () => {
-      const setups = await this.trustedSetups(task)
-      const workspace = await prepareWorkspace(task, dependencies, await this.taskRoot(task))
-      this.store.update(task.id, { repos: workspace.repos })
-      const images = await this.images(task)
-      await this.requireChats().startForTask({ id: task.id, title: task.title, agent: conversation.agent }, {
-        cwd: workspace.cwd, extraDirs: workspace.extraDirs, referenceDirs: workspace.referenceDirs, planOnly: false, readable: images.readable,
-        workspaceReadOnly: true, session: 'resume', allowBypass: false
-      })
-      await this.setUp(conversation.id, workspace, setups)
-      return task.status === 'running' ? this.get(id) : this.changed(this.save(task.id, { status: 'running', awaitingInput: false }))
+      const setupAbort = new AbortController()
+      const setupEntry = { key: opening?.setupKey ?? null, controller: setupAbort }
+      const canLaunch = () => !setupAbort.signal.aborted && opening?.shouldSendInitial?.() !== false
+      if (opening) this.settingUp.set(task.id, setupEntry)
+      try {
+        const setupWorktrees = opening && new Set(opening.setupWorktrees)
+        const setups = await this.trustedSetups(task, setupWorktrees)
+        const workspace = await prepareWorkspace(task, dependencies, await this.taskRoot(task))
+        this.store.update(task.id, { repos: workspace.repos })
+        const images = await this.images(task)
+        const imageIds = this.chatImageIds(task, images.prompt)
+        const prompt = opening && leaderStartPrompt(task, workspace, dependencies, this.previousAttempt(task), images.prompt, task.plan, opening.coordinator)
+        const initial = opening ? this.sourceInitial(task) : undefined
+        const agent = initial ? task.agent ?? conversation.agent : conversation.agent
+        const handoffPath = opening?.handoffPath
+        if (!canLaunch()) return this.changed(this.get(id))
+        const started = await this.startTaskChat(task, agent, {
+          cwd: workspace.cwd, extraDirs: workspace.extraDirs, referenceDirs: workspace.referenceDirs, planOnly: false,
+          readable: handoffPath ? [...images.readable, handoffPath] : images.readable,
+          workspaceReadOnly: true, session: 'resume', allowBypass: false,
+          ...(initial ? { ...task.launch, permissionMode: agentDescriptor(agent).readOnlyMode } : {}),
+          ...(opening?.profile ? { profile: opening.profile } : {}),
+          deferOpening: Boolean(opening),
+          ...(prompt && !handoffPath ? { opening: { text: prompt, imageIds } } : {})
+        }, initial, false, undefined, canLaunch).catch((error: unknown) => {
+          if (error === openingCancelled) return null
+          throw error
+        })
+        if (!started) return this.changed(this.get(id))
+        const deferred = chats.takeDeferredOpening?.(started.conversation.id)
+        if (!canLaunch()) {
+          await chats.stopForTask(task.id)
+          return this.changed(this.get(id))
+        }
+        if (!opening || !setupWorktrees) {
+          await this.setUp(started.conversation.id, workspace, setups)
+          return task.status === 'running' ? this.get(id) : this.changed(this.save(task.id, { status: 'running', awaitingInput: false }))
+        }
+        if (this.get(id).status !== 'running') this.changed(this.save(id, { status: 'running', awaitingInput: false }))
+        const shouldDeliver = () => canLaunch() && this.get(id).status === 'running'
+        const entries = workspace.entries.map((entry) => ({ ...entry, created: !entry.reference && setupWorktrees.has(entry.dir) }))
+        const failures = await this.setUp(started.conversation.id, { entries }, setups, setupAbort.signal)
+        if (!setupAbort.signal.aborted) {
+          if (initial) this.store.setSourceInitialSetup(id, 'done')
+          opening.onSetupDone?.()
+        }
+        if (this.settingUp.get(task.id) === setupEntry) this.settingUp.delete(task.id)
+        if (!shouldDeliver()) return this.changed(this.get(id))
+        const text = handoffPath ? handoffMessage(handoffPath, prompt ?? '') : deferred?.text ?? prompt
+        const sent = await this.sendInitial(task, started.conversation.id, [text, projectNote(setups, failures)].filter(Boolean).join('\n\n'), deferred?.imageIds ?? imageIds, started.handoff, false, shouldDeliver, opening.deliveryRef)
+        if (sent) opening.onInitialSent?.()
+        return this.changed(this.get(id))
+      } finally {
+        if (this.settingUp.get(task.id) === setupEntry) this.settingUp.delete(task.id)
+      }
     })
   }
 
@@ -928,13 +1232,19 @@ export class TaskService {
     const task = this.get(id)
     if (this.isLaunching(task.id)) throw new Rejection('run-in-progress')
     const dependents = this.store.dependents(task.id)
-    await this.squads?.remove(task.id)
-    await this.chats?.deleteForTask(task.id)
-    // Worktrees are left on disk: they may hold the only copy of the agent's work. Planning
-    // checkouts hold none, so they go, unless one holds changes after all.
-    await this.removePlanning(task.id)
-    this.store.delete(task.id)
-    this.emit({ type: 'deleted', id: task.id })
+    const keepConversation = task.conversationId && task.conversationId === task.sourceInvestigationConversationId
+    this.launching.add(task.id)
+    try {
+      await this.investigationTasks?.beforeDelete(task)
+      await this.squads?.remove(task.id)
+      if (keepConversation) await this.chats?.stopForTask(task.id)
+      else await this.chats?.deleteForTask(task.id)
+      // Worktrees are left on disk: they may hold the only copy of the agent's work.
+      if (!keepConversation) await this.removePlanning(task.id)
+      this.store.delete(task.id, keepConversation ? this.investigationTasks?.transfer(task, false) : null)
+      this.emit({ type: 'deleted', id: task.id })
+      if (keepConversation && task.conversationId) this.chats?.publishTaskConversation?.(task.conversationId)
+    } finally { this.launching.delete(task.id) }
     const shown = new Set([...task.images, ...(task.sourceSnapshot?.images ?? [])].map((image) => image.id))
     if (shown.size > 0) {
       void this.sweeper?.sweep(FREED_ATTACHMENT_GRACE_MS, shown)
@@ -954,8 +1264,13 @@ export class TaskService {
     const attached = await Promise.all(
       task.images.map(async (image, index) => ({ label: imageLabel(image, index), path: await this.attachments.pathOf(image.id) }))
     )
+    const sourceImages = task.sourceSnapshot?.images ?? []
+    const attachedIds = new Set(task.images.map((image) => image.id))
+    const uniqueSource = task.sourceInvestigationConversationId
+      ? [...new Map(sourceImages.filter((image) => !attachedIds.has(image.id)).map((image) => [image.id, image])).values()]
+      : sourceImages
     const source = await Promise.all(
-      (task.sourceSnapshot?.images ?? []).map(async (image) => ({ name: image.name, path: await this.attachments.pathOf(image.id) }))
+      uniqueSource.map(async (image) => ({ name: image.name, path: await this.attachments.pathOf(image.id) }))
     )
     const present = (list: readonly { path: string | null }[]) => list.flatMap((image) => (image.path ? [image.path] : []))
     return { prompt: { attached, source }, readable: [...present(attached), ...present(source)] }
@@ -981,9 +1296,11 @@ export class TaskService {
 
   // Every status change goes through here, so a run is counted however the task moved. Keeping
   // the record is secondary: failing to never fails the move itself.
-  private save(id: string, patch: TaskPatch): Task {
+  // journal: whether the change is noted for what follows a status change (false only for core's
+  // own acceptance, acceptFinished).
+  private save(id: string, patch: TaskPatch, journal = true): Task {
     const before = this.store.get(id)
-    const link = before && patch.status && patch.status !== before.status ? this.statusJournal?.(before, patch.status) ?? undefined : undefined
+    const link = journal && before && patch.status && patch.status !== before.status ? this.statusJournal?.(before, patch.status) ?? undefined : undefined
     const after = this.store.update(id, patch.status && patch.status !== 'pending' ? { ...patch, autoRun: false } : patch, link)
     if (this.runs && before) {
       try {

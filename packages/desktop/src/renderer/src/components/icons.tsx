@@ -272,7 +272,25 @@ function TraeMark() {
   )
 }
 
-const AGENT_MARKS = { claude: ClaudeMark, codex: CodexMark, cursor: CursorMark, opencode: OpenCodeMark, pi: PiMark, dsh: DeepSeekMark, antigravity: AntigravityMark, zcode: ZCodeMark, kimi: KimiMark, gemini: GeminiMark, codebuddy: CodeBuddyMark, codearts: CodeArtsMark, trae: TraeMark } satisfies Record<AgentKind, () => ReactElement>
+// omp's Pi with its plugin connector, from assets/icon.svg in can1357/oh-my-pi, in one colour.
+function OmpMark() {
+  return (
+    <svg className="agent-mark" viewBox="10 -5 100 100" fill="currentColor" aria-hidden="true">
+      <path fillRule="evenodd" d="M10 8h100v12H10zM25 20h12v62H25zM75 20h12v35h4v16H71V55h4zM76 59v8h3v-8zm6 0v8h3v-8z" />
+    </svg>
+  )
+}
+
+// A monogram "H" for Hermes Agent (official marks are colour assets; this is the monochrome stand-in).
+function HermesMark() {
+  return (
+    <svg className="agent-mark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M4 3h4v6h8V3h4v18h-4v-6H8v6H4z" />
+    </svg>
+  )
+}
+
+const AGENT_MARKS = { claude: ClaudeMark, codex: CodexMark, cursor: CursorMark, opencode: OpenCodeMark, pi: PiMark, dsh: DeepSeekMark, antigravity: AntigravityMark, zcode: ZCodeMark, kimi: KimiMark, gemini: GeminiMark, codebuddy: CodeBuddyMark, codearts: CodeArtsMark, trae: TraeMark, omp: OmpMark, hermes: HermesMark } satisfies Record<AgentKind, () => ReactElement>
 
 export function AgentIcon({ agent }: { agent: AgentKind | null }) {
   if (agent === null) return <NoAgentMark />
@@ -1261,6 +1279,16 @@ export function ProxyIcon() {
       <circle cx="15.5" cy="5.5" r="2" />
       <circle cx="15.5" cy="14.5" r="2" />
       <path d="M6.4 9.2 13.6 6.3M6.4 10.8 13.6 13.7" />
+    </svg>
+  )
+}
+
+// Staggered streaming bullet-screen bars for danmaku controls and settings.
+export function DanmakuIcon() {
+  return (
+    <svg {...stroked}>
+      <rect x="2.5" y="4" width="15" height="12" rx="2" />
+      <path d="M5.5 7.5h6M9.5 10h5M5.5 12.5h4.5" />
     </svg>
   )
 }

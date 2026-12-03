@@ -71,6 +71,7 @@ export function fakeChatDaemon() {
     spawnCliUpgrade: () => { throw new Error('upgrade not mocked') },
     portsList: () => [],
     portsStop: () => ({ ok: true }),
+    processUnder: () => ({ under: true }),
     awakeSet: () => ({ active: false, supported: true, problem: null }),
     awakeStatus: () => ({ active: false, supported: true, problem: null }),
     info: () => ({ version: '0.0.0', pid: process.pid, features: fake.features }),

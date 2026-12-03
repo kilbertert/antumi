@@ -90,6 +90,7 @@ export * from './agent-proxy'
 export * from './agent-proxy-policy'
 
 export * from './wechat-remote'
+export * from './danmaku'
 
 export * from './requirement'
 export * from './requirement-project'

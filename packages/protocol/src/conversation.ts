@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { AgentAccountId } from './agent-account'
 import { AgentProfile } from './agent-profile'
 import { ChatContextUse, ChatDecision, ChatTurnActivity, ChatTurnState } from './chat'
 import { ConversationRoute, ModelProviderId, ProviderRoute } from './model-provider'
@@ -34,6 +35,8 @@ export const Conversation = z.object({
   workspacePath: z.string(),
   // Ordered: primary project first, followed by additional directories.
   projectPaths: z.array(z.string()),
+  // The imported session's Git project for display. Its workspace and file scope stay local to its checkout.
+  projectGroupPath: z.string().optional(),
   // Folders the agent may read but never edit: a task's reference projects. Older cores leave it out.
   referencePaths: z.array(z.string()).optional(),
   managedWorkspace: z.boolean(),
@@ -72,6 +75,8 @@ export const Conversation = z.object({
     // While the turn runs. Older cores leave it out.
     doing: ConversationDoing.nullable().optional(),
     turnStartedAt: z.number().nullable().optional(),
+    // Together with sessionId, identifies the exact turn that can be stopped after an interrupt.
+    interruptTurnKey: z.string().optional(),
     // Running only on what the agent left in the background, its turn over: the model and effort
     // change and a message starts a turn, as when idle. Older cores leave it out.
     betweenTurns: z.boolean().optional()
@@ -130,6 +135,8 @@ export type Conversation= z.infer<typeof Conversation>
 
 // A fresh conversation's settings, without any session, history or task ownership.
 export const ConversationConfiguration = Conversation.pick({ agent: true, projectPaths: true, modelProvider: true }).extend({
+  profileId: z.string().uuid().nullable().optional(),
+  account: AgentAccountId.nullable().optional(),
   permissionMode: z.string().nullable(),
   model: z.string().nullable(),
   effort: z.string().nullable()
@@ -190,7 +197,11 @@ export const ConversationMessage = z.object({
 export type ConversationMessage = z.infer<typeof ConversationMessage>
 
 // A conversation whose messages contain a search query, with the text around the latest match.
-export const ConversationSearchHit = z.object({ conversationId: z.string().uuid(), snippet: z.string() })
+// message is where that match is: the turn the user's message `u:<ref>` in the stage opened, in
+// the user's words or the agent's reply. Older cores send none.
+export const ConversationSearchMessage = z.object({ stageId: z.string(), ref: z.string(), role: z.enum(['user', 'assistant']) })
+export type ConversationSearchMessage = z.infer<typeof ConversationSearchMessage>
+export const ConversationSearchHit = z.object({ conversationId: z.string().uuid(), snippet: z.string(), message: ConversationSearchMessage.optional() })
 export type ConversationSearchHit = z.infer<typeof ConversationSearchHit>
 
 // What a project folder has checked out: a branch, or a short commit id when HEAD is detached.

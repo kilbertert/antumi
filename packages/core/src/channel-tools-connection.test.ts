@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PROTOCOL_VERSION, connectRpc, coreUrl, rpcSchemas, type RpcMethod } from '@antumi/protocol'
 import { channelMcpHandler } from './mcp-channel-tools'
+import { OUTSIDE_AGENT_REFUSAL, processGate } from './mcp-process-gate'
 import { Rejection } from './rejection'
 import { holdToChannelTools, ownsChannelTools, startRpcServer, type RpcHandlers, type RpcServer } from './rpc-server'
 
@@ -30,6 +31,11 @@ describe('a channel-tools connection', () => {
         if (!ownsChannelTools(connection, conversationId)) throw new Rejection('channel-tools-only')
         called.push(`list for ${conversationId}`)
         return []
+      },
+      'conversations.ownsProcess': ({ id }, connection) => {
+        if (connection.channelTools && !ownsChannelTools(connection, id)) throw new Rejection('channel-tools-only')
+        called.push(`owns for ${id}`)
+        return { owns: true }
       }
     }
     const missing = () => { throw new Rejection('not-in-test') }
@@ -45,6 +51,9 @@ describe('a channel-tools connection', () => {
     await expect(rpc.call('channelTools.call', { conversationId: OTHER, tool: 'project_read' })).rejects.toMatchObject({ reason: 'channel-tools-only' })
     expect(await rpc.call('channelTools.list', { conversationId: OWN })).toEqual([])
     await expect(rpc.call('channelTools.list', { conversationId: OTHER })).rejects.toMatchObject({ reason: 'channel-tools-only' })
+    // Whether it runs under its own conversation's agent, and no other's.
+    expect(await rpc.call('conversations.ownsProcess', { id: OWN, pid: 42 })).toEqual({ owns: true })
+    await expect(rpc.call('conversations.ownsProcess', { id: OTHER, pid: 42 })).rejects.toMatchObject({ reason: 'channel-tools-only' })
     await expect(rpc.call('conversations.list', {})).rejects.toMatchObject({ reason: 'channel-tools-only' })
     await expect(rpc.call('files.read', { path: '/etc/passwd' })).rejects.toMatchObject({ reason: 'channel-tools-only' })
     await expect(rpc.call('tasks.create', { title: 'arbitrary task', repos: ['/private'] })).rejects.toMatchObject({ reason: 'channel-tools-only' })
@@ -53,7 +62,7 @@ describe('a channel-tools connection', () => {
     await expect(rpc.call('squadCalls.dispatch', { id: OWN, squadId: OTHER, instruction: 'escape', ref: 'escape' })).rejects.toMatchObject({ reason: 'channel-tools-only' })
     // Saying hello again does not give back what the first one gave up.
     await expect(rpc.call('system.hello', { protocolVersion: PROTOCOL_VERSION })).rejects.toMatchObject({ reason: 'channel-tools-only' })
-    expect(called).toEqual([`project_read for ${OWN}`, `list for ${OWN}`])
+    expect(called).toEqual([`project_read for ${OWN}`, `list for ${OWN}`, `owns for ${OWN}`])
     rpc.close()
   })
 
@@ -107,6 +116,14 @@ describe('the MCP server of a locked-down conversation', () => {
     expect(calls).toEqual(['lark_create_doc'])
     const offline = channelMcpHandler(async () => ({ text: '', isError: false }), undefined, async () => { throw new Error('core is down') })
     expect((await ask(offline, 'tools/list') as { tools: { name: string }[] }).tools.map((tool) => tool.name)).toEqual(['project_list', 'project_search', 'project_read', 'task_create'])
+  })
+
+  it('refuses every call when it is not under its conversation\'s agent, and still lists the tools', async () => {
+    const calls: string[] = []
+    const handle = channelMcpHandler(async (tool) => { calls.push(tool); return { text: 'ok', isError: false } }, undefined, undefined, processGate(async () => false))
+    expect((await ask(handle, 'tools/list') as { tools: unknown[] }).tools).toHaveLength(4)
+    expect(await ask(handle, 'tools/call', { name: 'project_list' })).toEqual({ content: [{ type: 'text', text: OUTSIDE_AGENT_REFUSAL }], isError: true })
+    expect(calls).toEqual([])
   })
 
   it('answers a failed call as the tool rather than dying', async () => {

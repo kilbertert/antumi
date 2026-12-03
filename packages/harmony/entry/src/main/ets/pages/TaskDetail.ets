@@ -170,9 +170,11 @@ struct TaskPage {
                   .fontSize(13)
                   .fontColor(this.colors.textMuted)
               }
-              if (this.task()!.conversationId !== null) {
+              if (this.task()!.conversationId || this.task()!.sourceInvestigationConversationId) {
                 this.ActionButton('open', say('open_conversation'), false, false, () => {
-                  if (this.pathStack !== null) this.pathStack.pushPathByName('chat', this.task()!.conversationId!);
+                  const task = this.task();
+                  const conversationId = task?.conversationId ?? task?.sourceInvestigationConversationId;
+                  if (this.pathStack !== null && conversationId) this.pathStack.pushPathByName('chat', conversationId);
                 })
               }
               if (this.operates() && canMarkDone(this.task()!)) {
