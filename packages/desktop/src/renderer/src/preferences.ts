@@ -6,7 +6,6 @@ import { WallpaperAsset } from '../../shared/wallpaper'
 import { PALETTES } from './palettes'
 import { PROJECT_COLORS } from './project-colors'
 import { MarkdownThemeLibrary, MarkdownThemeSelection } from './markdown-theme-packs'
-import { PetLevelPreference, PetSizePreference, PetStylePreference, PetModePreference, PetOpacityPreference, PetSavedPositionPreference, PetMiniEdgePreference } from './pet-preferences'
 import { DanmakuPreferences } from './danmaku-preferences'
 import { COLLAPSED_NAVIGATION_WIDTH, DEFAULT_CONVERSATION_LIST_WIDTH, DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from './sidebar-width'
 import { SetupProgress } from './setup-progress'
@@ -49,20 +48,6 @@ const Preferences = z.object({
   backdropGlassBlur: z.number().int().min(0).max(24).catch(12),
   backdropFit: z.enum(BACKDROP_FITS).catch('cover'),
   wallpaper: WallpaperAsset.nullable().catch(null),
-  petStyle: PetStylePreference,
-  petLevel: PetLevelPreference,
-  petSize: PetSizePreference,
-  petMode: PetModePreference,
-  petOpacity: PetOpacityPreference,
-  petShowHud: z.boolean().catch(true),
-  petShowPermissionBubble: z.boolean().catch(true),
-  petNotifyEvents: z.boolean().catch(true),
-  petNotifySound: z.boolean().catch(false),
-  petEdgeSnap: z.boolean().catch(true),
-  petDnd: z.boolean().catch(false),
-  petRememberPosition: z.boolean().catch(true),
-  petSavedPosition: PetSavedPositionPreference,
-  petMiniEdge: PetMiniEdgePreference,
   danmaku: DanmakuPreferences,
   terminalFontSize: z.number().int().min(10).max(20).catch(12),
   // How far apart the terminal's lines are, as a multiple of the font's own line: Geist Mono's is
@@ -224,9 +209,6 @@ export function migratePreferencesRecord(saved: unknown): unknown {
       backdropMode: preset.success ? 'preset' : 'none',
       ...(preset.success ? { backdropPreset: preset.data } : {})
     }
-  }
-  if (typeof saved === 'object' && saved !== null && !('petMode' in saved) && 'petLevel' in saved && saved.petLevel === 'off') {
-    saved = { ...saved, petMode: 'off', petLevel: 'medium' }
   }
   return saved
 }

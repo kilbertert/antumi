@@ -81,7 +81,7 @@ describe('ConversationService', () => {
       undefined!, undefined!, undefined!, limits, undefined!, undefined!, undefined!, undefined!, undefined!,
       undefined!, undefined!, undefined!, undefined!,
       undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, profiles)
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, profiles)
   }
 
   async function withLimits(check: (limits: UsageLimitResumes, schedules: ScheduleService) => Promise<void>) {

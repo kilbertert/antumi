@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentProxyService } from './agent-proxy'
 import { CcSwitchImport } from './cc-switch-import'
 import type { SquadCallService } from './squad-call-service'
+import { type RequirementService } from './requirement-service'
 import { homedir } from 'node:os'
 import type { AgentProfileService } from './agent-profile-service'
 import type { AgentMemoryService } from './agent-memory-service'
@@ -21,7 +22,7 @@ import type { AttachmentStore } from './attachment-store'
 import type { AttachmentUploads } from './attachment-uploads'
 import type { BrowserService } from './browser-service'
 import type { SessionHost } from './daemon-client'
-import { findFiles, searchFiles } from './file-search'
+import { findFiles, searchFiles, searchKnowledgeFiles } from './file-search'
 import { ConversationFiles, fileScope } from './conversation-files'
 import { codexPreviewRoot, readCodexVisualization } from './agents/codex/codex-visualizations'
 import { ConversationPreviews } from './conversation-previews'
@@ -30,7 +31,6 @@ import { Rejection } from './rejection'
 import { sendSourceRunMessage } from './source-run-reconcile'
 import { localSkillFolders } from './local-skills'
 import type { PluginService } from './plugin-service'
-import type { PetLibrary } from './pet-library'
 import type { SourceWriteback } from './source-writeback'
 import { condensedReport, condensePrompt } from './source-report-prompt'
 import type { SourceUpdates } from './source-updates'
@@ -134,7 +134,6 @@ export function createRpcHandlers(
   cliMaintenance?: AgentCliMaintenance,
   analytics?: UsageAnalytics,
   automation?: UsageAutomation,
-  pets?: PetLibrary,
   projectStar?: ProjectStar,
   profiles?: AgentProfileService,
   bookmarks?: BookmarkStore,
@@ -149,11 +148,16 @@ export function createRpcHandlers(
   agentProxy?: AgentProxyService,
   wechat?: WechatRemoteService,
   memories?: AgentMemoryService,
-  danmakuCorpus?: DanmakuCorpusStore
+  danmakuCorpus?: DanmakuCorpusStore,
+  requirements?: RequirementService
 ): RpcHandlers {
   const writer = (): SourceWriteback => {
     if (!writeback) throw new Rejection('source-writeback-unavailable')
     return writeback
+  }
+  const requirementService = () => {
+    if (!requirements) throw new Rejection('requirements-unavailable')
+    return requirements
   }
   const mobileService = (): MobileService => {
     if (!mobile) throw new Rejection('mobile-unavailable')
@@ -163,7 +167,7 @@ export function createRpcHandlers(
     if (!wechat) throw new Rejection('wechat-unavailable')
     return wechat
   }
-  const hello = () => ({ protocolVersion: PROTOCOL_VERSION, serverVersion: packageJson.version, home: { path: homedir(), windows: process.platform === 'win32' }, worktreesDefault: worktrees.defaultRoot(), features: CORE_FEATURES.filter((feature) => (feature !== 'agent-proxy' || Boolean(agentProxy)) && (feature !== 'agent-profiles' || Boolean(profiles)) && (!['agent-memory', 'agent-memory-review'].includes(feature) || Boolean(memories)) && (feature !== 'project-star' || Boolean(projectStar)) && (feature !== 'bookmarks' || Boolean(bookmarks)) && (feature !== 'browser-history' || Boolean(browserHistory)) && (feature !== 'browser-sites' || Boolean(browserSites)) && (feature !== 'pets' || Boolean(pets)) && (!['squads', 'squad-permission-mode'].includes(feature) || Boolean(squads)) && (feature !== 'squad-calls' || Boolean(squadCalls)) && (!['plugins', 'plugin-recommendations', 'plugin-packages', 'plugin-pages'].includes(feature) || Boolean(plugins)) && (!['skills-library', 'skills-search', 'skills-activation'].includes(feature) || Boolean(skills)) && (feature !== 'mcp-servers' || Boolean(mcpServers)) && (feature !== 'small-model-stats' || Boolean(smallModels)) && (!['model-providers', 'model-provider-models', 'cc-switch-import'].includes(feature) || Boolean(modelProviders)) && (feature !== 'agent-accounts' || Boolean(accounts)) && (feature !== 'pull-requests' || Boolean(pullRequests)) && (feature !== 'mobile' || Boolean(mobile)) && (feature !== 'mobile-push-harmony' || Boolean(mobile?.pushesToHarmony())) && (feature !== 'wechat-remote' || Boolean(wechat)) && (!['channels', 'channel-readiness', 'channel-tasks', 'channel-task-reports', 'channel-task-cards', 'channel-platform-tools'].includes(feature) || Boolean(channels)) && (feature !== 'attachment-sweep' || Boolean(attachments.sweeper)) && (!['source-writeback', 'source-writeback-lanes', 'source-writeback-per-type'].includes(feature) || Boolean(writeback))) })
+  const hello = () => ({ protocolVersion: PROTOCOL_VERSION, serverVersion: packageJson.version, home: { path: homedir(), windows: process.platform === 'win32' }, worktreesDefault: worktrees.defaultRoot(), features: CORE_FEATURES.filter((feature) => (!['requirements', 'requirement-prototypes'].includes(feature) || Boolean(requirements)) && (feature !== 'requirement-evidence' || Boolean(requirements?.evidenceSupported)) && (feature !== 'requirement-knowledge-evidence' || Boolean(requirements?.knowledgeEvidenceSupported)) && (feature !== 'requirement-project-iterations' || Boolean(requirements?.projectIterationsSupported)) && (feature !== 'agent-proxy' || Boolean(agentProxy)) && (feature !== 'agent-profiles' || Boolean(profiles)) && (!['agent-memory', 'agent-memory-review'].includes(feature) || Boolean(memories)) && (feature !== 'project-star' || Boolean(projectStar)) && (feature !== 'bookmarks' || Boolean(bookmarks)) && (feature !== 'browser-history' || Boolean(browserHistory)) && (feature !== 'browser-sites' || Boolean(browserSites)) && (!['squads', 'squad-permission-mode'].includes(feature) || Boolean(squads)) && (feature !== 'squad-calls' || Boolean(squadCalls)) && (!['plugins', 'plugin-recommendations', 'plugin-packages', 'plugin-pages'].includes(feature) || Boolean(plugins)) && (!['skills-library', 'skills-search', 'skills-activation'].includes(feature) || Boolean(skills)) && (feature !== 'mcp-servers' || Boolean(mcpServers)) && (feature !== 'small-model-stats' || Boolean(smallModels)) && (!['model-providers', 'model-provider-models', 'cc-switch-import'].includes(feature) || Boolean(modelProviders)) && (feature !== 'agent-accounts' || Boolean(accounts)) && (feature !== 'pull-requests' || Boolean(pullRequests)) && (feature !== 'mobile' || Boolean(mobile)) && (feature !== 'mobile-push-harmony' || Boolean(mobile?.pushesToHarmony())) && (feature !== 'wechat-remote' || Boolean(wechat)) && (!['channels', 'channel-readiness', 'channel-tasks', 'channel-task-reports', 'channel-task-cards', 'channel-platform-tools'].includes(feature) || Boolean(channels)) && (feature !== 'attachment-sweep' || Boolean(attachments.sweeper)) && (!['source-writeback', 'source-writeback-lanes', 'source-writeback-per-type'].includes(feature) || Boolean(writeback))) })
   const channelService = (): ChannelService => {
     if (!channels) throw new Rejection('channels-unavailable')
     return channels
@@ -199,10 +203,6 @@ export function createRpcHandlers(
   const historyStore = (): BrowserHistoryStore => {
     if (!browserHistory) throw new Rejection('browser-history-unavailable')
     return browserHistory
-  }
-  const petLibrary = (): PetLibrary => {
-    if (!pets) throw new Rejection('pets-unavailable')
-    return pets
   }
   const maintenance = (): AgentCliMaintenance => {
     if (!cliMaintenance) throw new Rejection('agent-cli-maintenance-unavailable')
@@ -650,11 +650,6 @@ export function createRpcHandlers(
       }, conversationId ? conversations.quickProvider(conversationId) : undefined)
       return { message: cleanCommitMessage(answer.text), model: answer.model }
     },
-    'pets.list': ({ refresh }) => petLibrary().list(refresh),
-    'pets.install': ({ id }) => petLibrary().install(id),
-    'pets.cancel': ({ id }) => { petLibrary().cancel(id); return OK },
-    'pets.remove': ({ id }) => petLibrary().remove(id),
-    'pets.read': ({ id }) => petLibrary().read(id),
     'system.hello': ({ client }, connection) => {
       if (client?.kind === 'mobile') mobileService().authorize(connection, client.deviceId)
       // From here on the connection may only run that conversation's tools.
@@ -816,6 +811,22 @@ export function createRpcHandlers(
     'system.installAgentCli': ({ agent }) => cliInstaller.install(agent),
     'tasks.list': ({ status }) => service.list(status),
     'tasks.get': ({ id }) => service.get(id),
+    'requirements.list': () => requirementService().list(),
+    'requirements.get': ({ id }) => requirementService().get(id),
+    'requirements.import': (params) => requirementService().import(params),
+    'requirements.revise': (params) => requirementService().revise(params),
+    'requirements.solution': (params) => requirementService().solution(params),
+    'requirements.review': (params) => requirementService().review(params),
+    'requirements.handoff': (params) => requirementService().handoff(params),
+    'requirements.context': (params) => requirementService().context(params),
+    'requirements.searchEvidence': (params) => requirementService().searchEvidence(params, searchFiles),
+    'requirements.readEvidence': (params) => requirementService().readEvidence(params),
+    'requirements.searchKnowledge': (params) => requirementService().searchKnowledge(params, searchKnowledgeFiles),
+    'requirements.readKnowledge': (params) => requirementService().readKnowledge(params),
+    'requirements.projects': () => requirementService().projects(),
+    'requirements.saveProject': (params) => requirementService().saveProject(params),
+    'requirements.archiveProject': ({ id, archived }) => requirementService().archiveProject(id, archived),
+    'requirements.saveIteration': (params) => requirementService().saveIteration(params),
     'tasks.create': (params, connection) => {
       // A squad is set up on the computer, with the agent profiles it runs.
       if (connection.mobile && params.squadId) throw new Rejection('mobile-not-allowed', 'squads are set up on the computer')
@@ -857,14 +868,14 @@ export function createRpcHandlers(
       return { owns: await conversationOwnsProcess((params) => sessions.request('processUnder', params), id, pid, stageId) }
     },
     'conversations.helper': ({ id }) => conversations.helper(id),
-    'conversations.create': ({ agent, projectPaths, worktree, branch, allowBypass, permissionMode, model, effort, deferStart, deferWorkspace, helperOf, modelProvider, profileId, account }, connection) => {
+    'conversations.create': ({ agent, projectPaths, worktree, branch, allowBypass, permissionMode, model, effort, deferStart, deferWorkspace, helperOf, modelProvider, profileId, account, knowledgeBase }, connection) => {
       if (connection.mobile && (helperOf || profileId)) throw new Rejection('mobile-project-not-recent', 'pick a recent project')
       requireRecentForPhone(connection, projectPaths)
       const profile = profileId ? profileService().get(profileId) : undefined
       if (profile && (profile.agent !== agent || helperOf)) throw new Rejection('invalid-params', '智能体配置与会话不匹配')
       return conversations.create(agent, projectPaths, allowBypass, { permissionMode: profile?.capability === 'readOnly' ? agentDescriptor(agent).readOnlyMode : permissionMode,
         model: model ?? profile?.model ?? undefined, effort: effort ?? (model && model !== profile?.model ? undefined : profile?.effort ?? undefined), worktree, branch, deferStart, deferWorkspace, helperOf,
-        modelProvider: profile?.modelProvider ?? modelProvider, profile, ...(account ? { account } : {}) })
+        modelProvider: profile?.modelProvider ?? modelProvider, profile, ...(account ? { account } : {}), knowledgeBase })
     },
     'conversations.chatCatalog': ({ agent, modelProvider, refresh }, connection) => conversations.chatCatalog(agent, modelProvider, !connection.mobile && refresh),
     'conversations.chatCatalogProblem': ({ agent }) => conversations.chatCatalogProblem(agent),
@@ -1310,6 +1321,10 @@ export function createRpcHandlers(
     'sources.refresh': ({ provider, instance }) => sources.refresh(provider, instance),
     'sources.issue': ({ provider, instance, key, images }) => sources.issue(provider, instance, key, images),
     'sources.issueComments': ({ provider, instance, key, options }) => sources.issueComments(provider, instance, key, options),
+    'sources.attachment': ({ provider, instance, key, attachmentId, expectedSize, binding }) => {
+      if (binding && sources.requirementBinding(provider, instance) !== binding) throw new Rejection('requirement-source-changed', '禅道站点已更换，不能从新站点下载旧需求附件')
+      return sources.attachment(provider, instance, key, attachmentId, expectedSize ?? null)
+    },
     'sources.import': ({ provider, instance, key, agent }) => sources.import(provider, instance, key, agent ?? null),
     'sources.investigate': ({ provider, instance, key, ...options }) => sources.investigate(provider, instance, key, options),
     'sources.retryInvestigation': ({ id }) => sources.retryInvestigation(id),

@@ -81,6 +81,21 @@ describe('TaskStore migrations', () => {
     store.close()
   })
 
+  it('commits a solution handoff and its source together, rejecting duplicate writes', () => {
+    const first = new TaskStore(file)
+    const solutionId = '11111111-1111-4111-8111-111111111111'
+    const source = { provider: 'zentao', instance: 'default', key: 'story-1', name: 'ZenTao', url: 'https://example.test/1' }
+    const snapshot = { markdown: 'original', fetchedAt: 100, images: [], attachments: [] }
+    const task = first.create('Solution', { details: 'accepted', source, sourceSnapshot: snapshot }, solutionId)
+    first.close()
+    const reopened = new TaskStore(file)
+    expect(reopened.requirementTask(solutionId)).toMatchObject({ id: task.id, source, sourceSnapshot: snapshot })
+    // A duplicate writer fails inside the transaction; no orphan task survives.
+    expect(() => reopened.create('Duplicate', {}, solutionId)).toThrow()
+    expect(reopened.list()).toHaveLength(1)
+    reopened.close()
+  })
+
   it('persists channel origins and atomically rejects duplicate messages after reopening', () => {
     const source = {
       channelId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222',
@@ -450,5 +465,57 @@ describe('TaskStore migrations', () => {
     const reopened = new ConversationStore(file)
     expect(reopened.get(id)?.source).toBeNull()
     reopened.close()
+  })
+
+  it('upgrades a fork 0.21.8 database at version 77 without losing requirements or skipping upstream tables', () => {
+    const raw = new DatabaseSync(file)
+    raw.exec('PRAGMA foreign_keys = ON')
+    // Legacy fork 0.21.8 ran upstream 0..74 (version 75) followed by requirements (76) and requirement_projects (77).
+    const forkBase = MIGRATIONS.findIndex((sql) => sql.includes('CREATE TABLE squad_calls'))
+    const reqMigrations = MIGRATIONS.slice(-2)
+    applyLegacyMigrations(raw, [...MIGRATIONS.slice(0, forkBase), ...reqMigrations])
+    expect(Number(raw.prepare('PRAGMA user_version').get()?.user_version)).toBe(77)
+    raw.prepare(`INSERT INTO requirements (id, provider, instance, source_key, binding, version, data, updated_at)
+      VALUES ('req-1', 'zentao', 'default', 'ST-1', 'b', 1, '{}', 100)`).run()
+    raw.prepare(`INSERT INTO requirement_projects (id, name, archived, created_at, updated_at)
+      VALUES ('proj-1', 'Payments', 0, 100, 100)`).run()
+    raw.close()
+
+    new TaskStore(file).close()
+    const schema = new DatabaseSync(file)
+    expect(Number(schema.prepare('PRAGMA user_version').get()?.user_version)).toBe(MIGRATIONS.length)
+    expect(schema.prepare("SELECT id FROM requirements WHERE id = 'req-1'").get()).toEqual({ id: 'req-1' })
+    expect(schema.prepare("SELECT name FROM requirement_projects WHERE id = 'proj-1'").get()).toEqual({ name: 'Payments' })
+    for (const table of ['squad_calls', 'source_writes', 'wechat_remote_binding', 'agent_memories', 'source_run_events', 'source_questions']) {
+      expect(schema.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table), table).toEqual({ name: table })
+    }
+    schema.close()
+  })
+
+  it('upgrades a fork 0.22.3-beta.1 database at version 99 without losing requirements or skipping upstream migrations', () => {
+    const raw = new DatabaseSync(file)
+    raw.exec('PRAGMA foreign_keys = ON')
+    // Legacy fork 0.22.3-beta.1 ran upstream 0..96 (version 97) followed by requirements (98) and requirement_projects (99).
+    const forkBase = MIGRATIONS.findIndex((sql) => sql.includes('source_investigation_conversation_id'))
+    const reqMigrations = MIGRATIONS.slice(-2)
+    applyLegacyMigrations(raw, [...MIGRATIONS.slice(0, forkBase), ...reqMigrations])
+    expect(Number(raw.prepare('PRAGMA user_version').get()?.user_version)).toBe(99)
+    raw.prepare(`INSERT INTO requirements (id, provider, instance, source_key, binding, version, data, updated_at)
+      VALUES ('req-99', 'zentao', 'default', 'ST-99', 'b', 1, '{}', 100)`).run()
+    raw.prepare(`INSERT INTO requirement_projects (id, name, archived, created_at, updated_at)
+      VALUES ('proj-99', 'Billing', 0, 100, 100)`).run()
+    raw.close()
+
+    new TaskStore(file).close()
+    const schema = new DatabaseSync(file)
+    expect(Number(schema.prepare('PRAGMA user_version').get()?.user_version)).toBe(MIGRATIONS.length)
+    expect(schema.prepare("SELECT id FROM requirements WHERE id = 'req-99'").get()).toEqual({ id: 'req-99' })
+    expect(schema.prepare("SELECT name FROM requirement_projects WHERE id = 'proj-99'").get()).toEqual({ name: 'Billing' })
+    for (const table of ['source_run_events', 'source_questions']) {
+      expect(schema.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table), table).toEqual({ name: table })
+    }
+    expect(schema.prepare("SELECT name FROM pragma_table_info('tasks') WHERE name = 'source_investigation_conversation_id'").get()).toEqual({ name: 'source_investigation_conversation_id' })
+    expect(schema.prepare("SELECT name FROM pragma_table_info('conversations') WHERE name = 'project_group_path'").get()).toEqual({ name: 'project_group_path' })
+    schema.close()
   })
 })

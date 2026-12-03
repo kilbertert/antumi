@@ -108,6 +108,9 @@ export type LoginState = {
 
 export type CoreState = {
   connection: ConnectionState
+  // Why core is unreachable when the main process knows (remote mode); null otherwise, so the
+  // status bar keeps its upstream hint.
+  coreProblem: string | null
   rpc: RpcConnection | null
   workFailure: WorkFailureNotice | null
   // The latest automatic run core stopped because its issue changed, or whose question on the
@@ -121,6 +124,7 @@ export type CoreState = {
   selectedConversationId: string | null
   // The page a new conversation starts from while chats are the default (see ConversationDraft), and
   // whether it starts one agent or a group chat.
+  conversationDraftAnalysis?: boolean
   conversationDraft: boolean
   conversationDraftMode: DraftMode
   // What the page carries over when it switches between one agent and a group: what was written,
@@ -156,7 +160,7 @@ export type CoreState = {
   // The inbox issue the new conversation is to look into; null for an ordinary one.
   conversationDraftIssue: DraftIssue | null
   // A fresh settings snapshot; its key also keeps this composer's input separate from other drafts.
-  conversationDraftFrom: { key: string; title: string; configuration: ConversationConfiguration } | null
+  conversationDraftFrom: { key: string; title: string; configuration?: ConversationConfiguration } | null
   taskMemberConversationId: string | null
   selectedId: string | null
   view: TaskView
@@ -280,6 +284,7 @@ export type CoreState = {
 
 export const useCore = create<CoreState>()(() => ({
   connection: 'connecting',
+  coreProblem: null,
   rpc: null,
   workFailure: null,
   sourceRunStopped: null,
@@ -956,8 +961,10 @@ export type DraftIssue = { provider: string; instance: string; key: string; titl
 
 // `projects`: what the page starts with, as from a project's group; without, it starts with none.
 // `issue`: the inbox issue the conversation is opened to look into.
-export function openConversationDraft(projects?: readonly string[], issue: DraftIssue | null = null, from: CoreState['conversationDraftFrom'] = null, profileId: string | null = null): void {
-  useCore.setState((s) => ({ selectedConversationId: null, section: 'conversations', settingsOpen: false, worktreesOpen: false, routinesOpen: false, overviewOpen: false, inboxOpen: false, conversationDraft: true, conversationDraftMode: 'single', conversationDraftCarry: null, conversationDraftProjects: projects ? { paths: [...projects] } : null, conversationDraftIssue: issue, conversationDraftFrom: from, discussionDraftFrom: null, draftProfileId: reusableAgentProfile(s.agentProfiles, profileId ?? from?.configuration.profileId, from?.configuration.agent)?.id ?? null }))
+export function openConversationDraft(projects?: readonly string[], issue: DraftIssue | null = null, from: CoreState['conversationDraftFrom'] = null, profileIdOrAnalysis: string | boolean | null = null, analysis = false): void {
+  const profileId = typeof profileIdOrAnalysis === 'string' ? profileIdOrAnalysis : null
+  const isAnalysis = typeof profileIdOrAnalysis === 'boolean' ? profileIdOrAnalysis : analysis
+  useCore.setState((s) => ({ selectedConversationId: null, section: 'conversations', settingsOpen: false, worktreesOpen: false, routinesOpen: false, overviewOpen: false, inboxOpen: false, conversationDraft: true, conversationDraftMode: 'single', conversationDraftAnalysis: isAnalysis, conversationDraftCarry: null, conversationDraftProjects: projects ? { paths: [...projects] } : null, conversationDraftIssue: issue, conversationDraftFrom: from, discussionDraftFrom: null, draftProfileId: reusableAgentProfile(s.agentProfiles, profileId ?? from?.configuration?.profileId, from?.configuration?.agent)?.id ?? null }))
 }
 
 export function reusableAgentProfile(profiles: Readonly<Record<string, AgentProfile>>, profileId: string | null | undefined, agent?: AgentKind): AgentProfile | null {
@@ -1038,7 +1045,7 @@ export function openDiscussionDraftWith(from: Discussion, text: string, format?:
 
 // The new page, set to a group chat. from: a group whose members, projects and options it starts with.
 export function openDiscussionDraft(from?: Discussion): void {
-  useCore.setState({ selectedConversationId: null, selectedDiscussionId: null, section: 'conversations', conversationDraft: true, conversationDraftMode: 'group', conversationDraftCarry: null, conversationDraftIssue: null, conversationDraftFrom: null, discussionDraftFrom: from ? { discussion: from } : null, draftProfileId: null, ...PAGES_CLOSED })
+  useCore.setState({ selectedConversationId: null, selectedDiscussionId: null, section: 'conversations', conversationDraft: true, conversationDraftMode: 'group', conversationDraftAnalysis: false, conversationDraftCarry: null, conversationDraftIssue: null, conversationDraftFrom: null, discussionDraftFrom: from ? { discussion: from } : null, draftProfileId: null, ...PAGES_CLOSED })
 }
 
 // Whether core runs group chats (discussions.*).
@@ -1821,14 +1828,17 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 // One loop for the app's lifetime; survives core restarts (new port and token). The card of
 // waiting requests needs only tasks and chats: it asks for nothing else, and starts nothing (the
 // browser host) that the main window already does.
-export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): void {
+export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
   const full = scope === 'app'
-  const withPetContext = scope === 'app' || scope === 'pet'
   void (async () => {
     for (;;) {
       const endpoint = await resolveCoreEndpoint()
       if (!endpoint) {
         useCore.setState({ connection: 'waiting-for-core', rpc: null })
+        // In remote mode there is no local core coming, so the generic "start the dev server"
+        // hint is actively wrong. Read the main process's own reason when it has one.
+        const reason = await window.antumi?.getRemoteProblem?.()
+        useCore.setState({ coreProblem: typeof reason === 'string' && reason.length > 0 ? reason : null })
         await sleep(RETRY_MS)
         continue
       }
@@ -1843,7 +1853,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         const runChanges = new Map<string, SquadRun | null>()
         const squadChanges = new Map<string, Squad | null>()
         const profileChanges = new Map<string, AgentProfile | null>()
-        if (withPetContext) rpc.on('agentProfiles.changed', ({ profile }) => {
+        if (full) rpc.on('agentProfiles.changed', ({ profile }) => {
           if (!initialized) profileChanges.set(profile.id, profile)
           useCore.setState((state) => ({ agentProfiles: { ...state.agentProfiles, [profile.id]: profile } }))
         })
@@ -1858,7 +1868,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
           if (!initialized) squadChanges.set(squad.id, squad)
           useCore.setState((state) => ({ squads: { ...state.squads, [squad.id]: squad } }))
         })
-        if (withPetContext) rpc.on('squads.runChanged', ({ run }) => {
+        if (full) rpc.on('squads.runChanged', ({ run }) => {
           if (!initialized) runChanges.set(run.id, run)
           useCore.setState((state) => ({ squadRuns: { ...state.squadRuns, [run.id]: run } }))
         })
@@ -1898,7 +1908,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
             return { conversations, selectedConversationId: s.selectedConversationId === id ? other : s.selectedConversationId }
           })
         })
-        if (withPetContext) rpc.on('conversations.workFailed', (workFailure) => useCore.setState({ workFailure }))
+        if (full) rpc.on('conversations.workFailed', (workFailure) => useCore.setState({ workFailure }))
         rpc.on('conversations.chatItems', ({ conversationId, items, replaceStage }) => receiveChatItems(conversationId, items, replaceStage))
         rpc.on('conversations.chatDelta', ({ conversationId, stageId, itemId, append }) => receiveChatDelta(conversationId, stageId, itemId, append))
         if (full) rpc.on('browser.changed', ({ status }) => useCore.setState({ browser: status }))
@@ -2004,8 +2014,8 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         if (full && rpc.features.includes('prompt-suggestions')) void rpc.call('system.chatSettings', {}).then((chatSettings) => useCore.setState({ chatSettings })).catch(() => {})
         const schedules = full && rpc.features.includes('schedules') ? await rpc.call('schedules.list', {}).catch(() => []) : []
         const routines = full && rpc.features.includes('routines') ? await rpc.call('routines.list', {}).catch(() => []) : []
-        const activeSquadRuns = withPetContext && rpc.features.includes('squads') ? await rpc.call('squads.activeRuns', {}) : []
-        const agentProfiles = withPetContext && rpc.features.includes('agent-profiles') ? await rpc.call('agentProfiles.list', {}) : []
+        const activeSquadRuns = full && rpc.features.includes('squads') ? await rpc.call('squads.activeRuns', {}) : []
+        const agentProfiles = full && rpc.features.includes('agent-profiles') ? await rpc.call('agentProfiles.list', {}) : []
         const squads = full && rpc.features.includes('squads') ? await rpc.call('squads.list', {}) : []
         const discussions = full && rpc.features.includes('discussions') ? await rpc.call('discussions.list', {}).catch(() => []) : []
         if (full && rpc.features.includes('chat-commands')) void rpc.call('chatCommands.list', {}).then((chatCommands) => useCore.setState({ chatCommands })).catch(() => {})

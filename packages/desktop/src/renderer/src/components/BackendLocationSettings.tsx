@@ -10,19 +10,21 @@ import { CopyButton } from './CopyButton'
 import { WarningIcon } from './icons'
 import { SettingsRow } from './SettingsControls'
 
-// 设置 → 工作区 → 运行位置. See docs/WSL.md and docs/REMOTE.md.
+// 设置 → 工作区 → 运行位置. See docs/WSL.md, docs/REMOTE.md, and docs/REMOTE-CORE.md.
 
 const LOCAL = 'local'
+const REMOTE = 'remote'
 const WSL_PREFIX = 'wsl:'
 const SSH = 'ssh'
 
 function valueOf(location: BackendLocation): string {
-  if (location.kind === 'ssh') return SSH
-  return location.kind === 'local' ? LOCAL : `${WSL_PREFIX}${location.distro}`
+  if (location.kind === 'wsl') return `${WSL_PREFIX}${location.distro}`
+  return location.kind
 }
 
-function locationLabel(location: BackendLocation): string {
+function locationLabel(location: BackendLocation, remoteHost: string | null = null): string {
   if (location.kind === 'ssh') return t('BackendLocation.ssh', { host: location.host })
+  if (location.kind === 'remote') return remoteHost ? t('BackendLocation.remote', { host: remoteHost }) : t('BackendLocation.remoteUnconfigured')
   return location.kind === 'local' ? t('BackendLocation.local') : t('BackendLocation.wsl', { distro: location.distro })
 }
 
@@ -43,6 +45,16 @@ export function backendLocationOptions(state: BackendLocationState): PickerOptio
       : []),
     ...(state.ssh || state.chosen.kind === 'ssh'
       ? [{ value: SSH, label: state.chosen.kind === 'ssh' ? locationLabel(state.chosen) : t('BackendLocation.sshOption'), description: t('BackendLocation.sshOptionDescription') }]
+      : []),
+    // Remote is a choice once remote.json says where: its ssh host names it, a broken file is said
+    // rather than offered.
+    ...(state.remote != null
+      ? [{
+          value: REMOTE,
+          label: state.remote.host ? t('BackendLocation.remote', { host: state.remote.host }) : t('BackendLocation.remoteUnconfigured'),
+          description: state.remote.error ?? t('BackendLocation.remoteDescription'),
+          disabled: state.remote.error !== null && state.chosen.kind !== 'remote'
+        }]
       : [])
   ]
 }
@@ -87,6 +99,18 @@ function SshNodeFix() {
 }
 
 type ProblemContent = { title: string; body: ReactNode; retry: boolean }
+
+// What went wrong with a remote.json backend; null for problems belonging to WSL or SSH.
+function remoteProblemContent(problem: BackendProblem): ProblemContent | null {
+  switch (problem.kind) {
+    case 'remote-config':
+      return { title: t('BackendLocation.problemRemoteConfig'), body: <p>{t('BackendLocation.problemRemoteConfigFix')} <code>remote.json</code></p>, retry: true }
+    case 'remote-link':
+      return { title: t('BackendLocation.problemRemoteLink'), body: <><p>{t('BackendLocation.problemRemoteLinkFix')}</p><Detail text={problem.detail} /></>, retry: true }
+    default:
+      return null
+  }
+}
 
 // What went wrong on a server, as a title, and what to do about it; null for a problem only WSL has.
 function sshProblemContent(problem: BackendProblem, host: string): ProblemContent | null {
@@ -163,6 +187,7 @@ function wslProblemContent(problem: BackendProblem, distro: string): ProblemCont
 
 // What went wrong where the user chose, as a title, and what to do about it.
 export function problemContent(problem: BackendProblem, where: RemoteLocation): ProblemContent | null {
+  if (where.kind === 'remote') return remoteProblemContent(problem)
   return where.kind === 'ssh' ? sshProblemContent(problem, where.host) : wslProblemContent(problem, where.distro)
 }
 
@@ -171,14 +196,14 @@ export function problemContent(problem: BackendProblem, where: RemoteLocation): 
 export function confirmSwitch(location: BackendLocation): Promise<boolean> {
   const question = location.kind === 'local'
     ? t('BackendLocation.confirmLocal')
-    : location.kind === 'ssh' ? t('BackendLocation.confirmSsh', { host: location.host }) : t('BackendLocation.confirmWsl', { distro: location.distro })
+    : location.kind === 'ssh' ? t('BackendLocation.confirmSsh', { host: location.host }) : location.kind === 'remote' ? t('BackendLocation.confirmRemote') : t('BackendLocation.confirmWsl', { distro: location.distro })
   return askConfirm({ message: `${question} ${t('BackendLocation.confirmBody')}`, confirm: t('BackendLocation.confirmAction') })
 }
 
 // Empty where the app cannot run its backend elsewhere; the page lists the section only where it can.
 export function BackendLocationSettings(): ReactElement {
   const state = useBackendLocation((s) => s.state)
-  return state && (state.wsl || state.ssh) ? <BackendLocationRows state={state} /> : <></>
+  return state && (state.wsl || state.ssh || state.remote != null) ? <BackendLocationRows state={state} /> : <></>
 }
 
 // The server as typed: what ssh takes as a destination, or null with why not.
@@ -187,7 +212,7 @@ export function sshLocation(typed: string): RemoteLocation | null {
   return parsed.success && parsed.data.kind === 'ssh' ? parsed.data : null
 }
 
-function fellBackText(where: RemoteLocation): string {
+function fellBackText(where: Extract<BackendLocation, { kind: 'wsl' | 'ssh' }>): string {
   return where.kind === 'ssh' ? t('BackendLocation.fellBackSsh', { host: where.host }) : t('BackendLocation.fellBack', { distro: where.distro })
 }
 
@@ -217,14 +242,20 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
       return
     }
     setAskingHost(false)
+    if (value === REMOTE) {
+      await switchTo({ kind: 'remote' })
+      return
+    }
     await switchTo(value.startsWith(WSL_PREFIX) ? { kind: 'wsl', distro: value.slice(WSL_PREFIX.length) } : { kind: 'local' })
   }
   const server = sshLocation(typedHost)
 
   const chosen = state.chosen.kind === 'local' ? null : state.chosen
-  const fellBack = chosen !== null && state.running === 'local'
+  const fellBack = chosen !== null && chosen.kind !== 'remote' && state.running === 'local'
+  // A remote that did not come up serves nothing at all: it shows as down, never as this machine's.
+  const remoteDown = state.chosen.kind === 'remote' && state.problem !== null
   const problem = state.problem && chosen !== null ? problemContent(state.problem, chosen) : null
-  const showsWsl = state.wsl && (state.chosen.kind !== 'ssh')
+  const showsWsl = state.wsl && state.chosen.kind !== 'ssh' && state.chosen.kind !== 'remote'
   const showsHost = askingHost || state.chosen.kind === 'ssh'
   const recheck = (
     <button type="button" className="button" disabled={reading} onClick={() => void readBackendLocation()}>
@@ -235,11 +266,11 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
     <>
       <SettingsRow
         label={t('BackendLocation.running')}
-        description={fellBack ? fellBackText(chosen) : undefined}
+        description={fellBack ? fellBackText(chosen) : remoteDown ? t('BackendLocation.remoteDown') : undefined}
         control={() => (
-          <span className="backend-location-running" data-fell-back={fellBack || undefined}>
-            {fellBack && <WarningIcon />}
-            {state.running !== 'local' ? locationLabel(state.chosen) : t('BackendLocation.local')}
+          <span className="backend-location-running" data-fell-back={fellBack || remoteDown || undefined}>
+            {(fellBack || remoteDown) && <WarningIcon />}
+            {state.running !== 'local' ? locationLabel(state.chosen, state.remote?.host ?? null) : t('BackendLocation.local')}
           </span>
         )}
       />
@@ -250,7 +281,7 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
           <ChatPicker
             label={t('BackendLocation.choose')}
             value={askingHost ? SSH : valueOf(state.chosen)}
-            placeholder={locationLabel(state.chosen)}
+            placeholder={locationLabel(state.chosen, state.remote?.host ?? null)}
             options={backendLocationOptions(state)}
             disabled={switching}
             size="large"
@@ -312,7 +343,7 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
           {failed ? t('BackendLocation.switchFailed') : t('BackendLocation.restarting')}{failed && <SupportActions error={t('BackendLocation.switchFailed')} />}
         </p>
       )}
-      <p className="backend-location-block">{state.chosen.kind === 'ssh' ? t('BackendLocation.notYetSsh') : t('BackendLocation.notYet')}</p>
+      <p className="backend-location-block">{state.chosen.kind === 'ssh' ? t('BackendLocation.notYetSsh') : state.chosen.kind === 'remote' ? t('BackendLocation.notYetRemote') : t('BackendLocation.notYet')}</p>
     </>
   )
 }
