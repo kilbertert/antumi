@@ -24,9 +24,11 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
   'system.environment': 'view',
   // A conversation's to-dos, as its inspector shows them on the computer.
   'todos.list': 'view',
+  'agentCalls.list': 'view',
   // A phone that only views is told of conversations too.
   'mobile.pushKey': 'view',
   'mobile.setPush': 'view',
+  'mobile.chatDefaults': 'view',
   'conversations.respond': 'operate',
   'conversations.send': 'operate',
   'conversations.cancelQueued': 'operate',
@@ -50,10 +52,12 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
   // What an @ or a / in the input offers, looked up while writing a message (mobile-mentions): the
   // conversation's own files only, the agents and teams it may call, the user's own commands.
   'conversations.searchFiles': 'operate',
+  'mobile.draftCompletions': 'operate',
   'agentCalls.targets': 'operate',
   'squadCalls.targets': 'operate',
   'chatCommands.list': 'operate',
-  // Only in projects already among the recent ones (core checks the paths), as is the next.
+  'mobile.projectFolders': 'operate',
+  // Recent projects and directories shared by the computer.
   'conversations.create': 'operate',
   // Whether a project is a git repo, for offering a worktree.
   'projects.branches': 'operate',
@@ -71,6 +75,7 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
 }
 
 export const MOBILE_NOTIFICATIONS: ReadonlySet<RpcNotificationName> = new Set<RpcNotificationName>([
+  'mobile.chatDefaultsChanged',
   'modelProviders.changed',
   'conversations.changed',
   'conversations.workFailed',
@@ -81,6 +86,8 @@ export const MOBILE_NOTIFICATIONS: ReadonlySet<RpcNotificationName> = new Set<Rp
   'tasks.reviewReady',
   'tasks.deleted',
   'usage.changed',
+  'quota.alert',
+  'agentCalls.changed',
   'todos.changed'
 ])
 

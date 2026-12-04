@@ -7,6 +7,7 @@ import { launchFile } from '@antumi/protocol/node'
 import { probeChatCatalog } from '../../chat-catalog'
 import { findOnPath, parseVersion } from '../../environment-check'
 import { Rejection } from '../../rejection'
+import { checkCliVersion } from '../cli-version-check'
 import type { AgentDetection } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
 import { opencodeDialect } from './opencode-dialect'
@@ -18,7 +19,9 @@ const CATALOG_TIMEOUT_MS = 60_000
 async function output(command: string, args: string[], cwd?: string, timeout = 10_000, maxBuffer = 1024 * 1024): Promise<string> {
   await refreshActiveAgentProxy()
   const launch = launchFile(command, args, buildActiveAgentChildEnv('opencode', { OPENCODE_DISABLE_AUTOUPDATE: '1' }))
-  const result = await execute(launch.file, launch.args, { cwd, env: launch.env, timeout, maxBuffer, windowsHide: true })
+  const pending = execute(launch.file, launch.args, { cwd, env: launch.env, timeout, maxBuffer, windowsHide: true })
+  pending.child.stdin?.end()
+  const result = await pending
   return result.stdout
 }
 
@@ -48,7 +51,8 @@ export async function detectOpenCode(pathEnv: string, platform: NodeJS.Platform)
 export async function requireOpenCode(): Promise<string> {
   const command = await findOnPath('opencode', process.env.PATH ?? '', process.platform)
   if (!command) throw new Rejection('opencode-cli-missing', '未找到 OpenCode，请安装后重新检测')
-  if (!opencodeCompatible(await opencodeVersion(command))) throw new Rejection('opencode-upgrade-required', '请升级 OpenCode，Antumi 需要 2.0 以上版本')
+  const version = await opencodeVersion(command)
+  checkCliVersion(command, version, opencodeCompatible(version), new Rejection('opencode-upgrade-required', '请升级 OpenCode，Antumi 需要 2.0 以上版本'))
   return command
 }
 

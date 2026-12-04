@@ -1,17 +1,19 @@
 import { useEffect, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Brain, Cpu, ShieldCheck } from 'lucide-react-native'
-import { defaultStartMode, startModes, agentDescriptor, providerEndpoint, type AgentKind, type ChatCatalog, type ChatPermissionMode } from '@antumi/protocol'
+import { startModes, agentDescriptor, providerEndpoint, type AgentKind, type ChatCatalog, type ChatPermissionMode } from '@antumi/protocol'
 import { AgentMark } from './agent-mark'
 import { ChoiceList, Sheet } from './sheet'
 import { Button, ListGroup, ListRow, Muted, SectionLabel, tap } from './ui'
+import { requestFailure } from '../request-failure'
 import { t } from '../i18n'
-import { agentName, effortName, folderName, modeName } from '../labels'
-import { agentCatalog, readyAgents, recentProjects, useSession, rememberProvider } from '../session'
+import { agentName, effortName, folderName, globalPermissionModeName, modeDescription, modeName } from '../labels'
+import { resolveStartPermissionMode } from '../start-permission'
+import { agentCatalog, readyAgents, projectFolders, recentProjects, useSession, rememberProvider } from '../session'
 import { radius, space, type, useTheme } from '../theme'
 
 // What a new conversation or task is made with: an agent the computer has ready, in one of its
-// recent projects (core takes no other path from a phone). Each starts on the first offered.
+// recent projects by default. Each starts on the first offered.
 export function useStartChoices() {
   const [projects, setProjects] = useState<string[] | null>(null)
   const [project, setProject] = useState<string | null>(null)
@@ -26,25 +28,28 @@ export function useStartChoices() {
 }
 
 export function useReadyAgents(exclude?: AgentKind) {
-  const [agents, setAgents] = useState<AgentKind[] | null>(null)
-  const [agent, setAgent] = useState<AgentKind | null>(null)
-  const [agentsFailed, setFailed] = useState(false)
+  const welcome = useSession((state) => state.welcome)
+  const [result, setResult] = useState<{ welcome: typeof welcome; agents: Awaited<ReturnType<typeof readyAgents>> } | null>(null)
+  const [pickedAgent, setAgent] = useState<AgentKind | null>(null)
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let live = true
-    setAgents(null)
-    setAgent(null)
-    setFailed(false)
-    void readyAgents().then((list) => {
-      if (!live) return
-      setFailed(list === null)
-      const offered = list?.filter((each) => each !== exclude) ?? null
-      setAgents(offered)
-      setAgent(offered?.[0] ?? null)
+    if (welcome) void readyAgents().then((agents) => {
+      if (live) setResult({ welcome, agents })
     })
     return () => { live = false }
-  }, [exclude, attempt])
-  return { agents, agent, setAgent, agentsFailed, retryAgents: () => setAttempt((current) => current + 1) }
+  }, [welcome, attempt])
+  const current = result?.welcome === welcome ? result : null
+  const offered = current?.agents?.filter(({ agent }) => agent !== exclude)
+  const selected = offered?.find(({ agent }) => agent === pickedAgent) ?? offered?.[0]
+  return {
+    agents: offered?.map(({ agent }) => agent) ?? null,
+    agent: selected?.agent ?? null,
+    backend: selected?.backend ?? null,
+    setAgent,
+    agentsFailed: current?.agents === null,
+    retryAgents: () => { setResult(null); setAttempt((current) => current + 1) }
+  }
 }
 
 export function AgentPicker({ title, agents, agent, onPick, failed = false, onRetry, empty = t('noAgents') }: { title: string; agents: readonly AgentKind[] | null; agent: AgentKind | null; onPick: (agent: AgentKind) => void; failed?: boolean; onRetry?: () => void; empty?: string }) {
@@ -70,21 +75,50 @@ export function AgentPicker({ title, agents, agent, onPick, failed = false, onRe
 
 // Recent projects in a sheet, several for one conversation or task: the first picked is the
 // primary, where the agent works; picking it away hands that to the next. The last one stays.
-export function ProjectsSheet({ projects, picked, onChange, onClose }: { projects: readonly string[]; picked: readonly string[]; onChange: (picked: string[]) => void; onClose: () => void }) {
+export function ProjectsSheet({ projects, picked, onChange, onClose, browse = false }: { browse?: boolean; projects: readonly string[]; picked: readonly string[]; onChange: (picked: string[]) => void; onClose: () => void }) {
+  const [trail, setTrail] = useState<string[] | null>(null)
+  if (trail) return <Sheet title={t('otherFolder')} onClose={onClose}>
+    <Button label={t('back')} onPress={() => setTrail(trail.length ? trail.slice(0, -1) : null)} />
+    <FolderBrowser key={trail.at(-1) ?? ''} path={trail.at(-1)} onOpen={(path) => setTrail([...trail, path])}
+      onPick={(path) => {
+        onChange([path, ...picked.slice(1).filter((other) => other !== path)])
+        onClose()
+      }} />
+  </Sheet>
   const toggle = (path: string) => {
     if (!picked.includes(path)) return onChange([...picked, path])
     if (picked.length > 1) onChange(picked.filter((each) => each !== path))
   }
   return (
     <Sheet title={t('projects')} onClose={onClose}>
-      <Muted>{t('projectsHint')}</Muted>
+      {browse && <Button label={t('otherFolder')} onPress={() => setTrail([])} />}
+      {projects.length > 0 && <Muted>{t('projectsHint')}</Muted>}
       <ChoiceList
-        choices={projects.map((path) => ({ value: path, label: path === picked[0] ? `${folderName(path)} · ${t('primaryProject')}` : folderName(path), detail: path }))}
+        choices={[...new Set([...projects, ...picked])].map((path) => ({ value: path, label: path === picked[0] ? `${folderName(path)} · ${t('primaryProject')}` : folderName(path), detail: path }))}
         current={picked}
         onPick={toggle}
       />
     </Sheet>
   )
+}
+
+function FolderBrowser({ path, onOpen, onPick }: {
+  path?: string; onOpen: (path: string) => void; onPick: (path: string) => void
+}) {
+  const [listing, setListing] = useState<Awaited<ReturnType<typeof projectFolders>> | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    void projectFolders(path).then((found) => { if (live) setListing(found) }, (error) => { if (live) setError(requestFailure(error)) })
+    return () => { live = false }
+  }, [path])
+  if (error) return <Muted>{error}</Muted>
+  if (!listing) return <Muted>…</Muted>
+  return <>
+    <Muted>{listing.path}</Muted>
+    <Button label={t('useAsPrimary')} onPress={() => onPick(listing.path)} />
+    <ChoiceList choices={listing.folders.map((value) => ({ value, label: folderName(value) }))} current={null} onPick={onOpen} />
+  </>
 }
 
 const EMPTY_PROVIDER_DEFAULTS: Record<string, string | null> = {}
@@ -95,7 +129,7 @@ type StartPick = { model?: string; effort?: string; mode?: ChatPermissionMode }
 // picked, and an effort only once picked (the model's own otherwise). Picks are kept per agent, so
 // switching back finds them; a mode or effort the picked model does not take falls back. A handoff
 // passes the chat's provider, and its mode, which an agent offering it takes over in unless picked.
-export function useStartOptions(agent: AgentKind | null, from: { modelProvider?: string | null; mode?: string | null } = {}) {
+export function useStartOptions(agent: AgentKind | null, from: { modelProvider?: string | null; mode?: string | null; defaultMode?: ChatPermissionMode | null; backend?: string | null } = {}) {
   const defaults = useSession((state) => state.settings.defaultProviders?.[state.current ?? ''] ?? EMPTY_PROVIDER_DEFAULTS)
   const providers = useSession((state) => state.providers)
   const [providerPicks, setProviderPicks] = useState<Partial<Record<AgentKind, string | null>>>({})
@@ -116,17 +150,30 @@ export function useStartOptions(agent: AgentKind | null, from: { modelProvider?:
   const pick = picks[key] ?? {}
   const models = catalogs[key]?.models ?? []
   const model = models.find((each) => each.id === pick.model) ?? models.find((each) => each.isDefault) ?? models[0] ?? null
-  const modes = startModes(agent, model ?? undefined)
+  const onProvider = Boolean(selected && providerEndpoint(selected, agent))
+  const modes = startModes(agent, model ?? undefined, from.backend, onProvider)
   const efforts = model?.efforts ?? []
+  const loading = !(key in catalogs)
+  const resolvedMode = resolveStartPermissionMode({
+    agent,
+    offeredModes: modes,
+    pickedMode: pick.mode,
+    fromMode: from.mode,
+    defaultMode: from.defaultMode,
+    loading,
+    backend: from.backend,
+    onProvider
+  })
   const set = (next: StartPick) => setPicks((current) => ({ ...current, [key]: { ...current[key], ...next } }))
   return {
     modelProvider: providerId ?? null,
     pickProvider: (value: string | null) => { setProviderPicks((current) => ({ ...current, [agent]: value })); void rememberProvider(agent, value) },
-    loading: !(key in catalogs),
+    loading,
     models,
     model,
     modes,
-    mode: modes.find((mode) => mode === pick.mode) ?? modes.find((mode) => mode === from.mode) ?? defaultStartMode(agent, modes),
+    mode: resolvedMode.mode,
+    defaultModeFallback: resolvedMode.fallbackFrom,
     efforts,
     effort: pick.effort && efforts.includes(pick.effort) ? pick.effort : null,
     // Sent only when picked: left out, the computer starts the agent's own.
@@ -160,12 +207,30 @@ type StartOptions = NonNullable<ReturnType<typeof useStartOptions>>
 export function StartOptionsGroup({ agent, options }: { agent: AgentKind; options: StartOptions }) {
   const theme = useTheme()
   const [picking, setPicking] = useState<'mode' | 'model' | 'effort' | null>(null)
-  const value = (label: string) => <Text style={[type.secondary, styles.value, { color: theme.textMuted }]} numberOfLines={1}>{label}</Text>
+  const value = (label: string, color = theme.textMuted) => <Text style={[type.secondary, styles.value, { color }]} numberOfLines={1}>{label}</Text>
+  const currentModeDescription = modeDescription(agent, options.mode)
+  const modeNote = options.defaultModeFallback
+    ? t(currentModeDescription ? 'defaultPermissionFallbackWithDescription' : 'defaultPermissionFallback', {
+        requested: globalPermissionModeName(options.defaultModeFallback),
+        agent: agentName(agent),
+        actual: modeName(agent, options.mode),
+        description: currentModeDescription ?? ''
+      })
+    : currentModeDescription
+  const modeTone = options.defaultModeFallback ? 'waiting' : options.mode === 'bypass' ? 'danger' : 'muted'
   return (
     <>
       <ProviderChoice agent={agent} value={options.modelProvider} onChange={options.pickProvider} />
       <ListGroup title={t('options')}>
-        <ListRow leading={<ShieldCheck size={20} color={theme.textMuted} strokeWidth={1.8} />} title={t('permissionMode')} trailing={value(modeName(agent, options.mode))} onPress={() => setPicking('mode')} />
+        <ListRow
+          leading={<ShieldCheck size={20} color={options.mode === 'bypass' ? theme.danger : theme.textMuted} strokeWidth={1.8} />}
+          title={t('permissionMode')}
+          subtitle={modeNote}
+          subtitleTone={modeTone}
+          subtitleLines={3}
+          trailing={value(modeName(agent, options.mode), options.mode === 'bypass' ? theme.danger : theme.textMuted)}
+          onPress={() => setPicking('mode')}
+        />
         {options.loading || options.models.length > 0 ? (
           <ListRow leading={<Cpu size={20} color={theme.textMuted} strokeWidth={1.8} />} title={t('model')} trailing={value(options.model?.label ?? '…')}
             {...(options.models.length > 0 ? { onPress: () => setPicking('model') } : {})} />
@@ -177,7 +242,7 @@ export function StartOptionsGroup({ agent, options }: { agent: AgentKind; option
       {picking ? (
         <Sheet title={t(picking === 'mode' ? 'permissionMode' : picking)} onClose={() => setPicking(null)}>
           {picking === 'mode' ? (
-            <ChoiceList choices={options.modes.map((mode) => ({ value: mode, label: modeName(agent, mode) }))} current={options.mode}
+            <ChoiceList choices={options.modes.map((mode) => ({ value: mode, label: modeName(agent, mode), detail: modeDescription(agent, mode) }))} current={options.mode} detailLines={3}
               onPick={(mode) => { pickMode(options.modes, mode, options.pickMode); setPicking(null) }} />
           ) : picking === 'model' ? (
             <ChoiceList choices={options.models.map((each) => ({ value: each.id, label: each.label, detail: each.description }))} current={options.model?.id ?? null}

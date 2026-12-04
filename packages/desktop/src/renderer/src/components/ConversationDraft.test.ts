@@ -2,10 +2,13 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { StateCreator } from 'zustand'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { AgentProfile, createRpcClient, type ChatCatalog, type ConversationConfiguration, type RpcConnection } from '@antumi/protocol'
+import { AgentProfile, createRpcClient, type ChatCatalog, type ConversationConfiguration, type ModelProvider, type RpcConnection } from '@antumi/protocol'
 import { useCore } from '../core-store'
 import { EMPTY_DRAFT, saveComposerDraft } from '../composer-drafts'
-import { ConversationDraft, initialDraftPicks, resolveDraftModel } from './ConversationDraft'
+import { providerChoiceKey } from '../draft-choices'
+import { setLocale } from '../i18n'
+import { usePreferences } from '../preferences'
+import { ConversationDraft, initialDraftPicks, resolveDraftModel, resolveDraftPermissionMode } from './ConversationDraft'
 
 vi.hoisted(() => {
   vi.stubGlobal('window', { antumi: undefined, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) })
@@ -126,5 +129,151 @@ it('falls back to the catalog default when a picked model is absent from the loa
   ] }
   expect(resolveDraftModel(picks, 'codex', 'provider-b', null, undefined, catalog)).toEqual({
     pick: { model: 'model-a', effort: 'high' }, selectedModel: null, modelId: 'model-b'
+  })
+})
+
+it('restores remembered permission mode and uses the agy-cli backend modes for Antigravity on a Gemini provider', () => {
+  setLocale('zh-CN')
+  const provider: ModelProvider = {
+    id: 'gemini-custom',
+    name: 'My Gemini',
+    preset: 'custom',
+    anthropic: null,
+    openai: null,
+    gemini: { baseUrl: 'https://generativelanguage.googleapis.com' },
+    models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon', contextWindow: null, maxOutput: null, efforts: ['low', 'high', 'xhigh'] }],
+    defaultModel: 'gemini-4-neon',
+    smallModel: 'gemini-4-neon',
+    agents: ['antigravity'],
+    headers: {},
+    smallJobs: 'provider',
+    hasKey: true,
+    revision: 1,
+    createdAt: 1,
+    updatedAt: 1
+  }
+  const rpc = useCore.getState().rpc
+  if (!rpc) throw new Error('missing test connection')
+  useCore.setState({
+    rpc: { ...rpc, features: [...rpc.features, 'chat-options', 'model-providers', 'model-provider-gemini'] },
+    conversationDraftIssue: null,
+    modelProviders: [provider],
+    environment: {
+      checkedAt: 1,
+      searchPath: [],
+      checks: [{ tool: 'antigravity', status: 'ok', version: '1.0.0', path: '/bin/agy', signedIn: false, runtime: { active: 'managed-acp', available: ['agy-cli', 'managed-acp'] } }],
+      detectedAgents: []
+    },
+    conversationDraftCarry: { text: '', projects: [], agent: 'antigravity', modelProvider: provider.id, model: null }
+  })
+  usePreferences.setState({
+    ...usePreferences.getState(),
+    draftChoices: { antigravity: { mode: 'ask' } },
+    providerDraftChoices: { [providerChoiceKey('antigravity', provider.id)]: { mode: 'plan', model: 'gemini-4-neon', effort: 'xhigh' } }
+  })
+  const html = renderToStaticMarkup(createElement(ConversationDraft))
+  // Even though runtime.active is managed-acp (which has no plan mode), providerModes keeps plan offered and restored.
+  expect(html).toContain('My Gemini')
+  expect(html).toContain('aria-label="权限模式：规划"')
+
+  usePreferences.setState({
+    ...usePreferences.getState(),
+    providerDraftChoices: { [providerChoiceKey('antigravity', provider.id)]: { mode: 'auto', model: 'gemini-4-neon', effort: 'xhigh' } }
+  })
+  const autoFallbackHtml = renderToStaticMarkup(createElement(ConversationDraft))
+  // agy ACP under gemini-api-key does not offer auto mode, so a remembered auto falls back to ask.
+  expect(autoFallbackHtml).not.toContain('自动判断')
+  expect(autoFallbackHtml).toContain('逐项确认')
+
+  usePreferences.setState({
+    ...usePreferences.getState(),
+    providerDraftChoices: { [providerChoiceKey('antigravity', provider.id)]: { mode: 'bypass', model: 'gemini-4-neon', effort: 'xhigh' } }
+  })
+  const bypassHtml = renderToStaticMarkup(createElement(ConversationDraft))
+  expect(bypassHtml).toContain('全部放行')
+})
+
+describe('default permission mode in ConversationDraft', () => {
+  it('resolves priority cleanly across global default, explicit override, fallback, and preserved flows', () => {
+    const codexModes = ['ask', 'acceptEdits', 'plan', 'readOnly', 'bypass'] as const
+    const claudeModes = ['ask', 'acceptEdits', 'plan', 'bypass'] as const
+    const base: Parameters<typeof resolveDraftPermissionMode>[0] = {
+      agent: 'codex',
+      offeredModes: codexModes,
+      profile: null,
+      issue: false,
+      reused: false,
+      explicitMode: undefined,
+      rememberedMode: 'bypass',
+      investigationMode: null,
+      globalDefault: null,
+      catalogLoading: false
+    }
+
+    // No global default preserves remembered choice.
+    expect(resolveDraftPermissionMode(base)).toEqual({ mode: 'bypass', fallbackFrom: null })
+    // Global default applies over remembered choice for ordinary new conversations.
+    expect(resolveDraftPermissionMode({ ...base, globalDefault: 'plan' })).toEqual({ mode: 'plan', fallbackFrom: null })
+    // Page-level explicit choice overrides global default.
+    expect(resolveDraftPermissionMode({ ...base, globalDefault: 'plan', explicitMode: 'ask' })).toEqual({ mode: 'ask', fallbackFrom: null })
+    // An unsupported explicit choice falls back to the agent default rather than escalating back to globalDefault or remembered bypass.
+    expect(resolveDraftPermissionMode({ ...base, agent: 'claude', offeredModes: claudeModes, globalDefault: 'bypass', explicitMode: 'auto' })).toEqual({ mode: 'ask', fallbackFrom: null })
+    expect(resolveDraftPermissionMode({ ...base, agent: 'claude', offeredModes: claudeModes, reused: true, explicitMode: 'auto', rememberedMode: 'bypass' })).toEqual({ mode: 'ask', fallbackFrom: null })
+    // Unsupported global default falls back to the agent's own default (not remembered bypass) and reports fallbackFrom.
+    expect(resolveDraftPermissionMode({ ...base, globalDefault: 'auto' })).toEqual({ mode: 'acceptEdits', fallbackFrom: 'auto' })
+    // Claude waiting for model catalog does not flash fallback notice for auto mode until catalog settles.
+    expect(resolveDraftPermissionMode({ ...base, agent: 'claude', offeredModes: claudeModes, globalDefault: 'auto', catalogLoading: true })).toEqual({ mode: 'ask', fallbackFrom: null })
+    expect(resolveDraftPermissionMode({ ...base, agent: 'claude', offeredModes: claudeModes, globalDefault: 'auto', catalogLoading: false })).toEqual({ mode: 'ask', fallbackFrom: 'auto' })
+    // Issue investigation, reused configuration, and read-only profiles keep their own rules.
+    expect(resolveDraftPermissionMode({ ...base, issue: true, investigationMode: 'plan', globalDefault: 'bypass' })).toEqual({ mode: 'plan', fallbackFrom: null })
+    expect(resolveDraftPermissionMode({ ...base, reused: true, rememberedMode: 'ask', globalDefault: 'bypass' })).toEqual({ mode: 'ask', fallbackFrom: null })
+    const readOnlyProfile = AgentProfile.parse({ id: '11111111-1111-4111-8111-111111111111', name: 'Reviewer', agent: 'codex', capability: 'readOnly', archivedAt: null, createdAt: 1, updatedAt: 1 })
+    expect(resolveDraftPermissionMode({ ...base, profile: readOnlyProfile, globalDefault: 'bypass' })).toEqual({ mode: 'readOnly', fallbackFrom: null })
+  })
+
+  it('preselects the global default, explains fallback clearly, and highlights auto/bypass descriptions', () => {
+    setLocale('zh-CN')
+    const rpc = useCore.getState().rpc
+    if (!rpc) throw new Error('missing test connection')
+    useCore.setState({
+      rpc: { ...rpc, features: [...rpc.features, 'chat-options'] },
+      conversationDraftIssue: null,
+      conversationDraftCarry: { text: '', projects: [], agent: 'codex', model: null },
+      chatSettings: { promptSuggestions: true, defaultPermissionMode: 'plan' }
+    })
+    usePreferences.setState({ ...usePreferences.getState(), draftChoices: { codex: { mode: 'bypass' } } })
+
+    // Supported global default ('plan') overrides remembered 'bypass'.
+    const planHtml = renderToStaticMarkup(createElement(ConversationDraft))
+    expect(planHtml).toContain('aria-label="权限模式：规划"')
+    expect(planHtml).not.toContain('chat-draft-permission-note')
+
+    // Unsupported global default ('auto' on Codex) falls back to Codex default ('acceptEdits') with explanation.
+    useCore.setState({ chatSettings: { promptSuggestions: true, defaultPermissionMode: 'auto' } })
+    const fallbackHtml = renderToStaticMarkup(createElement(ConversationDraft))
+    expect(fallbackHtml).toContain('aria-label="权限模式：自动"')
+    expect(fallbackHtml).toContain('class="chat-draft-permission-note" data-tone="fallback"')
+    expect(fallbackHtml).toContain('默认「自动判断」暂不被 Codex 支持，已采用「自动」')
+    expect(fallbackHtml).toContain('在项目里自由修改，越界时才问')
+
+    // Supported 'acceptEdits' (Codex's "自动") visibly explains which actions still ask.
+    useCore.setState({ chatSettings: { promptSuggestions: true, defaultPermissionMode: 'acceptEdits' } })
+    const autoHtml = renderToStaticMarkup(createElement(ConversationDraft))
+    expect(autoHtml).toContain('class="chat-draft-permission-note"')
+    expect(autoHtml).toContain('自动：在项目里自由修改，越界时才问')
+
+    // High-privilege 'bypass' visibly explains its impact with bypass tone.
+    useCore.setState({ chatSettings: { promptSuggestions: true, defaultPermissionMode: 'bypass' } })
+    const bypassHtml = renderToStaticMarkup(createElement(ConversationDraft))
+    expect(bypassHtml).toContain('class="chat-draft-permission-note" data-tone="bypass"')
+    expect(bypassHtml).toContain('全部放行：什么都不问，也不受沙箱限制')
+
+    // Reused configuration keeps its own permissionMode instead of global 'bypass'.
+    useCore.setState({
+      conversationDraftFrom: { key: 'reused', title: 'Old', configuration: { agent: 'codex', projectPaths: [], permissionMode: 'ask', model: null, effort: null } }
+    })
+    const reusedHtml = renderToStaticMarkup(createElement(ConversationDraft))
+    expect(reusedHtml).toContain('aria-label="权限模式：逐项确认"')
+    expect(reusedHtml).not.toContain('data-tone="bypass"')
   })
 })

@@ -11,10 +11,10 @@ import { pathShortener, type PlanItem } from '../chat-state'
 import { clearInspectorFile, setInspectorOpen, setTaskInspectorTab, showInspectorFile, showTaskPlan, useCore } from '../core-store'
 import { ProjectGroups, ProjectRow, useProjectHeads } from './BranchStatus'
 import { ChatPlanView } from './ChatPlan'
-import { ChangedFiles, CommitList, FileDiffView, GIT_TABS, InspectorPanel, useFocusCount, type InspectorTab } from './Inspector'
+import { ChangedFiles, CommitList, fetchTaskChanges, FileDiffView, GIT_TABS, InspectorPanel, useFocusCount, type InspectorTab } from './Inspector'
 import { TodoPanel } from './TodoPanel'
 import { PullRequestPanel } from './PullRequestPanel'
-import { usePullRequests } from '../pull-requests'
+import { pullRequestsHost, usePullRequests } from '../pull-requests'
 import { useConversationTodos, useTodosShown } from '../conversation-todos'
 import { projectName } from './ProjectPicker'
 import { WireLogView } from './WireLogView'
@@ -32,7 +32,7 @@ function useTaskChanges(taskId: string, updatedAt: number, refreshCount: number)
   useEffect(() => {
     if (!rpc) return
     let current = true
-    void rpc.call('tasks.changes', { id: taskId })
+    void fetchTaskChanges(rpc, taskId)
       .catch(() => [])
       .then((found) => {
         if (current) setChanges({ taskId, changes: found })
@@ -110,6 +110,7 @@ export function TaskInspector({ task, widthRatio, onWidthRatioChange, plans = []
   return (
     <InspectorPanel
       label={t('TaskInspector.taskInspector')}
+      pullRequestsOnGitLab={pullRequestsHost(pullRequests) === 'gitlab'}
       maximized={tab === 'branch' && gitMaximized}
       ratio={widthRatio}
       onRatioChange={onWidthRatioChange}

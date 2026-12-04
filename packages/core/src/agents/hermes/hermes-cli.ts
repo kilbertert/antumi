@@ -6,6 +6,7 @@ import { buildActiveAgentChildEnv, refreshActiveAgentProxy } from '../../agent-p
 import { findOnPath, parseVersion } from '../../environment-check'
 import { probeChatCatalog } from '../../chat-catalog'
 import { Rejection } from '../../rejection'
+import { checkCliVersion } from '../cli-version-check'
 import type { AgentDetection } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
 import { hermesDialect } from './hermes-dialect'
@@ -39,7 +40,8 @@ export async function detectHermes(pathEnv: string, platform: NodeJS.Platform): 
 export async function requireHermes(): Promise<string> {
   const command = await findOnPath('hermes', process.env.PATH ?? '', process.platform)
   if (!command) throw new Rejection('hermes-cli-missing', '未找到 Hermes Agent，请安装后重新检测')
-  if (!hermesCompatible(await hermesVersion(command))) throw new Rejection('hermes-upgrade-required', '请升级到 0.23 以上版本的 Hermes Agent（自带 hermes acp）')
+  const version = await hermesVersion(command)
+  checkCliVersion(command, version, hermesCompatible(version), new Rejection('hermes-upgrade-required', '请升级到 0.23 以上版本的 Hermes Agent（自带 hermes acp）'))
   return command
 }
 

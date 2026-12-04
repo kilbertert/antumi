@@ -17,7 +17,7 @@ const text = (value: string, isError = false): Result => ({ content: [{ type: 't
 // A pull request as the model reads it.
 export function describeLink(link: PullRequestLink): string {
   const status = link.status
-  const lines = [`PR #${link.number}：${link.url}`, `项目：${link.repoPath}`, `分支：${link.headBranch} → ${link.base}`]
+  const lines = [`${link.repo.host === 'gitlab' ? `MR !${link.number}` : `PR #${link.number}`}：${link.url}`, `项目：${link.repoPath}`, `分支：${link.headBranch} → ${link.base}`]
   if (!status) return [...lines, '状态：还没读到'].join('\n')
   lines.push(`状态：${status.state === 'merged' ? '已合并' : status.state === 'closed' ? '已关闭' : status.draft ? '草稿' : '开放'}${status.mergeable === 'conflicting' ? '，与目标分支有冲突' : ''}`)
   if (status.checks.length > 0) lines.push(`检查：${status.checks.map((check) => `${check.name} ${check.state}${check.url ? `（${check.url}）` : ''}`).join('；')}`)
@@ -43,7 +43,7 @@ export function pullRequestToolsOverCore(withCore: WithCore, conversationId: str
     {
       spec: {
         name: PULL_REQUEST_TOOLS.status,
-        description: '查看这个任务在 GitHub 上的 pull request：编号、链接、状态、检查结果、评审意见和最近的评论。任务没有 PR 时说明没有。只读。',
+        description: '查看这个任务在 GitHub 上的 pull request 或 GitLab 上的 merge request：编号、链接、状态、检查结果、评审意见和最近的评论。任务没有时说明没有。只读。',
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
       },
@@ -57,10 +57,10 @@ export function pullRequestToolsOverCore(withCore: WithCore, conversationId: str
     {
       spec: {
         name: PULL_REQUEST_TOOLS.create,
-        description: '为这个任务的分支在 GitHub 上开 pull request：先提交全部改动，Antumi 会推送分支再创建。title 是标题，body 是说明（写为什么改、行为有什么不同），base 不给就用分支的起点或仓库默认分支，draft 为 true 开草稿；repoPath 只在任务有多个项目时才需要，填项目路径或你所在的工作目录都行。' +
-          '可能要用户先在对话里确认：返回「等待用户确认」时先停下，等用户同意后再用同样的参数调用一次。分支已经有 PR 时返回那个。',
+        description: '为这个任务的分支开 pull request（GitHub）或 merge request（GitLab，按 origin 所在的平台）：先提交全部改动，Antumi 会推送分支再创建。title 是标题，body 是说明（写为什么改、行为有什么不同），base 不给就用分支的起点或仓库默认分支，draft 为 true 开草稿；repoPath 只在任务有多个项目时才需要，填项目路径或你所在的工作目录都行。' +
+          '可能要用户先在对话里确认：返回「等待用户确认」时先停下，等用户同意后再用同样的参数调用一次。分支已经有 PR 或 MR 时返回那个。',
         inputSchema: z.toJSONSchema(CreateInput),
-        // It does reach GitHub, but marked so, Codex asks for it as well, and the user answers twice;
+        // It does reach the host, but marked so, Codex asks for it as well, and the user answers twice;
         // Antumi asks for it itself where the agent does not (AgentPullRequests), as for terminal_run,
         // with the title and branch to show.
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
@@ -69,9 +69,9 @@ export function pullRequestToolsOverCore(withCore: WithCore, conversationId: str
         const args = CreateInput.safeParse(raw)
         if (!args.success) return text(`参数不对：${args.error.issues.map((issue) => `${issue.path.join('.') || '参数'} ${issue.message}`).join('；')}`, true)
         const run = await withCore((rpc) => rpc.call('pullRequests.agentCreate', { conversationId, ...args.data }))
-        if (run.outcome === 'awaiting') return text('等待用户确认：已在对话里请用户确认这个 PR。先停下，等用户同意后再用同样的参数调用一次。')
-        if (run.outcome === 'denied') return text('用户没有同意开这个 PR。', true)
-        return text(`已开 PR #${run.link.number}：${run.link.url}\n分支 ${run.link.headBranch} → ${run.link.base}。用户会在任务上看到它；之后用 ${PULL_REQUEST_TOOLS.status} 看检查和评审。`)
+        if (run.outcome === 'awaiting') return text('等待用户确认：已在对话里请用户确认。先停下，等用户同意后再用同样的参数调用一次。')
+        if (run.outcome === 'denied') return text('用户没有同意开这个 PR 或 MR。', true)
+        return text(`已开 ${run.link.repo.host === 'gitlab' ? `MR !${run.link.number}` : `PR #${run.link.number}`}：${run.link.url}\n分支 ${run.link.headBranch} → ${run.link.base}。用户会在任务上看到它；之后用 ${PULL_REQUEST_TOOLS.status} 看检查和评审。`)
       })
     }
   ]

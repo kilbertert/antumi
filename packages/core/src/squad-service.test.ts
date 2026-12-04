@@ -44,12 +44,7 @@ describe('squad execution', () => {
   const current = () => squads.runs(taskId)[0]!
   const leaderId = () => service.get(taskId).conversationId!
   const workSession = (work: SquadWork) => chats.get(work.conversationId!).sessionId!
-  beforeEach(() => {
-    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'antumi-squad-')))
-    const db = path.join(root, 'antumi.db')
-    tasks = new TaskStore(db); chatsStore = new ConversationStore(db); projects = new ProjectRegistry(db)
-    daemon = fakeChatDaemon()
-    daemon.reply = () => {}
+  function openServices() {
     const attachments = new AttachmentStore(path.join(root, 'attachments'))
     chats = new ConversationService(chatsStore, daemon, path.join(root, 'sessions'), (event) => {
       if (event.type === 'changed') { summaries.push(event.conversation); service.chatChanged(event.conversation); squads.conversationChanged(event.conversation) }
@@ -57,11 +52,10 @@ describe('squad execution', () => {
       else if (event.type === 'chatItems') squads.observe(event.conversationId, event.items)
       else if (event.type === 'planApproved') service.recordPlan(event.taskId, event.plan)
     }, projects, attachments)
-    deliveries.length = 0
     service = new TaskService(tasks, projects, path.join(root, 'worktrees'), (event) => {
       if (event.type === 'changed' && event.reviewNotice) deliveries.push(event.reviewNotice)
     }, attachments, chats)
-    store = new SquadStore(db)
+    store = new SquadStore(path.join(root, 'antumi.db'))
     const events = { squad: () => {}, run: (run: SquadRun) => changed.push(run), workFailed: (notice: typeof failures[number]) => failures.push(notice) }
     squads = new SquadService(store, service, chats, events)
     service.setSquads(squads); chats.setSquadGuard((conversation) => squads.guardMember(conversation))
@@ -72,6 +66,14 @@ describe('squad execution', () => {
       else if (event.event === 'exit') chats.handleExit(event.sessionId, event.exitCode)
       else chats.handleStderr(event.sessionId, event.data)
     }
+  }
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'antumi-squad-')))
+    const db = path.join(root, 'antumi.db')
+    tasks = new TaskStore(db); chatsStore = new ConversationStore(db); projects = new ProjectRegistry(db)
+    daemon = fakeChatDaemon()
+    daemon.reply = () => {}
+    openServices()
     const repo = path.join(root, 'project'); mkdirSync(repo)
     squad = squads.create({ name: 'Delivery', leaderId: id(1), instructions: 'Review before submitting.', members: [
       { id: id(1), name: 'Lead', agent: 'claude', capability: 'readOnly', role: 'coordinate' },
@@ -80,6 +82,7 @@ describe('squad execution', () => {
       { id: id(4), name: 'Review', agent: 'claude', capability: 'readOnly', role: 'review' }
     ] })
     taskId = service.create({ title: 'Feature', details: 'Acceptance criteria', repos: [repo], squadId: squad.id }).id
+    deliveries.length = 0
     changed.length = 0
     failures.length = 0
     summaries.length = 0
@@ -543,7 +546,19 @@ describe('squad execution', () => {
     expect(antiLead.members[3]).toMatchObject({ agent: 'antigravity', capability: 'readOnly' })
   })
 
-  it('validates the squad leader against readOnlyMode rather than developers permissionMode when starting', async () => {
+  it('rejects planning first for an Antigravity leader even when its backend offers plan mode', async () => {
+    squads.update(squad.id, withAgent(squad.leaderId, 'antigravity'))
+    const previous = service.get(taskId)
+    vi.spyOn(chats, 'validateStartOptions').mockResolvedValue(undefined)
+    const planning = vi.spyOn(service, 'planForSquad').mockRejectedValueOnce(new Error('planning started'))
+
+    await expect(squads.start(taskId, false, {}, squad.id, undefined, true)).rejects.toMatchObject({ reason: 'squad-plan-unsupported' })
+    expect(planning).not.toHaveBeenCalled()
+    expect(service.get(taskId)).toEqual(previous)
+    expect(squads.runs(taskId)).toEqual([])
+  })
+
+  it('validates the leader and read-only members against the run\'s mode when starting', async () => {
     const validated: Array<{ agent: string; permissionMode?: string }> = []
     const original = chats.validateStartOptions.bind(chats)
     chats.validateStartOptions = async (agent, options, providerId) => {
@@ -553,7 +568,7 @@ describe('squad execution', () => {
     try {
       await squads.start(taskId, true, { permissionMode: 'bypass' })
       expect(validated.filter((entry) => entry.agent === 'claude').map((entry) => entry.permissionMode)).toEqual([
-        'ask', 'bypass', 'bypass', 'ask', 'ask'
+        'bypass', 'bypass', 'bypass', 'bypass', 'bypass'
       ])
     } finally { chats.validateStartOptions = original }
   })
@@ -638,7 +653,7 @@ describe('squad execution', () => {
     expect(daemon.spawns.every((spawn) => spawn.args.includes('team-model'))).toBe(true)
   })
 
-  it('launches a read-only coordinator, binds MCP scope before first dispatch and freezes the roster', async () => {
+  it('launches a coordinator its brief keeps from editing, binds MCP scope before first dispatch and freezes the roster', async () => {
     let startupRoster: SquadRun | null | undefined
     chats.setGitGuard(async () => {
       const leader = chatsStore.byTask(taskId)
@@ -648,10 +663,12 @@ describe('squad execution', () => {
     })
     const run = await start()
     expect(startupRoster).toMatchObject({ id: run.id, squad: run.squad, leaderConversationId: leaderId() })
-    expect(chats.get(leaderId())).toMatchObject({ taskId, workspaceReadOnly: true, planOnly: false })
+    expect(chats.get(leaderId())).toMatchObject({ taskId, workspaceReadOnly: true, readOnlyByInstruction: true, planOnly: false })
     expect(squads.roster(leaderId())?.leaderConversationId).toBe(leaderId())
-    expect(daemon.spawns[0]?.args).toContain('--disallowedTools')
-    // Read-only, yet not in plan mode, where Claude would propose a plan instead of handing work out.
+    // In the run's mode with nothing fenced, and not in plan mode, where Claude would propose a
+    // plan instead of handing work out.
+    expect(daemon.spawns[0]?.args).not.toContain('--disallowedTools')
+    await waitFor(() => JSON.stringify(daemon.written(chats.get(leaderId()).sessionId!)).includes('即使当前权限允许'))
     const args = daemon.spawns[0]?.args ?? []
     expect(args[args.indexOf('--permission-mode') + 1]).toBe('default')
     expect(daemon.spawns[0]?.args).not.toContain('--allow-dangerously-skip-permissions')
@@ -886,7 +903,7 @@ describe('squad execution', () => {
     expect(chats.get(leaderId()).workspaceReadOnly).toBe(true)
   })
 
-  it('switches the mode of develop work under way and to come, leaving the leader and readers read-only', async () => {
+  it('switches the mode of work under way and to come, read-only work and the leader too', async () => {
     await start(); const first = await dispatch(id(2)); const review = await dispatch(id(4), 'readOnly'); await dispatch(id(3))
     await releaseLeader()
     await waitFor(() => current().works.filter((work) => work.state === 'running').length === 2)
@@ -901,9 +918,9 @@ describe('squad execution', () => {
     expect(changed.at(-1)?.permissionMode).toBe('acceptEdits')
     expect(modeSwitches(developer.conversationId!)).toEqual([expect.objectContaining({ request: expect.objectContaining({ subtype: 'set_permission_mode', mode: 'acceptEdits' }) })])
     expect(chats.get(developer.conversationId!).chatOptions?.permissionMode).toBe('acceptEdits')
-    expect(modeSwitches(reader.conversationId!)).toEqual([])
-    expect(modeSwitches(leaderId())).toEqual([])
-    expect(chats.get(leaderId()).workspaceReadOnly).toBe(true)
+    expect(modeSwitches(reader.conversationId!)).toEqual([expect.objectContaining({ request: expect.objectContaining({ subtype: 'set_permission_mode', mode: 'acceptEdits' }) })])
+    expect(chats.get(reader.conversationId!)).toMatchObject({ workspaceReadOnly: true, readOnlyByInstruction: true, chatOptions: { permissionMode: 'acceptEdits' } })
+    expect(chats.get(leaderId())).toMatchObject({ workspaceReadOnly: true, chatOptions: { permissionMode: 'acceptEdits' } })
 
     complete(workSession(developer)); complete(workSession(reader), 'reviewed')
     await waitFor(() => current().works.filter((work) => work.delivered).length === 2)
@@ -914,6 +931,18 @@ describe('squad execution', () => {
     expect(args[args.indexOf('--permission-mode') + 1]).toBe('acceptEdits')
   })
 
+  it('lets develop work under way finish in its mode when its agent was started without leave to bypass', async () => {
+    await start(); const first = await dispatch(id(2))
+    await releaseLeader()
+    const developer = current().works.find((work) => work.id === first.id)!
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const run = await squads.setPermissionMode(current().id, 'bypass', true)
+    logged.mockRestore()
+    expect(run).toMatchObject({ permissionMode: 'bypass', allowBypass: true })
+    expect(changed.at(-1)).toMatchObject({ permissionMode: 'bypass', allowBypass: true })
+    expect(daemon.written(workSession(developer)).filter((frame) => JSON.stringify(frame).includes('set_permission_mode'))).toEqual([])
+    expect(chats.get(developer.conversationId!).chatOptions?.permissionMode).toBe('ask')
+  })
   it('refuses a mode the developers do not share or a run that is over, and keeps the new mode across a pause', async () => {
     const run = await start()
     await expect(squads.setPermissionMode(run.id, 'bypass')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
@@ -1020,7 +1049,7 @@ describe('squad execution', () => {
     const started = await squads.start(taskId, false, { permissionMode: 'acceptEdits' }, squad.id, { stageId: item.stageId, requestId: 'leader-plan' })
     expect(started).toMatchObject({ status: 'running', conversationId, plan: { approved: true, markdown: '# Build does it, Review checks it' } })
     expect(current()).toMatchObject({ state: 'running', leaderConversationId: conversationId, permissionMode: 'acceptEdits' })
-    expect(chats.get(conversationId)).toMatchObject({ workspaceReadOnly: true, planOnly: false, chatOptions: { permissionMode: agentDescriptor('claude').readOnlyMode } })
+    expect(chats.get(conversationId)).toMatchObject({ workspaceReadOnly: true, readOnlyByInstruction: true, planOnly: false, chatOptions: { permissionMode: 'acceptEdits' } })
     // The leader goes on from its own planning session rather than a fresh one.
     const leading = daemon.spawns.at(-1)!.args
     expect(leading.slice(leading.indexOf('--resume'), leading.indexOf('--resume') + 2)).toEqual(['--resume', providerSession])
@@ -1126,6 +1155,63 @@ describe('squad execution', () => {
     expect(current().works[0]).toMatchObject({ state: 'completed', result: 'Codex implemented and tested the change' })
     expect(chats.get(current().works[0]!.conversationId!).agent).toBe('codex')
     expect(chats.get(leaderId()).agent).toBe('claude')
+  })
+
+  it.each(['core stayed up', 'core restarted', 'core restarted during an autonomous turn'])('pauses a lost leader with no remaining work and resumes the same task (%s)', async (restart) => {
+    const run = await start()
+    const leader = chats.get(leaderId())
+    const marker = path.join(leader.workspacePath, 'in-progress.txt')
+    writeFileSync(marker, 'local edits')
+    expect(run.works).toEqual([])
+    expect(leader.chat?.turn).toBe('running')
+    if (restart === 'core restarted during an autonomous turn') {
+      complete(leader.sessionId!, 'waiting for a background result')
+      daemon.emit(leader.sessionId!, { type: 'system', subtype: 'init', session_id: 'leader' })
+      expect(chats.get(leader.id).chat?.turn).toBe('running')
+    }
+    if (restart !== 'core stayed up') {
+      await squads.close()
+      daemon = fakeChatDaemon()
+      daemon.reply = () => {}
+      openServices()
+    } else {
+      await restartSquads()
+    }
+    await chats.reconcile([], Date.now() + 1)
+    await squads.reconcile()
+    expect(chats.get(leader.id).sessionId).toBeNull()
+    expect(current()).toMatchObject({ id: run.id, state: 'paused' })
+    expect(service.get(taskId)).toMatchObject({ status: 'running', awaitingInput: true })
+    await squads.control(run.id, 'resume')
+    expect(current()).toMatchObject({ id: run.id, state: 'running', leaderConversationId: leader.id })
+    expect(chats.get(leader.id).sessionId).not.toBeNull()
+    expect(chats.get(leader.id).workspacePath).toBe(leader.workspacePath)
+    expect(readFileSync(marker, 'utf8')).toBe('local edits')
+    expect(chats.chatPage(leader.id).items.filter((item) => item.id === `u:squad-opening:${run.id}`)).toHaveLength(1)
+  })
+
+  it('continues queued work and delivers its result after losing the leader', async () => {
+    await start()
+    const work = await dispatch(id(2))
+    await restartSquads()
+    await chats.reconcile([], Date.now() + 1)
+    await squads.reconcile()
+    await waitFor(() => current().works[0]?.state === 'running')
+    expect(current().state).toBe('running')
+    expect(current().works[0]?.id).toBe(work.id)
+    complete(workSession(current().works[0]!))
+    await waitFor(() => current().works[0]?.delivered === true)
+    expect(chats.get(leaderId()).chat?.turn).toBe('running')
+  })
+
+  it('keeps a completed leader turn waiting for input after its idle process exits', async () => {
+    await start()
+    complete(chats.get(leaderId()).sessionId!, 'waiting for instructions')
+    await chats.stop(leaderId())
+    await restartSquads()
+    await squads.reconcile()
+    expect(current().state).toBe('running')
+    expect(service.get(taskId).awaitingInput).toBe(true)
   })
 
   it('restores live work from persistence without spawning a second developer', async () => {

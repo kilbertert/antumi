@@ -123,6 +123,8 @@ function sshProblemContent(problem: BackendProblem, host: string): ProblemConten
       return { title: t('BackendLocation.problemSshAuth', { host }), body: <><p>{t('BackendLocation.problemSshAuthFix')}</p><Detail text={problem.detail} /></>, retry: true }
     case 'ssh-unreachable':
       return { title: t('BackendLocation.problemSshUnreachable', { host }), body: <><p>{t('BackendLocation.problemSshUnreachableFix')}</p><Detail text={problem.detail} /></>, retry: true }
+    case 'ssh-shared-storage':
+      return { title: t('BackendLocation.problemSshSharedStorage', { host, filesystem: problem.filesystem }), body: <p>{tr('BackendLocation.problemSshSharedStorageFix', { home: <code>~/.antumi</code> })}</p>, retry: true }
     case 'os':
       return { title: t('BackendLocation.problemOs', { host, os: problem.os }), body: null, retry: false }
     case 'arch':

@@ -26,7 +26,12 @@ export type HostServer = {
 }
 
 function tokenMatches(url: string | undefined, token: string): boolean {
-  const given = new URL(url ?? '/', 'ws://localhost').searchParams.get('token') ?? ''
+  let given: string
+  try {
+    given = new URL(url ?? '/', 'ws://localhost').searchParams.get('token') ?? ''
+  } catch {
+    return false
+  }
   const a = Buffer.from(given)
   const b = Buffer.from(token)
   return a.length === b.length && timingSafeEqual(a, b)

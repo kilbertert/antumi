@@ -36,7 +36,7 @@ import { effortLabel, modeLabel, modeOptions } from './ChatOptionsBar'
 import { ContextMenu, MenuItem, type MenuPoint } from './ContextMenu'
 import { ChatIcon, CheckIcon, ChevronDownIcon, ClockIcon, CloseIcon, CopyIcon, DocumentIcon, FolderRemoveIcon, InspectorIcon, LinkIcon, MergeIcon, MoreIcon, PencilIcon, PinIcon, PlayIcon, RefreshIcon, ReopenIcon, SubmitIcon, TrashIcon } from './icons'
 import { CreatePullRequestDialog } from './CreatePullRequestDialog'
-import { livePullRequests, openPullRequest, refreshPullRequests, unlinkPullRequests, usePullRequests, usePullRequestsSupported } from '../pull-requests'
+import { livePullRequests, openPullRequest, pullRequestsHost, refreshPullRequests, unlinkPullRequests, usePullRequests, usePullRequestsSupported } from '../pull-requests'
 import { pinConversation } from './ConversationActions'
 import { taskArchived } from '../conversation-list-items'
 import { Popover } from './Popover'
@@ -68,7 +68,7 @@ function moveAction(from: TaskStatus, to: TaskStatus): MoveAction | null {
   return from === 'review' ? { label: t('TaskActions.accept'), Icon: CheckIcon, primary: true } : { label: t('TaskActions.markDone'), Icon: CheckIcon, primary: false }
 }
 
-async function moveTask(taskId: string, status: TaskStatus): Promise<void> {
+export async function moveTask(taskId: string, status: TaskStatus): Promise<void> {
   await perform((rpc) => rpc.call('tasks.move', { id: taskId, status }))
 }
 
@@ -190,7 +190,7 @@ export type CardAction = { label: string; reason: string | null; run: () => void
 export function cardAction(task: Task, dependencies: readonly Task[], turn: ChatTurnActivity | null, pullRequests: readonly PullRequestLink[] = []): CardAction | null {
   // Work merged on the host is done as far as the host is concerned; accepting it is the user's say.
   if (checkAcceptOnMerge(task, pullRequests) === null && checkMove(task, 'done') === null) {
-    return { label: t('TaskActions.accept'), reason: moveBlocker(task, 'done'), run: () => void moveTask(task.id, 'done'), hint: t('PullRequest.mergedHint') }
+    return { label: t('TaskActions.accept'), reason: moveBlocker(task, 'done'), run: () => void moveTask(task.id, 'done'), hint: pullRequestsHost(pullRequests) === 'gitlab' ? t('PullRequest.mergedHintMr') : t('PullRequest.mergedHint') }
   }
   switch (task.status) {
     case 'pending': {
@@ -586,7 +586,7 @@ function MoreMenu({ task }: { task: Task }) {
             <>
               <button type="button" className="menu-item" onClick={() => { close(); void refreshPullRequests(task.id) }}>
                 <span className="menu-item-icon"><RefreshIcon /></span>
-                {t('PullRequest.refresh')}
+                {pullRequestsHost(pullRequests) === 'gitlab' ? t('PullRequest.refreshMr') : t('PullRequest.refresh')}
               </button>
               <button type="button" className="menu-item" onClick={() => { close(); void unlinkPullRequests(task.id, pullRequests.map((link) => link.repoPath)) }}>
                 {tr('PullRequest.unlinkItem', { value1: <span className="menu-item-icon"><LinkIcon /></span>, value2: <span className="menu-item-path">{t('PullRequest.unlinkNote')}</span> })}
@@ -717,7 +717,10 @@ function PullRequestButton({ task, labelled }: { task: Task; labelled: boolean }
   if (!supported || !task.repos.some((repo) => repo.worktreePath !== null && !repo.reference)) return null
   const live = livePullRequests(links)
   const first = live[0]
-  const label = first ? t('PullRequest.viewNumber', { number: first.number }) : t('PullRequest.create')
+  // A GitLab project's are merge requests: known from the one it has, or had.
+  const gitlab = (first?.repo.host ?? pullRequestsHost(links)) === 'gitlab'
+  const create = gitlab ? t('PullRequest.createMr') : t('PullRequest.create')
+  const label = first ? (gitlab ? t('PullRequest.viewNumberMr', { number: first.number }) : t('PullRequest.viewNumber', { number: first.number })) : create
   return (
     <>
       <button
@@ -728,7 +731,7 @@ function PullRequestButton({ task, labelled }: { task: Task; labelled: boolean }
         onClick={() => { if (first) openPullRequest(first); else setOpen(true) }}
       >
         <MergeIcon />
-        {labelled && (first ? t('PullRequest.view') : t('PullRequest.create'))}
+        {labelled && (first ? (gitlab ? t('PullRequest.viewMr') : t('PullRequest.view')) : create)}
       </button>
       {open && <CreatePullRequestDialog task={task} close={close} />}
     </>

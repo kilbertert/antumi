@@ -6,7 +6,7 @@ import { askConfirm } from '../confirm-dialog'
 import { canPickFolder, pickFolder } from '../desktop-bridge'
 import { reasonText } from '../labels'
 import { ContextMenu, type MenuPoint } from './ContextMenu'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon } from './icons'
+import { CheckIcon, ChevronDownIcon } from './icons'
 import { ProjectIcon } from './ProjectIcon'
 import { parentDir, ProjectPicker, projectName, useProjectLocation } from './ProjectPicker'
 import { availableProjects, plainProject, useRecentProjectChoices, useProjectDescriptions } from '../project-choices'
@@ -64,7 +64,6 @@ export function ChatProjects({ conversation }: { conversation: Conversation }) {
   const button = useRef<HTMLButtonElement>(null)
   const [at, setAt] = useState<MenuPoint | null>(null)
   const recent = useRecentProjectChoices(at !== null)
-  const [copiesOpen, setCopiesOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [ticked, setTicked] = useState<readonly string[]>([])
   // Mirrors `ticked` while the menu is open; null once applied, so a second close event can't apply twice.
@@ -74,12 +73,10 @@ export function ChatProjects({ conversation }: { conversation: Conversation }) {
   if (!primary) return <AddConversationProject conversation={conversation} />
   const note = blockerNote(conversation, supported)
   const full = 1 + ticked.length >= MAX_TASK_REPOS
-  const available = availableProjects(note ? [] : recent, conversation.projectPaths)
   const choices = [
     ...descriptions.slice(1),
-    ...available.sources
+    ...availableProjects(note ? [] : recent, conversation.projectPaths)
   ]
-  const copies = available.copies
   const apply = async (next: readonly string[]) => {
     if (sameProjects(next, extras)) return
     setBusy(true)
@@ -105,7 +102,6 @@ export function ChatProjects({ conversation }: { conversation: Conversation }) {
     const box = button.current?.getBoundingClientRect()
     if (!box) return
     tick(extras)
-    setCopiesOpen(false)
     setAt({ x: box.left, y: box.top })
   }
   // The dialog takes the focus, which closes the menu anyway; its pick joins the ticks in one apply.
@@ -157,21 +153,13 @@ export function ChatProjects({ conversation }: { conversation: Conversation }) {
           <div className="menu-separator" role="separator" />
           <div className="chat-picker-heading">{t('ChatProjects.additionalProjects')}</div>
           {choices.map((choice) => row(choice, true))}
-          {copies.length > 0 && <>
-            <div className="menu-separator" role="separator" />
-            <button type="button" role="menuitem" className="menu-item project-copies-toggle"
-              aria-expanded={copiesOpen} onClick={() => setCopiesOpen(!copiesOpen)}>
-              <ChevronRightIcon /><span>{t('ProjectChoices.worktree')}</span><span className="project-copies-count">{copies.length}</span>
-            </button>
-            {copiesOpen && copies.map((choice) => row(choice))}
-          </>}
           {note === null && canPickFolder() && (
             <>
               <div className="menu-separator" role="separator" />
               <button type="button" role="menuitem" className="menu-item" disabled={full || busy} onClick={() => void browse()}>{t('ChatProjects.chooseFolder')}</button>
             </>
           )}
-          {note === null && choices.length === 0 && copies.length === 0 && !canPickFolder() && <p className="menu-note">{t('ChatProjects.noRecentProjects')}</p>}
+          {note === null && choices.length === 0 && !canPickFolder() && <p className="menu-note">{t('ChatProjects.noRecentProjects')}</p>}
           {footer && <p className="menu-note">{footer}</p>}
         </ContextMenu>
       )}

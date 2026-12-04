@@ -67,6 +67,7 @@
 .profile-editor-save strong { display: block; font-size: 12px; font-weight: 550; }
 .profile-editor-save p { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--text-muted); }
 .profile-editor-save .button { flex-shrink: 0; }
+.profile-editor-save .button svg { width: 14px; height: 14px; flex-shrink: 0; }
 .profile-editor-save .modal-error { color: var(--danger); }
 .profile-editor button:focus-visible, .profile-editor summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (max-width: 1050px) {

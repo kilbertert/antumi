@@ -1,3 +1,4 @@
+import type { AccountAuthCommand } from './agent-command'
 import { applyActiveAgentProxy, blankProxyUnset, refreshActiveAgentProxy } from './agent-proxy'
 import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
@@ -137,8 +138,10 @@ export class TerminalService {
     // Without its files the shell still opens, only with the prompt it came with.
     const prompt = colorPrompt && this.prompt ? await this.prompt.env(shell.command).catch(() => null) : null
     const id = randomUUID()
-    const env = { ...terminalEnv(), ...prompt, ...ownedBy({ kind: 'terminal', id }) }
-    const { sessionId } = await this.daemon.request('spawn', { command: shell.command, args: shell.args, cwd: folder, env, cols: 100, rows: 30 })
+    await refreshActiveAgentProxy()
+    let proxy = applyActiveAgentProxy(null, { ...terminalEnv(), ...prompt, ...ownedBy({ kind: 'terminal', id }) })
+    if (proxy.unsetEnv.length && !(await this.daemon.request('info', {})).features?.includes('unset-env')) proxy = blankProxyUnset(proxy)
+    const { sessionId } = await this.daemon.request('spawn', { ...shell, cwd: folder, env: proxy.env, ...(proxy.unsetEnv.length ? { unsetEnv: proxy.unsetEnv } : {}), cols: 100, rows: 30 })
     const terminal = { id, sessionId, cwd: folder, title: path.basename(folder) || folder, createdAt: this.now() }
     this.db.prepare('INSERT INTO terminals (id, session_id, cwd, title, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(terminal.id, terminal.sessionId, terminal.cwd, terminal.title, terminal.createdAt)
@@ -204,8 +207,8 @@ export class TerminalService {
   }
 
   // An agent's CLI signing in to an account: its own argv, no shell, pointed at the account's folder.
-  signIn(argv: { command: string; args: readonly string[] }, env: Record<string, string>, title: string, agent?: AgentKind, cwd?: string, unsetEnv?: readonly string[]): Promise<Terminal> {
-    return this.runFinite({ command: argv.command, args: [...argv.args] }, title, [argv.command, ...argv.args].join(' '), env, agent, cwd, unsetEnv)
+  signIn(argv: AccountAuthCommand, env: Record<string, string>, title: string, agent?: AgentKind, cwd?: string, unsetEnv?: readonly string[]): Promise<Terminal> {
+    return this.runFinite({ command: argv.command, args: [...argv.args] }, title, [argv.command, ...argv.args].join(' '), env, agent, cwd, unsetEnv, argv.io)
   }
 
   async upgradeCli(agent: AgentKind, upgradeId: string, argv: { command: string; args: string[] }): Promise<Terminal> {
@@ -229,13 +232,14 @@ export class TerminalService {
   }
 
   // A finite command the user started and follows in a tab; command: how the tab names it.
-  private async runFinite(argv: { command: string; args: string[] }, title: string, command: string, env: Record<string, string> = {}, agent?: AgentKind, cwd = os.homedir(), unsetEnv?: readonly string[]): Promise<Terminal> {
+  private async runFinite(argv: { command: string; args: string[] }, title: string, command: string, env: Record<string, string> = {}, agent?: AgentKind, cwd = os.homedir(), unsetEnv?: readonly string[], io?: 'pipe'): Promise<Terminal> {
     const id = randomUUID()
     if (unsetEnv?.length && !(await this.daemon.request('info', {})).features?.includes('unset-env')) {
       ({ env, unsetEnv } = blankProxyUnset({ env, unsetEnv }))
       if (unsetEnv.length) throw new Rejection('daemon-outdated', '当前运行的 Antumi 后台版本过旧，无法安全隔离环境变量，请重启后台后重试')
     }
-    const { sessionId } = await this.daemon.request('spawn', { ...argv, agent, cwd, env: { ...terminalEnv(), ...env, ...ownedBy({ kind: 'terminal', id }) }, ...(unsetEnv?.length ? { unsetEnv: [...unsetEnv] } : {}), cols: 120, rows: 32 })
+    const launch = { ...argv, agent, cwd, env: { ...terminalEnv(), ...env, ...ownedBy({ kind: 'terminal', id }) }, ...(unsetEnv?.length ? { unsetEnv: [...unsetEnv] } : {}) }
+    const { sessionId } = io === 'pipe' ? await this.daemon.request('spawnPipe', launch) : await this.daemon.request('spawn', { ...launch, cols: 120, rows: 32 })
     const terminal = { id, sessionId, cwd, title, createdAt: this.now(), command }
     this.db.prepare('INSERT INTO terminals (id, session_id, cwd, title, created_at, command) VALUES (?, ?, ?, ?, ?, ?)')
       .run(terminal.id, sessionId, cwd, terminal.title, terminal.createdAt, terminal.command)

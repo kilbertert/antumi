@@ -9,7 +9,7 @@ import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { channelPlatform, branchSwitchMessage, withoutBranchSwitchNote, delegationWritingMessage, withoutDelegationWritingNote, chatReferencesFor, chatReferencesIn, canHaveHelper, helperAllowsMode, isHelper, agentDescriptor, agentSupportsReadOnly, modelPrice, providerEndpoint, type CostBaseline, canAddConversationProject, checkEditAdditionalProjects, checkSwitchBranch, handoffMessage, isPlanApproval, parseHandoffMessage, MAX_TASK_REPOS, type AgentKind, type ChatCatalog, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatSettings, type CommitPushResult, type CommitResult, type PushResult, type Conversation, type ConversationMessage, type ConversationSearchHit, type ConversationStage, type FileDiff, type FolderChanges, type ProjectBranches, type ProjectHead, type ChatDecision, type KnowledgeBase, type TaskSource, type UnattendedMode, type ChatPermissionMode, startModes, unattendedPermission, isAntumiRequest , PROCESS_OWNER_ENV, processOwner, parseProcessOwner } from '@antumi/protocol'
 import type { DaemonEvent, SessionInfo } from '@antumi/protocol/node'
-import { ALLOW_SITE_ALWAYS, MEMORY_NOTE_TOOL, canReuseConversation, forChannels, DEFAULT_ACCOUNT, plainTeamMentions, type ConversationChannel, type ConversationConfiguration, type TaskLaunchOptions } from '@antumi/protocol'
+import { AGENT_CALL_TOOLS, ALLOW_SITE_ALWAYS, MEMORY_NOTE_TOOL, SQUAD_CALL_TOOLS, canReuseConversation, forChannels, DEFAULT_ACCOUNT, plainTeamMentions, type ConversationChannel, type ConversationConfiguration, type TaskLaunchOptions } from '@antumi/protocol'
 import { channelPrompt } from './channel-prompt'
 import type { RunMeasure } from './agent-run-store'
 import type { AttachmentStore } from './attachment-store'
@@ -22,6 +22,7 @@ import type { Transcript } from './agent-transcripts'
 import type { SessionHost } from './daemon-client'
 import { ConversationStore } from './conversation-store'
 import { folderChanges, folderDiff, folderHead } from './conversation-changes'
+import { projectGroupPath, projectGroupPaths } from './git-workspaces'
 import { adapterOf, checkUnattended } from './agents'
 import type { AgentAdapter, AgentLaunch, AgentStage, CancelGrace } from './agents/agent-adapter'
 import type { AgentMcpServer, McpServer } from './agent-command'
@@ -29,7 +30,7 @@ import { chatCommand } from './conversation-command'
 import { foldersInUse, launchDir, launchLeftovers, launchRoot, removeLaunch, type StageRef } from './stage-launch'
 import { searchMessage, searchSnippet } from './conversation-search'
 import { buildHandoff } from './conversation-handoff'
-import { SCHEDULED_GO_TEXT, UNATTENDED_NOTE } from './agent-prompt'
+import { agentCallsNote, SCHEDULED_GO_TEXT, teamCallsNote, UNATTENDED_NOTE } from './agent-prompt'
 import { UNATTENDED_QUESTION_WAIT_MS, channelAnswer, unattendedAnswer } from './unattended-answer'
 import { branchHolders, createProjectBranch, projectBranches, switchProjectBranch } from './project-branches'
 import { resolveStart } from './task-start'
@@ -98,6 +99,8 @@ export type TaskChatLaunch = TaskLaunchOptions & {
   referenceDirs?: readonly string[]
   planOnly: boolean
   workspaceReadOnly?: boolean
+  // Read-only by its brief alone, in the mode given (Conversation.readOnlyByInstruction).
+  readOnlyByInstruction?: boolean
   session: 'new' | 'resume'
   // Files the agent may read without asking, such as the task's images.
   readable?: readonly string[]
@@ -263,6 +266,8 @@ export class ConversationService {
   // Command reads by environment, each kept a while so typing / again starts no agent.
   private readonly commandReads = new Map<string, { at: number; read: Promise<ChatCommand[] | null> }>()
   private readonly catalogProblems = new Map<AgentKind, { reason: string; message: string }>()
+  private readonly observedEfforts = new Map<AgentKind, Map<string, readonly string[]>>()
+  private readonly loadedEfforts = new Set<AgentKind>()
   private readonly chats: ChatHost
   private readonly titles: ConversationTitles
   // Sessions being stopped on purpose: their exit reads as a stop, not a crash.
@@ -691,9 +696,9 @@ export class ConversationService {
     if (!this.get(id).projectPaths.includes(project)) throw new Rejection('repo-not-found', `${project} is not one of the conversation's projects`)
     return folderDiff(project, file)
   }
-  // Tasks' chats are opt-in, as in list(): older clients have no row to show a hit on.
-  search(query: string, includeTasks = false): ConversationSearchHit[] {
-    return this.store.searchMessages(query, includeTasks).map(({ conversationId, text, stageId, eventKey }) => {
+  // As with list(), clients opt in to tasks and delegated members they can show.
+  search(query: string, includeTasks = false, includeDelegates = false): ConversationSearchHit[] {
+    return this.store.searchMessages(query, includeTasks, includeDelegates).map(({ conversationId, text, stageId, eventKey }) => {
       const message = searchMessage(stageId, eventKey)
       return { conversationId, snippet: searchSnippet(text, query), ...(message ? { message } : {}) }
     })
@@ -741,7 +746,7 @@ export class ConversationService {
     agent: AgentKind,
     projectPaths: readonly string[],
     allowBypass?: boolean,
-    start: { permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; deferStart?: boolean; deferWorkspace?: boolean; helperOf?: string; modelProvider?: string; profile?: AgentProfile; parentId?: string; callId?: string; readOnly?: boolean; referencePaths?: readonly string[]; unlisted?: boolean; investigation?: { source: TaskSource; title: string; automaticId?: string } ; channel?: ConversationChannel; title?: string; account?: string; projectGroupPath?: string; knowledgeBase?: boolean } = {},
+    start: { permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; deferStart?: boolean; deferWorkspace?: boolean; helperOf?: string; modelProvider?: string; profile?: AgentProfile; parentId?: string; callId?: string; readOnly?: boolean; readOnlyByInstruction?: boolean; referencePaths?: readonly string[]; unlisted?: boolean; investigation?: { source: TaskSource; title: string; automaticId?: string } ; channel?: ConversationChannel; title?: string; account?: string; projectGroupPath?: string; knowledgeBase?: boolean } = {},
     routine: { id: string; title: string } | null = null,
     id: string = randomUUID(),
     discussion: { id: string; title: string } | null = null,
@@ -819,12 +824,14 @@ export class ConversationService {
         if (head) starts[project] = head
       }
     }
-    const created = this.store.create(agent, workspace, projects, id, starts, null, routine, discussion, null, start.investigation ?? null, start.projectGroupPath)
+    // A worktree is listed with the repository it belongs to, not as a project of its own.
+    const group = start.projectGroupPath ?? (deferredWorkspace || !projects[0] ? undefined : await projectGroupPath(projects[0]))
+    const created = this.store.create(agent, workspace, projects, id, starts, null, routine, discussion, null, start.investigation ?? null, group)
     if (deferredWorkspace) this.store.setWorkspacePreparation(id, { projects: resolved.projects, worktree, ...(branch ? { branch } : {}) })
     if (start.modelProvider) this.store.setModelProvider(id, start.modelProvider)
     if (start.knowledgeBase !== undefined) this.store.setChatOptions(id, { knowledgeBase: start.knowledgeBase })
     if (start.profile) this.store.setProfile(id, start.profile, start.parentId ?? null, start.callId ?? null)
-    if (start.readOnly || start.profile?.capability === 'readOnly' || start.channel) this.store.setWorkspaceReadOnly(id, true)
+    if (start.readOnly || start.profile?.capability === 'readOnly' || start.channel) this.store.setWorkspaceReadOnly(id, true, Boolean(start.readOnlyByInstruction) && !start.channel)
     if (start.channel) this.store.setChannel(id, start.channel)
     // Named once, by who opened it: no agent is asked to title it.
     if (start.title) this.store.update(id, { title: start.title, titleLocked: true })
@@ -892,6 +899,7 @@ export class ConversationService {
       if (current.sessionId) await this.stop(id)
       this.projects.remember(picked)
       this.store.addProject(id, current.workspacePath, project, head)
+      this.store.setProjectGroup(id, await projectGroupPath(project) ?? null)
     } finally {
       this.configurationChanges.delete(id)
       this.changed(this.get(id))
@@ -924,23 +932,23 @@ export class ConversationService {
   async validateStartOptions(agent: AgentKind, options: { permissionMode?: string; model?: string | null; effort?: string | null; requirePermissionMode?: boolean }, providerId?: string): Promise<void> {
     const { permissionMode, model, effort } = options
     const adapter = adapterOf(agent)
-    const backend = adapter.resolveBackend ? await adapter.resolveBackend() : undefined
-    const allowedModes = adapter.permissionModesFor?.(backend) ?? adapter.permissionModes
+    const configured = providerId ? this.providers?.get(providerId) : null
+    const onProvider = Boolean(configured && providerEndpoint(configured, agent))
+    const backend = await adapter.resolveBackend?.(onProvider)
+    const allowedModes = adapter.permissionModesFor?.(backend, onProvider) ?? adapter.permissionModes
     if (permissionMode && !allowedModes.includes(permissionMode)) {
       throw new Rejection('chat-option-invalid', `${agent} has no permission mode ${permissionMode}`)
     }
     const checkAuto = options.requirePermissionMode && permissionMode === 'auto'
     if (model || effort || checkAuto) {
       // An agent the provider does not serve runs on its own account (decideRoute).
-      const provider = providerId === undefined ? null : this.providers?.get(providerId)
-      const onProvider = Boolean(provider && providerEndpoint(provider, agent))
       const models = (await this.chatCatalog(agent, onProvider ? providerId : undefined))?.models ?? []
       const picked = model == null
         ? models.find((each) => each.isDefault)
         : models.find((each) => each.id === model) ?? (onProvider ? adapter.matchProviderModel?.(model, models) : undefined)
       if (model && !picked) throw new Rejection('chat-option-invalid', `${agent} lists no model ${model}`)
       if (effort && !picked?.efforts.includes(effort)) throw new Rejection('chat-option-invalid', `the model takes no effort ${effort}`)
-      if (checkAuto && !startModes(agent, picked, backend).includes('auto')) {
+      if (checkAuto && !startModes(agent, picked, backend, onProvider).includes('auto')) {
         throw new Rejection('chat-option-invalid', '当前模型不支持自动判断，请选择其他权限模式')
       }
     }
@@ -975,7 +983,7 @@ export class ConversationService {
     const live = conversation.sessionId !== null && this.chats.activity(id) !== null
     // Going on with another agent than the chat had, it is handed what was said, as a handoff is.
     const switched = launch.session === 'resume' && conversation.agent !== task.agent
-    const same = !regrouped && !switched && (conversation.planOnly ?? false) === launch.planOnly && Boolean(conversation.workspaceReadOnly) === Boolean(launch.workspaceReadOnly)
+    const same = !regrouped && !switched && (conversation.planOnly ?? false) === launch.planOnly && Boolean(conversation.workspaceReadOnly) === Boolean(launch.workspaceReadOnly) && Boolean(conversation.readOnlyByInstruction) === Boolean(launch.workspaceReadOnly && launch.readOnlyByInstruction)
     if (live && launch.session === 'resume' && same) {
       if (launch.profile) this.store.setProfile(id, launch.profile)
       if (launch.deferOpening && launch.opening) this.deferredOpenings.set(id, { text: launch.opening.text, imageIds: [...launch.opening.imageIds], handoffPath: null })
@@ -986,9 +994,10 @@ export class ConversationService {
     if (this.launching.has(id)) throw new Rejection('conversation-running')
     const previousOptions = existing && launch.profile ? this.store.chatOptions(id) : null
     const previousReadOnly = previousOptions ? this.store.get(id)?.workspaceReadOnly ?? false : false
+    const previousByInstruction = previousOptions ? this.store.get(id)?.readOnlyByInstruction ?? false : false
     const workspaceReadOnly = launch.workspaceReadOnly ?? false
     if (rerouted) this.store.setModelProvider(id, provider ?? null)
-    this.store.setWorkspaceReadOnly(id, workspaceReadOnly)
+    this.store.setWorkspaceReadOnly(id, workspaceReadOnly, launch.readOnlyByInstruction)
     if (regrouped) this.store.moveWorkspace(id, cwd, projectPaths, referencePaths)
     if (conversation.title !== task.title) this.store.update(id, { title: task.title })
     if (launch.allowBypass !== undefined) this.store.setChatOptions(id, { allowBypass: launch.allowBypass })
@@ -1013,7 +1022,7 @@ export class ConversationService {
       const current = this.store.get(id)
       if (current && previousOptions && writtenOptions) {
         if (current.workspaceReadOnly === workspaceReadOnly && previousReadOnly !== workspaceReadOnly) {
-          this.store.setWorkspaceReadOnly(id, previousReadOnly)
+          this.store.setWorkspaceReadOnly(id, previousReadOnly, previousByInstruction)
         }
         const options = this.store.chatOptions(id)
         const { agent } = task
@@ -1454,13 +1463,13 @@ export class ConversationService {
     // A fork of a Claude session must run in the folder the session ran in: the same projects, or
     // the source's own managed workspace, shared from now on (remove() leaves a workspace in place).
     const id = randomUUID()
-    const created = this.store.create(agent, source.workspacePath, source.projectPaths, id, this.store.projectStarts(sourceId))
+    const created = this.store.create(agent, source.workspacePath, source.projectPaths, id, this.store.projectStarts(sourceId), null, null, null, null, null, source.projectGroupPath)
     this.store.setForkedFrom(id, sourceId)
     this.store.setModelProvider(id, source.modelProvider ?? null)
     this.store.setChatOptions(id, this.store.chatOptions(sourceId))
     // The same agent as the source, held to the same role, folders and limits.
     if (source.profile) this.store.setProfile(id, source.profile)
-    if (source.workspaceReadOnly) this.store.setWorkspaceReadOnly(id, true)
+    if (source.workspaceReadOnly) this.store.setWorkspaceReadOnly(id, true, source.readOnlyByInstruction)
     if (source.referencePaths?.length) this.store.setReferencePaths(id, source.referencePaths)
     this.store.update(id, { title: `${source.title} · 分支`, titleLocked: true })
     // The chat so far: every earlier stage whole, the cut stage up to the point, each as a stage
@@ -1612,8 +1621,14 @@ export class ConversationService {
     return done.canRewind && !done.error ? preview : done
   }
 
-  setImportedProjectGroup(id: string, cwd: string, projectGroupPath: string): void {
-    if (this.store.setImportedProjectGroup(id, cwd, projectGroupPath)) this.changed(this.get(id))
+  // Conversations from before a worktree was listed with its repository, placed once at startup.
+  async backfillProjectGroups(): Promise<void> {
+    const records = this.store.ungroupedConversations()
+    const groups = await projectGroupPaths(records.map(({ cwd, repo }) => repo ?? cwd))
+    for (const { id, cwd, repo } of records) {
+      const project = groups.get(repo ?? cwd) ?? repo
+      if (project && this.store.fillProjectGroup(id, cwd, project)) this.changed(this.get(id))
+    }
   }
 
   // A session the agent ran outside Antumi, taken in as a stage that has ended, on that session: the
@@ -1691,6 +1706,7 @@ export class ConversationService {
     const workspace = paths[0] ?? path.join(this.sessionsRoot, id, 'workspace')
     if (!paths.length) await mkdir(workspace, { recursive: true, mode: 0o700 })
     this.store.moveWorkspace(id, workspace, paths)
+    if (paths[0]) this.store.setProjectGroup(id, await projectGroupPath(paths[0]) ?? null)
     for (const project of paths) {
       const head = await folderHead(project)
       if (head) this.store.setProjectStart(id, project, head)
@@ -1761,7 +1777,7 @@ export class ConversationService {
     // conversation stays on its previous stage's backend unless an explicit override is passed.
     const backend = launch.backend !== undefined
       ? launch.backend
-      : prevBackend ?? ((await adapter.resolveBackend?.()) ?? null)
+      : (sameRoute(previous?.route, route) ? prevBackend : null) ?? ((await adapter.resolveBackend?.(decision.kind === 'provider')) ?? null)
     const nextBackend = backend ?? agentDescriptor(agent).legacyBackend ?? null
     const accountChoice = launch.account !== undefined
       ? (launch.account && this.accounts?.exists(agent, launch.account) ? launch.account : undefined)
@@ -1816,10 +1832,10 @@ export class ConversationService {
   private async startFork(current: Conversation, agent: AgentKind, fork: ForkPoint): Promise<Conversation> {
     const adapter = adapterOf(agent)
     const { session } = adapter
-    const backend = (await adapter.resolveBackend?.()) ?? null
     const decision = this.routeFor(current, agent)
     if (decision.kind === 'unavailable') throw new Rejection('model-provider-unavailable', decision.message)
     const route = decision.kind === 'provider' ? decision.route : null
+    const backend = (await adapter.resolveBackend?.(decision.kind === 'provider')) ?? null
     const takeover = forkTakeover(agent, fork, decision)
     const whole = takeover === 'whole'
     const native = takeover !== null
@@ -1868,7 +1884,7 @@ export class ConversationService {
     // chat stage then say the same. Never for a chat platform's asker. Short of room after the
     // profile's own instructions, entries are left out; a memory that cannot be read keeps no agent
     // from starting.
-    if (!locked) await this.agentMemory?.prepare(id, { providerSessionId: stage.providerSessionId, resume }, MAX_INSTRUCTION_CHARS - this.roleInstructions(current, null).length - 2, Boolean(this.mcp)).catch((error: unknown) => {
+    if (!locked) await this.agentMemory?.prepare(id, { providerSessionId: stage.providerSessionId, resume }, MAX_INSTRUCTION_CHARS - this.roleInstructions(current, agent, null).length - 2, Boolean(this.mcp)).catch((error: unknown) => {
       this.wire?.record(id, stage.id, [{ dir: 'note', text: JSON.stringify({ event: 'agent-memory-unavailable', error: error instanceof Error ? error.message : String(error) }) }])
     })
     const knowledgeBase = locked || this.store.chatOptions(current.id).knowledgeBase === false ? undefined : await this.stageKnowledgeBase(current, stage)
@@ -1909,7 +1925,7 @@ export class ConversationService {
       ...(account?.env ? { account: { id: account.id, env: account.env } } : {})
     } : {
       ...(stage.backend ? { backend: stage.backend } : {}),
-      instructions: this.roleInstructions(current),
+      instructions: this.roleInstructions(current, agent),
       providerSessionId: stage.providerSessionId,
       resume,
       handoffPath: handoff?.path ?? null,
@@ -1947,7 +1963,7 @@ export class ConversationService {
           ? await recovery.prepare(agentStage, agentLaunch, recoveryFailure)
           : await launch.prepare(agentStage, options.mcp, agentLaunch)
         if (prepared.command) command.command = prepared.command
-        if (prepared.args) command.args = [...command.args, ...prepared.args]
+        command.args = [...prepared.leadingArgs ?? [], ...command.args, ...prepared.args ?? []]
         if (prepared.env) env = { ...env, ...prepared.env }
         if (prepared.unsetEnv?.length) unsetEnv = [...new Set([...unsetEnv, ...prepared.unsetEnv])]
       }
@@ -2155,12 +2171,14 @@ export class ConversationService {
   // session the fork made, which the stage then holds. knowledgeBase and userMcp: only at a start,
   // as its process was given them; a stage taken back keeps what its process started with.
   // memory: the note its agent's saved notes make, by default the one its process was started with.
-  private roleInstructions(conversation: Conversation, memory: string | null = this.agentMemory?.given(conversation.id) ?? null): string {
+  private roleInstructions(conversation: Conversation, agent: AgentKind, memory: string | null = this.agentMemory?.given(conversation.id) ?? null): string {
     const profile = conversation.profile
+    // By the name its model sees them under, which for some agents is no longer the tool's own.
+    const tool = (name: string) => adapterOf(agent).mcpToolName?.(name) ?? name
     const notes = [profile ? `你是用户配置的智能体「${profile.name}」。\n${profile.instructions}` : '']
     if (!this.automaticInvestigation?.owns(conversation.id) && this.delegationAvailable?.(conversation.id) && !conversation.parentConversationId && !conversation.discussionId && !conversation.squadRunId && !conversation.routineId && !isHelper(conversation)) {
-      notes.push(`用户用 @ 点名智能体时，先查找对应智能体并委派，不要自行代替它回答。需要其他专业智能体协助时，可用 Antumi 的 antumi_agent_list 查找可调用的智能体（用户配置的，以及本机可直接调用的外部智能体），再用 antumi_agent_dispatch 委派具体子任务（说明目标、必要背景、文件范围和交付要求）。这是独立子会话，不自动继承聊天历史。只读委派和 workspace: worktree 的开发委派派出即开始，在主会话目录里改文件的开发委派等这一轮结束才开始；派出只读审阅后，别再改派给它看的那些文件，等它的结果回来。结果都在这一轮结束后交回，Antumi 会自动继续当前会话，所以派完没有别的事就结束回合。用 antumi_agent_status 查看进度；不要反复轮询。在主会话目录里改文件的开发活能按目录拆开、互不重叠时，派成几个开发委派，各自用 scope 写明能改的目录（包括它运行的命令会写到的目录），它们会同时进行；不传 scope 的开发委派占整个项目，只能一个一个来。${this.agentMemory ? `用户对某个智能体的工作提出今后也适用的要求或纠正时，用 ${MEMORY_NOTE_TOOL} 记进它的记忆：这些话是在这里说的，它自己听不到。` : ''}跨很多目录、彼此不重叠的机械性改动，可以拆成几个 workspace: worktree 的开发委派同时做：先把自己的改动提交，派出后可以继续做不相关的事，但别改派出去的那些文件；结果回来后合并各个分支（git merge），解决冲突，重新跑检查。`)
-      notes.push('用户 @团队（含 antumi://squad/<id> 引用）时，用 antumi_team_list 查找准确团队，再用 antumi_team_dispatch 交给该团队，不代替团队完成。指令须带必要背景、项目范围和验收标准。团队在独立任务工作区开发，按当前授权直接执行。派出后结束回合，结果会自动交回；收到有效提交后检查主工作区并在当前授权内合并、解决冲突和重新验证，不自动 push 或接受任务。')
+      notes.push(agentCallsNote(tool, this.agentMemory ? MEMORY_NOTE_TOOL : null))
+      notes.push(teamCallsNote(tool))
     }
     if (memory) notes.push(memory)
     return notes.filter(Boolean).join('\n\n')
@@ -2172,8 +2190,10 @@ export class ConversationService {
     let permissionMode = isHelper(conversation) && chosen.permissionMode && !helperAllowsMode(chosen.permissionMode) ? 'ask' : chosen.permissionMode
     const adapter = adapterOf(stage.agent)
     const { fallbackMode, launch, providerModels } = adapter
-    const allowBypass = !stage.planOnly && !conversation.workspaceReadOnly && (chosen.allowBypass ?? false)
-    const permissionModes = adapter.permissionModesFor?.(stage.backend) ?? adapter.permissionModes
+    // A member read-only by its instructions runs as its caller does, bypass included.
+    const fenced = Boolean(conversation.workspaceReadOnly) && !conversation.readOnlyByInstruction
+    const allowBypass = !stage.planOnly && !fenced && (chosen.allowBypass ?? false)
+    const permissionModes = adapter.permissionModesFor?.(stage.backend, Boolean(stage.route)) ?? adapter.permissionModes
     const restartModes: readonly string[] = adapter.restartForModes?.(stage.backend) ?? []
     if (!allowBypass && permissionMode === 'bypass' && restartModes.includes('bypass')) permissionMode = fallbackMode ?? 'ask'
     if (fallbackMode && (!permissionMode || !permissionModes.includes(permissionMode))) permissionMode = fallbackMode
@@ -2182,7 +2202,7 @@ export class ConversationService {
     // Auto only where the model on this route takes it (a run nobody watches chose it by the
     // agent's own catalog, not knowing the route): the next mode such a run would take instead.
     if (permissionMode === 'auto' && onProvider) {
-      const offered = startModes(stage.agent, onProvider.find((each) => remembered.preferred.model ? each.id === remembered.preferred.model : each.isDefault))
+      const offered = startModes(stage.agent, onProvider.find((each) => remembered.preferred.model ? each.id === remembered.preferred.model : each.isDefault), stage.backend, true)
       if (!offered.includes('auto')) permissionMode = unattendedPermission(stage.agent, 'acceptEdits', offered) ?? fallbackMode ?? 'ask'
     }
     return {
@@ -2194,7 +2214,7 @@ export class ConversationService {
       options: {
         ...(stage.backend ? { backend: stage.backend } : {}),
         ...(conversation.channel ? { lockdown: true } : {}),
-        instructions: conversation.channel ? channelPrompt(conversation.profile, this.channelTools?.instructions?.(conversation.id), channelPlatform(conversation.channel.platform).features.tasks !== false) : this.roleInstructions(conversation),
+        instructions: conversation.channel ? channelPrompt(conversation.profile, this.channelTools?.instructions?.(conversation.id), channelPlatform(conversation.channel.platform).features.tasks !== false) : this.roleInstructions(conversation, stage.agent),
         cwd: stage.workspacePath ?? conversation.workspacePath,
         ...(mcp ? { mcp: launch ? launch.mcp(mcp, this.agentStage(conversation.id, stage)) : mcp } : {}),
         extraDirs: [
@@ -2206,7 +2226,7 @@ export class ConversationService {
         fork: forkAt,
         // Both constraints survive a restart; coordination is not task planning.
         planOnly: Boolean(stage.planOnly),
-        readOnly: !stage.planOnly && Boolean(conversation.workspaceReadOnly),
+        readOnly: !stage.planOnly && fenced,
         allowBypass,
         promptSuggestions: this.promptSuggestions,
         preferred: { permissionMode, ...remembered.preferred },
@@ -2280,7 +2300,7 @@ export class ConversationService {
           if (value === 'bypass' && !this.allowsBypass(id)) throw new Rejection('chat-option-invalid', '当前会话未开启全部放行授权')
           const allowed = state?.kind === 'state' && state.permissionModes.length
             ? state.permissionModes
-            : (adapter.permissionModesFor?.(stage.backend) ?? adapter.permissionModes)
+            : (adapter.permissionModesFor?.(stage.backend, Boolean(stage.route)) ?? adapter.permissionModes)
           if (!allowed.includes(value)) throw new Rejection('chat-option-invalid', `${agent} offers no permission mode ${value}`)
           const previousOptions = this.store.chatOptions(id)
           const preservedAgentChoice = state?.kind === 'state'
@@ -2328,11 +2348,14 @@ export class ConversationService {
     this.store.setChatOptions(id, { [agent]: { ...chosen[agent], [option]: value } })
   }
 
-  // A develop member follows its run's mode when the user switches it: at once if its agent runs,
-  // else from its next start. Not the user's to call on the member itself (see setOption).
-  async followSquadMode(id: string, mode: string): Promise<void> {
+  // A member or the leader follows its run's mode when the user switches it: at once if its agent runs, else
+  // from its next start. Not the user's to call on the member itself (see setOption).
+  async followSquadMode(id: string, mode: string, allowBypass = false): Promise<void> {
     const conversation = this.get(id)
-    if (!conversation.squadRunId || conversation.workspaceReadOnly) throw new Rejection('squad-managed')
+    // A member, or the leader: its task's conversation, read-only by its brief.
+    const leads = Boolean(conversation.taskId && conversation.readOnlyByInstruction)
+    if (!(conversation.squadRunId || leads) || (conversation.workspaceReadOnly && !conversation.readOnlyByInstruction)) throw new Rejection('squad-managed')
+    if (allowBypass) this.store.setChatOptions(id, { allowBypass: true })
     if (this.chats.activity(id) !== null) await this.chats.setOption(id, 'permissionMode', mode)
     this.store.setChatOptions(id, { permissionMode: mode })
     this.changed(this.get(id))
@@ -2349,13 +2372,16 @@ export class ConversationService {
     const latest = this.get(id)
     if (latest.agent !== agent || latest.sessionId !== conversation.sessionId || this.store.stages(id).at(-1)?.id !== stage?.id) return this.setOption(id, option, value)
     const adapter = adapterOf(agent)
+    const onProvider = this.catalogProvider(conversation, agent) !== undefined
     const backend = stage?.agent === agent
       ? (stage.backend ?? agentDescriptor(agent).legacyBackend ?? null)
-      : ((await adapter.resolveBackend?.()) ?? null)
-    const backendModes: readonly string[] | undefined = backend ? agentDescriptor(agent).backendModes?.[backend] : undefined
+      : ((await adapter.resolveBackend?.(onProvider)) ?? null)
+    const backendModes: readonly string[] | undefined = onProvider && agentDescriptor(agent).providerModes
+      ? agentDescriptor(agent).providerModes
+      : backend ? agentDescriptor(agent).backendModes?.[backend] : undefined
     const permissionModes = !backendModes && state?.permissionModes.length
       ? state.permissionModes
-      : conversation.planOnly ? ['plan'] : startModes(agent, models.find((each) => each.isDefault), backend)
+      : conversation.planOnly ? ['plan'] : startModes(agent, models.find((each) => each.isDefault), backend, onProvider)
     const canBypass = backendModes ? backendModes.includes('bypass') : agentDescriptor(agent).capabilities.bypass
     const chosen = this.store.chatOptions(id)
     const current = chosen[agent] ?? {}
@@ -2379,6 +2405,11 @@ export class ConversationService {
 
   // The account the conversation chose for its agent, while that agent still has it; undefined
   // follows the agent's active account.
+  // The account a conversation's agent runs as now: the one it chose, else the agent's active one.
+  accountOf(id: string, agent: AgentKind): string {
+    return this.keptAccount(id, agent) ?? this.accounts?.activeOf(agent) ?? DEFAULT_ACCOUNT
+  }
+
   private keptAccount(id: string, agent: AgentKind): string | undefined {
     const account = this.store.chatOptions(id)[agent]?.account
     return account && this.accounts?.exists(agent, account) ? account : undefined
@@ -2451,7 +2482,12 @@ export class ConversationService {
     if (providerId !== undefined) {
       const provider = this.providers?.get(providerId)
       const offered = provider && providerEndpoint(provider, agent) ? adapterOf(agent).providerModels?.({ ...provider, providerId }) : undefined
-      return Promise.resolve(offered ? { models: offered } : null)
+      if (!offered) return Promise.resolve(null)
+      const known = offered.some((model) => model.efforts.length === 0) ? this.knownEfforts(agent) : null
+      const models = known?.size
+        ? offered.map((model) => (model.efforts.length > 0 ? model : { ...model, efforts: [...(known.get(model.id) ?? [])] }))
+        : offered
+      return Promise.resolve({ models })
     }
     if (refresh) this.invalidateCli(agent)
     const known = this.catalogs.get(agent)
@@ -2467,6 +2503,7 @@ export class ConversationService {
     }
     const catalog = found ? Promise.resolve(found) : agentCliAccess.use(agent, async () => adapter.catalog ? adapter.catalog(this.sessionsRoot, await activeAccountCtx()) : this.probeCatalog(agent)).then((result) => {
       if (this.catalogs.get(agent) === catalog) this.catalogProblems.delete(agent)
+      if (result) this.noteEfforts(agent, result.models)
       return result
     }, (error: unknown) => {
       if (this.catalogs.get(agent) === catalog) {
@@ -2525,7 +2562,7 @@ export class ConversationService {
         const command = adapter.command(launch)
         const prepared = await adapter.launch?.prepare(stage, undefined, launch)
         if (prepared?.command) command.command = prepared.command
-        if (prepared?.args) command.args = [...command.args, ...prepared.args]
+        command.args = [...prepared?.leadingArgs ?? [], ...command.args, ...prepared?.args ?? []]
         command.env = { ...command.env, ...prepared?.env }
         command.unsetEnv = [...new Set([...(command.unsetEnv ?? []), ...(prepared?.unsetEnv ?? [])])]
         return await probeChatCommands(adapter.createDriver(stage.stageId, {
@@ -2562,12 +2599,36 @@ export class ConversationService {
     return stage && conversation ? catalogOf(this.chats.items(this.chatStage(this.withChat(conversation), stage))) : null
   }
 
+  private noteEfforts(agent: AgentKind, models: readonly ChatModel[]): void {
+    const byModel = this.observedEfforts.get(agent) ?? new Map<string, readonly string[]>()
+    for (const model of models) {
+      if (model.efforts.length > 0) byModel.set(model.id, [...model.efforts])
+    }
+    if (byModel.size > 0) this.observedEfforts.set(agent, byModel)
+  }
+
+  private knownEfforts(agent: AgentKind): ReadonlyMap<string, readonly string[]> {
+    if (!this.loadedEfforts.has(agent)) {
+      this.loadedEfforts.add(agent)
+      const stages = this.store.recentChatStages(agent)
+      for (const stage of [...stages].reverse()) {
+        const conversation = this.store.get(stage.conversationId)
+        const catalog = conversation ? catalogOf(this.chats.items(this.chatStage(this.withChat(conversation), stage))) : null
+        if (catalog) this.noteEfforts(agent, catalog.models)
+      }
+    }
+    return this.observedEfforts.get(agent) ?? new Map()
+  }
+
   // Only the agent's own catalog: one on a provider lists the provider's models.
   private rememberCatalog(conversationId: string, items: readonly ChatItem[]): void {
-    if (this.store.activeStage(conversationId)?.route) return
     const catalog = catalogOf(items)
     const agent = this.store.get(conversationId)?.agent
-    if (catalog && agent && !adapterOf(agent).partialStageCatalog) this.catalogs.set(agent, Promise.resolve(catalog))
+    if (!catalog || !agent) return
+    this.noteEfforts(agent, catalog.models)
+    if (!this.store.activeStage(conversationId)?.route && !adapterOf(agent).partialStageCatalog) {
+      this.catalogs.set(agent, Promise.resolve(catalog))
+    }
   }
 
   // Lists read a small saved summary instead of replaying every conversation's chat log.
@@ -2789,6 +2850,12 @@ export class ConversationService {
     return this.stageChatItems(id, stageId).find((item) => item.id === itemId) ?? null
   }
 
+  endedWithUnfinishedTurn(id: string): boolean {
+    const conversation = this.get(id)
+    const stage = this.store.stages(id).at(-1)
+    return !!stage && this.chats.endedWithUnfinishedTurn(this.chatStage(conversation, stage))
+  }
+
   // A chat stage's items, live or rebuilt from its log; none once the stage is gone.
   stageChatItems(id: string, stageId: string): ChatItem[] {
     const conversation = this.store.get(id)
@@ -2915,8 +2982,11 @@ export class ConversationService {
   // The mode a run nobody watches starts a new chat of `agent` in, by what its model takes there.
   async unattendedStartMode(agent: AgentKind, mode: UnattendedMode, model?: string | null, providerId?: string): Promise<ChatPermissionMode> {
     if (mode === 'bypass') return 'bypass'
-    const models = (await this.chatCatalog(agent, providerId))?.models ?? []
-    const permission = unattendedPermission(agent, mode, startModes(agent, models.find((each) => model ? each.id === model : each.isDefault)))
+    const configured = providerId ? this.providers?.get(providerId) : null
+    const onProvider = Boolean(configured && providerEndpoint(configured, agent))
+    const models = (await this.chatCatalog(agent, onProvider ? providerId : undefined))?.models ?? []
+    const backend = await adapterOf(agent).resolveBackend?.(onProvider)
+    const permission = unattendedPermission(agent, mode, startModes(agent, models.find((each) => model ? each.id === model : each.isDefault), backend, onProvider))
     if (!permission) throw new Rejection('chat-option-invalid', `${agent} has no mode a careful unattended run can work in`)
     return permission
   }
@@ -3331,6 +3401,7 @@ export class ConversationService {
       await rm(path.join(directory, 'handoffs'), { recursive: true, force: true })
       await rm(this.previewRoot(id).path, { recursive: true, force: true })
       await rm(path.join(directory, 'stages'), { recursive: true, force: true })
+      await rm(path.join(directory, 'antigravity-provider'), { recursive: true, force: true })
       await rm(WireLog.directory(this.sessionsRoot, id), { recursive: true, force: true })
       // A confirmed exit may already be removing its launch files. Wait before trying to remove
       // their parent; a Windows sweep cannot tell that this known process has finished.

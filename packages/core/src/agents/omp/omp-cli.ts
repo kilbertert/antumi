@@ -10,6 +10,7 @@ import { launchFile } from '@antumi/protocol/node'
 import { probeChatCatalog } from '../../chat-catalog'
 import { findOnPath, parseVersion } from '../../environment-check'
 import { Rejection } from '../../rejection'
+import { checkCliVersion } from '../cli-version-check'
 import type { AgentDetection } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
 import { OMP_ENV } from './omp-command'
@@ -50,7 +51,8 @@ export async function detectOmp(pathEnv: string, platform: NodeJS.Platform): Pro
 export async function requireOmp(): Promise<string> {
   const command = await findOnPath('omp', process.env.PATH ?? '', process.platform)
   if (!command) throw new Rejection('omp-cli-missing', '未找到 omp，请安装后重新检测')
-  if (!ompCompatible(await ompVersion(command))) throw new Rejection('omp-upgrade-required', `请升级 omp，Antumi 需要 ${OMP_MIN_VERSION} 以上版本`)
+  const version = await ompVersion(command)
+  checkCliVersion(command, version, ompCompatible(version), new Rejection('omp-upgrade-required', `请升级 omp，Antumi 需要 ${OMP_MIN_VERSION} 以上版本`))
   return command
 }
 

@@ -496,6 +496,14 @@ describe('ClaudeStream slash commands', () => {
     expect(stateOf(replay(records))?.commands).toEqual([{ name: 'review-pr', description: 'Review a pull request.', argumentHint: '<pr#>' }])
   })
 
+  it('keeps reported skill names across refresh and replay', () => {
+    const live = new ClaudeStream('stage-1', OPTIONS)
+    const system = { type: 'system', subtype: 'init', skills: ['review-pr'] }
+    const changed = { type: 'system', subtype: 'commands_changed', commands: [skill, { name: 'compact' }] }
+    const records: ChatRecord[] = [init, answer([skill]), { dir: 'in', at: 3, frame: live.logged(system) }, { dir: 'in', at: 4, frame: live.logged(changed) }]
+    expect(stateOf(replay(records))?.commands.map((row) => [row.name, row.kind])).toEqual([['review-pr', 'skill'], ['compact', undefined]])
+  })
+
   it('follows the commands as the CLI reports them change', () => {
     const changed: ChatRecord = { dir: 'in', at: 3, frame: { type: 'system', subtype: 'commands_changed', commands: [{ name: 'init', description: 'Write CLAUDE.md' }] } }
     const driver = new ClaudeStream('stage-1', OPTIONS)

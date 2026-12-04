@@ -427,6 +427,27 @@ describe('AppUpdater', () => {
     expect(downloads()).toBe(1)
   })
 
+  it('only passes the last confirmed Windows blockers and reuses the downloaded installer', async () => {
+    const { restart, downloads } = updater([release('v0.19.5')], bytes)
+    const blockers = [{ sessionId: 'one' }, { sessionId: 'two' }]
+    const install = vi.fn<UpdaterOptions['install']>()
+      .mockRejectedValueOnce(new InstallBlocked(blockers))
+      .mockResolvedValue(undefined)
+    const instance = restart({ platform: 'win32', arch: 'x64', install })
+    await instance.check()
+    await instance.install(['one', 'two'])
+    expect(install).not.toHaveBeenCalled()
+    await instance.install()
+    expect(instance.current()).toMatchObject({ status: 'error', error: 'agents-running', blockers })
+    expect(install.mock.calls[0]?.[2]).toBeUndefined()
+    await instance.install(['one'])
+    await instance.install(['one', 'other'])
+    expect(install).toHaveBeenCalledTimes(1)
+    await Promise.all([instance.install(['one', 'two']), instance.install(['one', 'two'])])
+    expect(install.mock.calls[1]).toEqual([install.mock.calls[0]![0], '0.19.5', ['one', 'two']])
+    expect(downloads()).toBe(1)
+  })
+
   it('coalesces repeated clicks on a downloaded update into one install', async () => {
     const { instance, installed, downloads } = updater([verifiedRelease()], bytes)
     await instance.check()

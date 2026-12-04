@@ -14,8 +14,8 @@ import { UsageFetchError } from '../../usage-source'
 import { antigravityTokenFile } from './antigravity-runtime'
 import { readAntigravityUsage } from './antigravity-usage'
 import * as runtime from './antigravity-runtime'
-import { ANTIGRAVITY_STRIPPED_ENV, agyCliCommand, agyCliTokenFile, antigravityMetaFile, antigravitySettingsFile, backendDataDir, ensureOAuthSettings, setAntigravityRuntimeMode } from './antigravity-backend'
-import { clearAgyAccessTokenCache, refreshAgyCliAccessTokenSilently, resolveCredentialIdentity, readAntigravityIdentity, clearAntigravityCredentials, readManagedCredential, readAgyCliCredential, readAntigravityMeta, refreshHash, syncAfterAntigravityLogin, syncForAntigravityBackendSwitch, writePrivateJson } from './antigravity-credentials'
+import { ANTIGRAVITY_STRIPPED_ENV, agyCliCommand, agyCliTokenFile, antigravityMetaFile, antigravitySettingsFile, backendDataDir, ensureOAuthSettings, setAntigravityRuntimeMode, standaloneAgyCliTokenFiles } from './antigravity-backend'
+import { clearAgyAccessTokenCache, refreshAgyCliAccessTokenSilently, resolveCredentialIdentity, readAntigravityIdentity, clearAntigravityCredentials, readManagedCredential, readAgyCliCredential, readStandaloneAgyCliCredential, readAntigravityMeta, refreshHash, syncAfterAntigravityLogin, syncForAntigravityBackendSwitch, writePrivateJson } from './antigravity-credentials'
 import { AgentAccountStore, type AccountDeps } from '../../agent-accounts'
 
 let root: string
@@ -64,6 +64,22 @@ it('isolates credentials, shares history, and uses the selected account for laun
   await promisify(execFile)(logout.command, logout.args, { env: { ...process.env, ...antigravityAccounts.env(home) } })
   expect(await antigravityAccountSignedIn(home)).toBe(false)
   expect(await antigravityAccountSignedIn()).toBe(true)
+})
+
+it('runs managed account helpers as Node in the desktop package, but not the native agy CLI', async () => {
+  vi.stubGlobal('process', Object.create(process, { versions: { value: { ...process.versions, electron: 'packaged' } } }))
+  vi.spyOn(runtime, 'requireAntigravity').mockResolvedValue('/managed/agy_acp_server')
+  vi.spyOn(backendRuntime, 'requireAgyCli').mockResolvedValue('/native/agy')
+  const home = path.join(root, 'isolated')
+  for (const action of ['login', 'logout'] as const) {
+    const helper = await antigravityAccounts.authCommand?.(action, home)
+    if (action === 'login') expect(helper?.io).toBe(process.platform === 'win32' ? 'pipe' : undefined)
+    expect(helper).toMatchObject({ command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1', GEMINI_HOME: home } })
+  }
+  setAntigravityRuntimeMode('agy-cli')
+  const native = await antigravityAccounts.authCommand?.('login', home)
+  expect(native?.env).not.toHaveProperty('ELECTRON_RUN_AS_NODE')
+  expect(native?.io).toBeUndefined()
 })
 
 it.skipIf(process.platform === 'win32')('authenticates over ACP without creating a session, and reports protocol errors', async () => {
@@ -415,3 +431,152 @@ for (const backend of ['agy-cli', 'managed-acp'] as const) for (const policy of 
     } finally { setActiveAgentProxy(null); await proxy.close() }
   })
 }
+
+it('reuses standalone agy CLI file credentials for the default account without modifying them', async () => {
+  setAntigravityRuntimeMode('agy-cli')
+  const [standaloneFile] = standaloneAgyCliTokenFiles()
+  const standalone = {
+    token: { access_token: 'cli-access', token_type: 'Bearer', refresh_token: 'cli-refresh', expiry: '2099-01-01T00:00:00Z', expires_in: 3599 },
+    auth_method: 'consumer',
+    id_token_email: 'cli-hint@example.com'
+  }
+  await writePrivateJson(standaloneFile!, standalone)
+  const before = await readFile(standaloneFile!, 'utf8')
+
+  expect(await antigravityAccountSignedIn(undefined, 'agy-cli')).toBe(true)
+  expect(await antigravityAccountSignedIn(own, 'agy-cli')).toBe(true)
+  expect(await antigravityAccountSignedIn(undefined, 'managed-acp')).toBe(false)
+
+  // Quota reads stay strictly read-only and never copy or touch standalone credentials.
+  vi.mocked(fetch).mockImplementation(async (url) => {
+    const address = String(url)
+    if (address.endsWith('/userinfo')) return Response.json({ id: 'cli-sub', email: 'cli@example.com' })
+    if (address.endsWith(':loadCodeAssist')) return Response.json({ cloudaicompanionProject: 'cli-project' })
+    return Response.json({ groups: [{ buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.4 }] }] })
+  })
+  expect(await readAntigravityUsage()).toMatchObject({ signedIn: true, windows: [{ usedPercent: 60 }] })
+  await expect(readFile(agyCliTokenFile())).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(readFile(antigravityMetaFile())).rejects.toMatchObject({ code: 'ENOENT' })
+
+  // Identity reads verify and cache meta without creating a sync baseline or copying the token.
+  expect(await readAntigravityIdentity()).toEqual({ sub: 'cli-sub', email: 'cli@example.com' })
+  await expect(readFile(agyCliTokenFile())).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readAntigravityMeta()).toMatchObject({ verified: { sub: 'cli-sub', email: 'cli@example.com', refreshHash: refreshHash('cli-refresh') }, syncBaseline: null })
+
+  // Launching / preparing agy-cli seeds Antumi's isolated directory and preserves extra fields.
+  vi.mocked(fetch).mockClear()
+  await syncForAntigravityBackendSwitch(undefined, 'agy-cli')
+  expect(fetch).not.toHaveBeenCalled()
+  expect(await readAgyCliCredential()).toEqual(standalone)
+  expect(JSON.parse(await readFile(antigravitySettingsFile('agy-cli'), 'utf8')).auth.type).toBe('oauth-personal')
+  expect(await readAntigravityMeta()).toMatchObject({
+    verified: { sub: 'cli-sub', email: 'cli@example.com', refreshHash: refreshHash('cli-refresh') },
+    syncBaseline: { managedRefreshHash: null, agyCliRefreshHash: refreshHash('cli-refresh'), authoritative: 'agy-cli' }
+  })
+  expect(await readFile(standaloneFile!, 'utf8')).toBe(before)
+})
+
+it('falls back to legacy jetski-standalone-oauth-token, prefers antigravity-cli, and keeps offline id_token_email as a hint', async () => {
+  setAntigravityRuntimeMode('agy-cli')
+  const [primaryFile, legacyFile] = standaloneAgyCliTokenFiles()
+  const legacy = { ...agyCredential('legacy-refresh', 'legacy-access'), id_token_email: 'legacy@example.com' }
+  await writePrivateJson(legacyFile!, legacy)
+  expect((await readStandaloneAgyCliCredential())?.token.refresh_token).toBe('legacy-refresh')
+
+  vi.mocked(fetch).mockRejectedValue(new Error('offline'))
+  expect(await readAntigravityIdentity()).toEqual({ sub: null, email: 'legacy@example.com' })
+  expect(await readAntigravityMeta()).toMatchObject({ verified: null, emailHint: 'legacy@example.com', syncBaseline: null })
+
+  // Primary antigravity-cli token takes precedence once present.
+  await writePrivateJson(primaryFile!, { ...agyCredential('primary-refresh', 'primary-access'), id_token_email: 'primary@example.com' })
+  expect((await readStandaloneAgyCliCredential())?.token.refresh_token).toBe('primary-refresh')
+})
+
+it('imports an expired standalone agy CLI token without blocking launch on silent refresh', async () => {
+  setAntigravityRuntimeMode('agy-cli')
+  const [standaloneFile] = standaloneAgyCliTokenFiles()
+  const expired = {
+    token: { access_token: 'stale-access', token_type: 'Bearer', refresh_token: 'expired-refresh', expiry: '2000-01-01T00:00:00Z' },
+    auth_method: 'consumer',
+    id_token_email: 'expired@example.com'
+  }
+  await writePrivateJson(standaloneFile!, expired)
+  const silentRefresh = vi.spyOn(credentials, 'refreshAgyCliAccessTokenSilently')
+  vi.mocked(fetch).mockClear()
+  await syncForAntigravityBackendSwitch(undefined, 'agy-cli')
+  expect(silentRefresh).not.toHaveBeenCalled()
+  expect(fetch).not.toHaveBeenCalled()
+  expect(await readAgyCliCredential()).toEqual(expired)
+  expect(await readAntigravityMeta()).toMatchObject({ verified: null, emailHint: 'expired@example.com', syncBaseline: { agyCliRefreshHash: refreshHash('expired-refresh'), authoritative: 'agy-cli' } })
+})
+
+it('keeps added accounts, existing Antumi credentials, explicit login, and logout isolated from standalone agy CLI tokens', async () => {
+  setAntigravityRuntimeMode('agy-cli')
+  const [primaryFile, legacyFile] = standaloneAgyCliTokenFiles()
+  await writePrivateJson(primaryFile!, agyCredential('standalone-refresh', 'standalone-access'))
+  await writePrivateJson(legacyFile!, agyCredential('legacy-refresh', 'legacy-access'))
+  const beforePrimary = await readFile(primaryFile!, 'utf8')
+  const beforeLegacy = await readFile(legacyFile!, 'utf8')
+
+  // Added account slots never inherit or symlink standalone tokens.
+  const other = path.join(root, 'added-slot')
+  await antigravityAccounts.prepare(other)
+  await expect(readFile(path.join(other, 'jetski-standalone-oauth-token'))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readStandaloneAgyCliCredential(other)).toBeNull()
+  expect(await antigravityAccountSignedIn(other, 'agy-cli')).toBe(false)
+  expect(await readAntigravityUsage(other)).toEqual({ signedIn: false })
+  expect(await readAntigravityIdentity(other)).toEqual({ sub: null, email: null })
+  await syncForAntigravityBackendSwitch(other, 'agy-cli')
+  await expect(readFile(agyCliTokenFile(other))).rejects.toMatchObject({ code: 'ENOENT' })
+
+  // Explicit post-login sync still requires agy acp --login to write its own token file.
+  await expect(syncAfterAntigravityLogin(undefined, 'agy-cli')).rejects.toThrow('file-based token')
+
+  // Once Antumi has its own credential (managed or agy-cli), standalone credentials are ignored.
+  await writePrivateJson(antigravityTokenFile(), { ...credential, refresh_token: 'antumi-managed' })
+  vi.mocked(fetch).mockImplementation(async (url) => {
+    const address = String(url)
+    if (address.endsWith('/token')) return Response.json({ access_token: 'managed-access', expires_in: 3600 })
+    if (address.endsWith('/userinfo')) return Response.json({ id: 'managed-sub', email: 'managed@example.com' })
+    return Response.json({})
+  })
+  expect(await readAntigravityIdentity()).toEqual({ sub: 'managed-sub', email: 'managed@example.com' })
+  await syncForAntigravityBackendSwitch(undefined, 'agy-cli')
+  expect((await readAgyCliCredential())?.token.refresh_token).toBe('antumi-managed')
+
+  // Antumi logout removes only Antumi files and leaves standalone agy CLI credentials untouched.
+  const logout = await antigravityAccounts.authCommand?.('logout', own)
+  if (!logout) throw new Error('missing logout')
+  await promisify(execFile)(logout.command, logout.args, { env: { ...process.env, ...logout.env } })
+  expect(await readFile(primaryFile!, 'utf8')).toBe(beforePrimary)
+  expect(await readFile(legacyFile!, 'utf8')).toBe(beforeLegacy)
+  await expect(readFile(agyCliTokenFile())).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('does not treat standalone agy CLI tokens as signed in when managed-acp is active without a template', async () => {
+  setAntigravityRuntimeMode('managed-acp')
+  const [standaloneFile] = standaloneAgyCliTokenFiles()
+  await writePrivateJson(standaloneFile!, agyCredential('cli-only-refresh'))
+  expect(await antigravityAccountSignedIn(undefined, 'managed-acp')).toBe(false)
+  expect(await readAntigravityUsage()).toEqual({ signedIn: false })
+  expect(await readAntigravityIdentity()).toEqual({ sub: null, email: null })
+  await syncForAntigravityBackendSwitch(undefined, 'managed-acp')
+  await expect(readFile(agyCliTokenFile())).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(readFile(antigravityTokenFile())).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('seeds standalone agy CLI credentials during default-account launch preparation', async () => {
+  setAntigravityRuntimeMode('agy-cli')
+  vi.spyOn(backendRuntime, 'requireAgyCli').mockResolvedValue('/bin/agy')
+  const [standaloneFile] = standaloneAgyCliTokenFiles()
+  const standalone = { ...agyCredential('launch-refresh', 'launch-access'), id_token_email: 'launch@example.com' }
+  await writePrivateJson(standaloneFile!, standalone)
+  const prepared = await antigravity.launch?.prepare(
+    { sessionsRoot: root, conversationId: 'conv', stageId: 'stage', planOnly: false },
+    undefined,
+    { backend: 'agy-cli', providerSessionId: null, resume: false, handoffPath: null, extraProjects: [], account: { id: 'default', env: {} } }
+  )
+  expect(prepared?.command).toBe('/bin/agy')
+  expect(await readAgyCliCredential()).toEqual(standalone)
+  expect(JSON.parse(await readFile(antigravitySettingsFile('agy-cli'), 'utf8')).auth.type).toBe('oauth-personal')
+})

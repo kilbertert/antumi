@@ -27,6 +27,7 @@ export type HostedProcess = {
   pid?: number
   write(data: string): void
   resize(cols: number, rows: number): void
+  requestExit(): void
   kill(force: boolean): void
 }
 
@@ -54,7 +55,7 @@ export type DaemonHandlers = {
   [M in DaemonMethod]: (params: DaemonParsedParams<M>) => M extends 'portsList' | 'portsStop' | 'processUnder' ? Promise<DaemonResult<M>> : DaemonResult<M>
 }
 
-const NOT_STARTED: HostedProcess = { write() {}, resize() {}, kill() {} }
+const NOT_STARTED: HostedProcess = { write() {}, resize() {}, requestExit() {}, kill() {} }
 
 type AwakeController = {
   set(active: boolean, leaseMs: number): AwakeBackendStatus
@@ -189,6 +190,11 @@ export function createSessionHost(emit: (event: DaemonEvent) => void, awake: Awa
       if (session.exitCode === null) {
         session.process.resize(cols, rows)
       }
+      return { ok: true }
+    },
+    requestSessionExit({ sessionId }) {
+      const session = getSession(sessionId)
+      if (session.exitCode === null) session.process.requestExit()
       return { ok: true }
     },
     kill({ sessionId, force }) {

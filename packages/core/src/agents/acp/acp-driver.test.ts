@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import type { ChatItem } from '@antumi/protocol'
+import { diffCounts, type ChatItem } from '@antumi/protocol'
 import type { ChatStageOptions } from '../../chat-driver'
 import { AcpDriver } from './acp-driver'
 import type { AcpDialect } from './acp-dialect'
@@ -300,8 +300,8 @@ describe('ACP agents that run a little off the standard', () => {
     receive(driver, form(9))
     const asked = items(driver, 'question')[0]!
     expect(asked.questions).toEqual([
-      { id: 'db', header: 'Database', question: 'Which database?', options: [{ id: 'pg', label: 'Postgres', description: null }, { id: 'sqlite', label: 'SQLite', description: null }], multiSelect: false },
-      { id: 'tools', header: 'Tools', question: 'Which tools?', options: [{ id: 'lint', label: 'Lint', description: null }, { id: 'test', label: 'Test', description: null }], multiSelect: true }
+      { id: 'db', header: 'Database', question: 'Which database?', options: [{ id: 'pg', label: 'Postgres', description: null }, { id: 'sqlite', label: 'SQLite', description: null }], multiSelect: false, freeTextField: false },
+      { id: 'tools', header: 'Tools', question: 'Which tools?', options: [{ id: 'lint', label: 'Lint', description: null }, { id: 'test', label: 'Test', description: null }], multiSelect: true, freeTextField: false }
     ])
     expect(() => driver.respond(asked.requestId, { decision: 'allow', answers: { db: ['pg', 'sqlite'], tools: [] } })).toThrow()
     const answer = driver.respond(asked.requestId, { decision: 'allow', answers: { db: ['sqlite'], tools: ['lint', 'test'] } })
@@ -601,6 +601,46 @@ describe('ACP takeover edge cases', () => {
     expect(driver.takeMessages().filter((message) => message.role === 'assistant')).toEqual([
       { role: 'assistant', text: expected, eventKey: 'chat:r1:assistant', complete: true }
     ])
+  })
+
+  it('diffs full-file ACP updates by changed lines and keeps added files free of phantom deletions', () => {
+    const driver = opened()
+    driver.apply({ dir: 'out', at: 3, frame: driver.send('edit').logged })
+    const before = Array.from({ length: 200 }, (_, i) => `// line ${i + 1}`).join('\n') + '\n'
+    const after = Array.from({ length: 200 }, (_, i) => (i === 50 ? '// line 51 changed' : `// line ${i + 1}`)).join('\n') + '\n'
+    receive(driver, {
+      method: 'session/update',
+      params: {
+        sessionId: 'session',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'edit-1',
+          kind: 'edit',
+          title: 'File server/collect.go',
+          status: 'completed',
+          content: [{ type: 'diff', path: '/work/server/collect.go', oldText: before, newText: after }]
+        }
+      }
+    })
+    receive(driver, {
+      method: 'session/update',
+      params: {
+        sessionId: 'session',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'add-1',
+          kind: 'edit',
+          title: 'File server/new.go',
+          status: 'completed',
+          content: [{ type: 'diff', path: '/work/server/new.go', oldText: null, newText: 'package server\n\nfunc Run() {}\n' }]
+        }
+      }
+    })
+    const [edited, added] = items(driver, 'tool')
+    expect(diffCounts(edited!.diffs)).toEqual({ added: 1, removed: 1 })
+    expect(edited!.diffs[0]!.patch).not.toContain('line 1\n')
+    expect(added!.diffs[0]!.change).toBe('add')
+    expect(diffCounts(added!.diffs)).toEqual({ added: 3, removed: 0 })
   })
 
   it('enforces the serialized wire size limit on steering, including images', () => {

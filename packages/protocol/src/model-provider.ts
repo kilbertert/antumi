@@ -8,7 +8,7 @@ import { ModelProviderId } from './model-provider-id'
 // the agent's own configuration.
 
 // How an agent's CLI talks to an endpoint.
-export const ProviderWire = z.enum(['anthropic', 'openai-responses', 'openai-chat'])
+export const ProviderWire = z.enum(['anthropic', 'openai-responses', 'openai-chat', 'gemini'])
 export type ProviderWire = z.infer<typeof ProviderWire>
 
 export { ModelProviderId }
@@ -111,7 +111,30 @@ export function sameModels(models: readonly ProviderModel[], others: readonly Pr
 
 // As clients see one: endpoints already resolved (a preset's come from the preset table), never the
 // key. revision rises with each save, so whatever is kept by provider can tell an edit.
+// auth: how the key goes (x-goog-api-key by default, or Authorization: Bearer). proxy: whether
+// requests follow Antumi's agent proxy or connect directly to the endpoint.
+export const GeminiAuth = z.enum(['api_key', 'auth_token'])
+export type GeminiAuth = z.infer<typeof GeminiAuth>
+export const GeminiProxy = z.enum(['follow', 'direct'])
+export type GeminiProxy = z.infer<typeof GeminiProxy>
+
+export const GeminiEndpoint = z.object({
+  baseUrl: ProviderUrl,
+  auth: GeminiAuth.optional(),
+  proxy: GeminiProxy.optional()
+})
+export type GeminiEndpoint = z.infer<typeof GeminiEndpoint>
+
+export const NewApiThreshold = z.number().finite().nonnegative().nullable()
+export const NewApiQuota = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('ok'), key: z.number().nullable(), balance: z.number().nullable() }),
+  z.object({ status: z.enum(['denied', 'unsupported', 'failed', 'no-key']) })
+])
+export type NewApiQuota = z.infer<typeof NewApiQuota>
+
 export const ModelProvider = z.object({
+  newApiThreshold: NewApiThreshold.optional(),
+  newApiQuota: NewApiQuota.optional(),
   id: ModelProviderId,
   name: z.string().trim().min(1).max(60),
   // A preset a newer core knows reads as custom: its endpoints come resolved, and one unknown id
@@ -119,6 +142,7 @@ export const ModelProvider = z.object({
   preset: ModelProviderPreset.catch('custom'),
   anthropic: AnthropicEndpoint.nullable(),
   openai: OpenAiEndpoint.nullable(),
+  gemini: GeminiEndpoint.nullable().optional(),
   models: z.array(ProviderModel).min(1).max(100),
   defaultModel: z.string(),
   smallModel: z.string(),
@@ -136,14 +160,22 @@ export const ModelProvider = z.object({
 })
 export type ModelProvider = z.infer<typeof ModelProvider>
 
+// Monitoring always queries the configured site. Responses, chat, then the other wires in order.
+export function newApiUsageUrl(provider: Pick<ModelProvider, 'openai' | 'anthropic' | 'gemini'>): string | null {
+  const base = provider.openai?.responsesUrl ?? provider.openai?.chatUrl ?? provider.anthropic?.baseUrl ?? provider.gemini?.baseUrl
+  return base && !providerUrlProblem(base) ? new URL('/api/usage/token', base).href : null
+}
+
 // An edit. id null adds one. Endpoints are read only for a custom provider. apiKey null keeps the
 // stored key; a new provider needs one.
 export const ModelProviderInput = z.object({
+  newApiThreshold: NewApiThreshold.optional(),
   id: ModelProviderId.nullable(),
   name: z.string().trim().min(1).max(60),
   preset: ModelProviderPreset,
   anthropic: AnthropicEndpoint.nullable().optional(),
   openai: OpenAiEndpoint.nullable().optional(),
+  gemini: GeminiEndpoint.nullable().optional(),
   models: z.array(ProviderModel).min(1).max(100),
   defaultModel: z.string().trim().min(1),
   smallModel: z.string().trim().min(1),
@@ -175,6 +207,7 @@ export const ModelProviderModelsQuery = z.object({
   preset: ModelProviderPreset,
   anthropic: AnthropicEndpoint.nullable().optional(),
   openai: OpenAiEndpoint.nullable().optional(),
+  gemini: GeminiEndpoint.nullable().optional(),
   apiKey: z.string().trim().min(1).max(4096).nullable(),
   headers: ProviderHeaders.optional()
 })
@@ -190,11 +223,12 @@ export type ModelProviderModels = z.infer<typeof ModelProviderModels>
 
 // The endpoint an agent reaches a provider at: the first wire, in the agent's order of preference,
 // that the provider serves.
-export type ProviderEndpoint = { wire: ProviderWire; baseUrl: string; anthropic: AnthropicEndpoint | null }
+export type ProviderEndpoint = { wire: ProviderWire; baseUrl: string; anthropic: AnthropicEndpoint | null; gemini?: GeminiEndpoint | null }
 
-type Endpoints = Pick<ModelProvider, 'anthropic' | 'openai'>
+type Endpoints = Pick<ModelProvider, 'anthropic' | 'openai' | 'gemini'>
 
 function endpointFor(provider: Endpoints, wire: ProviderWire): ProviderEndpoint | null {
+  if (wire === 'gemini') return provider.gemini ? { wire, baseUrl: provider.gemini.baseUrl, anthropic: null, gemini: provider.gemini } : null
   if (wire === 'anthropic') return provider.anthropic ? { wire, baseUrl: provider.anthropic.baseUrl, anthropic: provider.anthropic } : null
   const url = wire === 'openai-responses' ? provider.openai?.responsesUrl : provider.openai?.chatUrl
   return url ? { wire, baseUrl: url, anthropic: null } : null
@@ -228,6 +262,7 @@ export const ProviderRoute = z.object({
   wire: ProviderWire,
   baseUrl: z.string(),
   anthropic: AnthropicEndpoint.nullable(),
+  gemini: GeminiEndpoint.nullable().optional(),
   key: z.string(),
   models: z.array(ProviderModel),
   defaultModel: z.string(),

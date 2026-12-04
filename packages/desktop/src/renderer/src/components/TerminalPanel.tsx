@@ -12,11 +12,13 @@ import { terminalSelection } from './terminal-surface'
 import { usePanelShortcut } from '../panel-shortcuts'
 
 // Where a passage of the terminal goes: the conversation whose agent runs it, else the chat the
-// user has open, a task's included.
-function quoteTarget(state: CoreState, terminal: Terminal | undefined): string | null {
+// user currently has open, matching the active section (a task's included).
+export function quoteTarget(state: CoreState, terminal: Terminal | undefined): string | null {
   if (terminal?.conversationId) return terminal.conversationId
-  if (state.selectedConversationId) return state.selectedConversationId
-  return state.selectedId ? state.tasks[state.selectedId]?.conversationId ?? null : null
+  if (state.settingsOpen || state.overviewOpen || state.inboxOpen || state.worktreesOpen || state.routinesOpen) return null
+  if (state.section === 'conversations') return state.selectedConversationId
+  if (state.section === 'tasks') return state.selectedId ? state.tasks[state.selectedId]?.conversationId ?? null : null
+  return null
 }
 
 // What the terminal shows, as text to quote: the spaces it pads each row with dropped.
@@ -94,6 +96,11 @@ export function TerminalPanel({ windowed = false }: { windowed?: boolean }) {
   const commandsSupported = useTerminalCommandsSupported()
   const conversations = useCore((s) => s.conversations)
   const active = terminals.find((terminal) => terminal.id === activeId) ?? terminals.at(-1)
+  // A tab once shown keeps its terminal while the panel is open, so going back to it shows what it
+  // showed rather than a blank one replaying the session.
+  const [shown, setShown] = useState<ReadonlySet<string>>(new Set())
+  if (active && !shown.has(active.sessionId)) setShown(new Set(shown).add(active.sessionId))
+  const kept = terminals.filter((terminal) => terminal === active || shown.has(terminal.sessionId))
   return (
     <aside className="side-panel terminal-panel" aria-label={t('SettingsPage.terminal')} data-maximized={maximized || undefined}>
       <header className="terminal-panel-header">
@@ -138,11 +145,15 @@ export function TerminalPanel({ windowed = false }: { windowed?: boolean }) {
         </button>
       </header>
       <div className="terminal-panel-body">
-        {active ? (
-          <SessionTerminal key={active.sessionId} sessionId={active.sessionId} selectionAction={(dismiss) => <QuoteSelection terminal={active} dismiss={dismiss} />} />
-        ) : (
-          <p className="inspector-empty muted">{t('InstalledAgentsSettings.openingTerminal')}</p>
-        )}
+        {kept.map((terminal) => (
+          <SessionTerminal
+            key={terminal.sessionId}
+            sessionId={terminal.sessionId}
+            hidden={terminal !== active}
+            selectionAction={(dismiss) => <QuoteSelection terminal={terminal} dismiss={dismiss} />}
+          />
+        ))}
+        {!active && <p className="inspector-empty muted">{t('InstalledAgentsSettings.openingTerminal')}</p>}
       </div>
     </aside>
   )

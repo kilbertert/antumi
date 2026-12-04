@@ -1,8 +1,18 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRpcClient, type RpcConnection } from '@antumi/protocol'
-import { placeTargets } from './chat-mentions'
-import { holdPaste, keepHeldPastes, lostPastes, pastedLines } from './composer-files'
+import { CLIPBOARD_TYPE, placeTargets, type MentionedText } from './chat-mentions'
+import { pathForFile } from './desktop-bridge'
+import { holdPaste, keepHeldPastes, lostPastes, pastedLines, useComposerFiles } from './composer-files'
 import { useCore } from './core-store'
+
+vi.mock('./desktop-bridge', async (load) => ({
+  ...await load<typeof import('./desktop-bridge')>(),
+  canPathFiles: () => true,
+  pathForFile: vi.fn((file: File) => '/repo/' + file.name),
+  putDropped: () => null
+}))
 
 const CONVERSATION = '0b5c3a1e-7f2d-4c8e-9a61-2d4f8e7c1b30'
 
@@ -58,5 +68,89 @@ describe("a draft's long paste", () => {
   it('is caught as lost once the app reopened without it', () => {
     const lost = { text: 'x', mentions: [{ start: 0, end: 1, target: { kind: 'file' as const, path: 'antumi-held-paste:gone', relative: null, pasted: { lines: 3 } } }] }
     expect(lostPastes(lost)).toBe(true)
+  })
+})
+
+describe('files pasted into the composer', () => {
+  function composer(options: Partial<Parameters<typeof useComposerFiles>[0]> = {}) {
+    let value: MentionedText = { text: '看看', mentions: [] }
+    const addImages = vi.fn()
+    let handlers: ReturnType<typeof useComposerFiles> | undefined
+    function Harness() {
+      handlers = useComposerFiles({
+        conversationId: null, cwd: '/repo', input: { current: null },
+        setValue: (change) => { value = change(value) },
+        addImages, images: true, mentions: true, pastes: true, readOnly: false, ...options
+      })
+      return null
+    }
+    renderToStaticMarkup(createElement(Harness))
+    if (!handlers) throw new Error('composer not rendered')
+    return { handlers, addImages, value: () => value }
+  }
+
+  function paste(files: File[], text = '', types: string[] = []) {
+    const clipboardData: DataTransfer = {
+      files: Object.assign(files, { item: (index: number) => files[index] ?? null }),
+      items: Object.assign([], { add: () => null, clear() {}, remove() {} }),
+      types, dropEffect: 'none', effectAllowed: 'all',
+      getData: (type) => type === 'text/plain' ? text : '',
+      setData() {}, clearData() {}, setDragImage() {}
+    }
+    return Object.assign(new Event('paste', { cancelable: true }), { clipboardData })
+  }
+
+  it('inserts copied files as references even when long-paste support is off', () => {
+    const input = composer({ pastes: false })
+    const event = paste([new File(['one'], 'one.txt'), new File(['two'], 'two.txt')], 'do not insert clipboard fallback text')
+    input.handlers.onPasteCapture(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(input.value().text).toBe('看看 one.txt two.txt ')
+    expect(input.value().mentions.map(({ target }) => target)).toEqual([
+      { kind: 'file', path: '/repo/one.txt', relative: 'one.txt' },
+      { kind: 'file', path: '/repo/two.txt', relative: 'two.txt' }
+    ])
+    expect(input.addImages).not.toHaveBeenCalled()
+  })
+
+  it('keeps images in the image strip and other files in the editor in one paste', () => {
+    const input = composer()
+    const image = new File(['image'], 'image.png', { type: 'image/png' })
+    const event = paste([image, new File(['notes'], 'notes.md')])
+    input.handlers.onPasteCapture(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(input.addImages).toHaveBeenCalledExactlyOnceWith([image])
+    expect(input.value().mentions).toHaveLength(1)
+    expect(input.value().mentions[0]?.target).toMatchObject({ path: '/repo/notes.md' })
+  })
+
+  it('references pasted images where the agent takes files but no images', () => {
+    const input = composer({ images: false })
+    input.handlers.onPasteCapture(paste([new File(['image'], 'photo.png', { type: 'image/png' })]))
+    expect(input.addImages).not.toHaveBeenCalled()
+    expect(input.value().mentions[0]?.target).toMatchObject({ path: '/repo/photo.png' })
+  })
+
+  it('leaves ordinary text and Antumi reference copies to the editor', () => {
+    for (const event of [paste([], 'hello'), paste([new File(['one'], 'one.txt')], 'one.txt', [CLIPBOARD_TYPE])]) {
+      const input = composer()
+      input.handlers.onPasteCapture(event)
+      expect(event.defaultPrevented).toBe(false)
+      expect(input.value()).toEqual({ text: '看看', mentions: [] })
+    }
+  })
+
+  it('does not take files in a read-only input or without a usable file path', () => {
+    const input = composer({ readOnly: true })
+    const event = paste([new File(['one'], 'one.txt')])
+    input.handlers.onPasteCapture(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(input.value().mentions).toEqual([])
+    vi.mocked(pathForFile).mockReturnValueOnce(null)
+    const browser = composer()
+    const browserPaste = paste([new File(['one'], 'one.txt')])
+    browser.handlers.onPasteCapture(browserPaste)
+    expect(browserPaste.defaultPrevented).toBe(false)
+    expect(browser.value().mentions).toEqual([])
   })
 })

@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConversationService, type ConversationEvent } from './conversation-service'
 import { ConversationStore } from './conversation-store'
+import { AgentCall } from '@antumi/protocol'
 import { AgentProfileService } from './agent-profile-service'
 import { AgentProfileStore } from './agent-profile-store'
 import { zcode } from './agents/zcode/zcode-adapter'
@@ -22,7 +23,10 @@ import { ProjectRegistry } from './project-registry'
 import { GitService } from './git-service'
 import { GitFavoriteStore } from './git-favorite-store'
 import { TaskStore } from './task-store'
+import { MobileStore } from './mobile-store'
+import { MobileService } from './mobile-service'
 import { TaskService } from './task-service'
+import { TerminalService } from './terminal-service'
 import { SourceService } from './source-service'
 import { WorktreeService } from './worktree-service'
 import { createRpcHandlers } from './rpc-handlers'
@@ -69,7 +73,7 @@ describe('ConversationService', () => {
     notify() {}, onClose: () => () => {}
   }
 
-  function chatRpc(limits: UsageLimitResumes, profiles?: AgentProfileService) {
+  function chatRpc(limits: UsageLimitResumes, profiles?: AgentProfileService, terminals?: TerminalService, mobile?: MobileService) {
     const worktreesRoot = path.join(root, 'worktrees')
     const attachments = attachmentsAt(root)
     const taskService = new TaskService(tasks, projects, worktreesRoot, () => {}, attachments, service)
@@ -77,11 +81,12 @@ describe('ConversationService', () => {
     const worktrees = new WorktreeService(worktreesRoot, taskService, () => {})
     const sources = new SourceService([], undefined!, undefined!, undefined!, taskService, tasks, attachments, undefined!)
     return createRpcHandlers(taskService, service, projects, favorites,
-      daemon, undefined!, sources, { store: attachments, uploads: undefined! }, undefined!, worktrees,
+      daemon, undefined!, sources, { store: attachments, uploads: undefined! }, terminals!, worktrees,
       undefined!, undefined!, undefined!, limits, undefined!, undefined!, undefined!, undefined!, undefined!,
       undefined!, undefined!, undefined!, undefined!,
       undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, profiles)
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, profiles,
+      undefined, undefined, undefined, undefined, undefined, mobile)
   }
 
   async function withLimits(check: (limits: UsageLimitResumes, schedules: ScheduleService) => Promise<void>) {
@@ -165,6 +170,64 @@ describe('ConversationService', () => {
     })
   })
 
+  it('attaches a login terminal pipe and legacy PTYs but never subscribes to an agent pipe', async () => {
+    const terminals = new TerminalService(path.join(root, 'antumi.db'), daemon, () => {})
+    try {
+      await withLimits(async limits => {
+        const attach = chatRpc(limits, undefined, terminals)['sessions.attach']
+        const client = { ...connection, attached: new Set<string>() }
+        const command = { command: 'helper', args: [], env: {}, cwd: root }
+        const tab = await terminals.signIn({ ...command, io: 'pipe' }, {}, 'Login')
+        daemon.print(tab.sessionId, 'Complete sign-in')
+        expect(await attach({ sessionId: tab.sessionId, fromOffset: 9 }, client)).toMatchObject({ buffer: 'sign-in', bufferStart: 9 })
+        expect(client.attached.has(tab.sessionId)).toBe(true)
+
+        const agent = await daemon.request('spawnPipe', command)
+        const attaching = attach(agent, client)
+        const subscribedBeforeReply = client.attached.has(agent.sessionId)
+        await expect(attaching).rejects.toMatchObject({ reason: 'chat-session' })
+        expect(subscribedBeforeReply || client.attached.has(agent.sessionId)).toBe(false)
+
+        const legacy = await daemon.request('spawn', { ...command, cols: 80, rows: 24 })
+        const opening = attach(legacy, client)
+        daemon.print(legacy.sessionId, 'output during attach')
+        expect(await opening).toMatchObject({ buffer: 'output during attach' })
+        expect(client.attached.has(legacy.sessionId)).toBe(true)
+      })
+    } finally { terminals.close() }
+  })
+
+  it('checks every draft project before a phone may discover commands or search files', async () => {
+    const read = vi.spyOn(service, 'chatCommands').mockResolvedValue([])
+    mkdirSync(path.join(root, 'shared'))
+    // The shared root is kept resolved; macOS's tmpdir is a symlink to /private/var.
+    const shared = realpathSync(path.join(root, 'shared'))
+    const recent = path.join(root, 'recent')
+    mkdirSync(recent)
+    projects.remember([recent])
+    writeFileSync(path.join(shared, 'picker.ts'), '')
+    const mobileStore = new MobileStore(path.join(root, 'antumi.db'))
+    const mobile = new MobileService(mobileStore, { dir: path.join(root, 'phone'), connections: () => [], changed() {} })
+    try {
+      await mobile.setProjectRoot(shared)
+      await withLimits(async (limits) => {
+        const lookup = chatRpc(limits, undefined, undefined, mobile)['mobile.draftCompletions']
+        const phone: Connection = { ...connection, mobile: { deviceId: 'phone', access: 'operate' } }
+        const params = { agent: 'codex' as const, permissionMode: 'plan' as const, projectPaths: [...projects.recent(), shared], query: 'picker' }
+        expect(await lookup({ ...params, kind: 'command' }, phone)).toEqual({ commands: [] })
+        expect(await lookup({ ...params, kind: 'mention' }, phone)).toMatchObject({ files: [{ relative: 'picker.ts' }] })
+        await mobile.setProjectRoot(null)
+        for (const kind of ['mention', 'command'] as const) {
+          await expect(lookup({ ...params, kind }, phone)).rejects.toMatchObject({ reason: 'mobile-folder-not-shared' })
+        }
+        expect(read).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      mobile.stop()
+      mobileStore.close()
+    }
+  })
+
   it('discovers commands without a project, conversation, stage or daemon process', async () => {
     const commands = [{ name: 'review', description: '', argumentHint: null, kind: 'skill' as const }]
     const probe = vi.spyOn(chatCatalog, 'probeChatCommands').mockResolvedValue(commands)
@@ -223,6 +286,25 @@ describe('ConversationService', () => {
     expect(existsSync(files)).toBe(false)
     expect(existsSync(cwd)).toBe(false)
     expect(service.list()).toEqual([])
+  })
+
+  it('keeps consuming agent output and saves its latest offset after a SQLite write lock clears', async () => {
+    const conversation = await service.create('claude', [])
+    const stage = service.stages(conversation.id).at(-1)!
+    const sessionId = conversation.sessionId!
+    const lock = new DatabaseSync(path.join(root, 'antumi.db'))
+    try {
+      const onDisk = () => lock.prepare('SELECT chat_offset AS offset FROM conversation_stages WHERE id = ?').get(stage.id)?.offset
+      const before = onDisk()
+      lock.exec('BEGIN IMMEDIATE')
+      daemon.print(sessionId, 'first warning\n')
+      daemon.print(sessionId, 'second warning\n')
+      const end = daemon.sessions.get(sessionId)!.output.length
+      expect(onDisk()).toBe(before)
+      expect(store.chatOffset(stage.id)).toBe(end)
+      lock.exec('COMMIT')
+      await vi.waitFor(() => expect(onDisk()).toBe(end), { timeout: 2500 })
+    } finally { lock.close() }
   })
 
   it('publishes context changes to the list without waiting for activity to change', async () => {
@@ -428,6 +510,29 @@ describe('ConversationService', () => {
       service.setProfiles(() => profile)
       expect(service.configuration(source.id)).toMatchObject({ modelProvider: null, account: 'work' })
     })
+  })
+
+  it('lets phones observe delegated work without consuming the caller’s pending result', async () => {
+    const parent = store.create('claude', root, [root])
+    const records = new AgentProfileStore(path.join(root, 'antumi.db'))
+    const profiles = new AgentProfileService(records, service, { profile() {}, call() {} })
+    try {
+      const profile = profiles.save({ name: 'Reviewer', agent: 'claude', capability: 'readOnly' })
+      const call = records.saveCall(AgentCall.parse({
+        id: randomUUID(), parentId: parent.id, conversationId: randomUUID(), profile, instruction: 'Review',
+        permissionMode: 'readOnly', readOnly: true, state: 'completed', result: 'All checked', error: null, delivered: false, createdAt: 1, updatedAt: 1
+      }))
+      await withLimits(async (limits) => {
+        const handlers = chatRpc(limits, profiles)
+        for (const access of ['view', 'operate'] as const) {
+          const phone: Connection = { ...connection, mobile: { deviceId: 'phone', access } }
+          expect(await handlers['agentCalls.list']({ id: parent.id }, phone)).toMatchObject([{ id: call.id, delivered: false }])
+          expect(() => handlers['agentCalls.list']({ id: parent.id, read: true }, phone)).toThrow(expect.objectContaining({ reason: 'mobile-not-allowed' }))
+          expect(records.call(call.id).delivered).toBe(false)
+        }
+        expect(await handlers['agentCalls.list']({ id: parent.id, read: true }, connection)).toMatchObject([{ delivered: true }])
+      })
+    } finally { await profiles.close() }
   })
 
   it('lets the browser leave for a site once no agent is left to ask through', async () => {
@@ -1683,6 +1788,7 @@ describe('ConversationService', () => {
     expect(daemon.spawns).toHaveLength(0)
     const opened = await service.continue(created.id, undefined, undefined, true)
     expect(opened.workspacePath).toBe(realpathSync(dir))
+    expect(opened.projectGroupPath).toBe(realpathSync(app))
     expect(daemon.spawns[0]?.cwd).toBe(realpathSync(dir))
     expect(setUp).not.toHaveBeenCalled()
     expect(store.workspacePreparation(created.id)).toBeNull()
@@ -1723,6 +1829,8 @@ describe('ConversationService', () => {
     const shortId = created.id.slice(0, 8)
     const laidOut = [path.join(root, 'worktrees', shortId, 'app'), path.join(root, 'worktrees', shortId, 'lib')].map((dir) => realpathSync(dir))
     expect(created.projectPaths).toEqual(laidOut)
+    // Listed with the repository its worktree belongs to.
+    expect(created.projectGroupPath).toBe(realpathSync(app))
     expect(daemon.spawns[0]).toMatchObject({ cwd: laidOut[0] })
     expect((await service.branches(created.id)).map((head) => head.branch)).toEqual([`antumi/${shortId}`, `antumi/${shortId}`])
     expect(existsSync(path.join(laidOut[0]!, 'draft.md'))).toBe(false)
@@ -1734,6 +1842,27 @@ describe('ConversationService', () => {
     expect(fresh.projectPaths).toEqual(laidOut)
     expect((await service.branches(fresh.id)).map((head) => head.branch)).toEqual([`antumi/${shortId}`, `antumi/${shortId}`])
     expect(readdirSync(path.join(root, 'worktrees'))).toEqual([shortId])
+  })
+
+  it('places earlier worktree conversations under their repository, a cleaned worktree by what was recorded of it', async () => {
+    const app = path.join(root, 'app')
+    execFileSync('git', ['init', '-q', '-b', 'main', app])
+    execFileSync('git', ['-C', app, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'])
+    const events: ConversationEvent[] = []
+    service = serve((event) => events.push(event))
+    const live = await service.create('claude', [app], undefined, { worktree: true, deferStart: true })
+    const cleaned = await service.create('claude', [app], undefined, { worktree: true, deferStart: true })
+    const plain = await service.create('claude', [app], undefined, { deferStart: true })
+    for (const { id } of [live, cleaned, plain]) store.setProjectGroup(id, null)
+    execFileSync('git', ['-C', app, 'worktree', 'remove', cleaned.workspacePath])
+    store.addCleanedWorktree(cleaned.id, { dir: cleaned.workspacePath, repo: app, branch: `antumi/${cleaned.id.slice(0, 8)}`, head: 'h' })
+    events.length = 0
+    await service.backfillProjectGroups()
+    const group = realpathSync(app)
+    expect([live, cleaned, plain].map(({ id }) => service.get(id).projectGroupPath)).toEqual([group, group, group])
+    expect(events.map((event) => event.type)).toEqual(['changed', 'changed', 'changed'])
+    await service.backfillProjectGroups()
+    expect(events).toHaveLength(3)
   })
 
   it('creates isolated worktrees while the source agent works, but still guards branch switches and concurrent Git operations', async () => {
@@ -1975,6 +2104,17 @@ describe('ConversationService', () => {
     expect(service.search('LOGIN')).toEqual([{ conversationId: first.id, snippet: 'The login page now redirects home' }])
     expect(service.search('周报')).toEqual([{ conversationId: second.id, snippet: '整理这周的周报' }])
     expect(service.search('nothing like it')).toEqual([])
+  })
+
+  it('includes delegated members in search only when requested', async () => {
+    const parent = await service.create('claude', [root])
+    const child = await delegateOf(parent.id)
+    await service.continue(child.id)
+    say(child.id, 'assistant', 'The login form needs confirmation')
+    expect(service.search('login', true)).toEqual([])
+    expect(service.search('login', true, true)).toEqual([
+      { conversationId: child.id, snippet: 'The login form needs confirmation' }
+    ])
   })
 
   it('says which turn of the chat a search found its words in', async () => {
@@ -3756,6 +3896,36 @@ describe('ConversationService', () => {
       const fork = await service.fork(source.id, second.stageId, second.id)
       expect(lastSpawn().args).not.toContain('--resume')
       expect(handoffFile(service.get(fork.id).sessionId!)).toContain('first')
+    })
+
+    it('reuses observed model efforts on a provider when the provider left efforts empty, while preserving explicit provider efforts', async () => {
+      const gemini = await providers.save({
+        id: null, name: 'Gemini', preset: 'custom', apiKey: KEY, agents: ['antigravity'],
+        anthropic: null, openai: null, gemini: { baseUrl: 'https://generativelanguage.googleapis.com' },
+        models: [
+          { id: 'gemini-4-neon', label: 'Neon', contextWindow: null, maxOutput: null, efforts: [] },
+          { id: 'gemini-4-carbon', label: 'Carbon', contextWindow: null, maxOutput: null, efforts: ['low'] }
+        ],
+        defaultModel: 'gemini-4-neon', smallModel: 'gemini-4-carbon'
+      })
+      const catalog = vi.spyOn(antigravity, 'catalog').mockResolvedValueOnce({
+        models: [
+          { id: 'gemini-4-neon', label: 'Gemini 4 Neon', description: null, efforts: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
+          { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', description: null, efforts: ['low', 'medium', 'high'], isDefault: false }
+        ]
+      })
+      try {
+        await service.chatCatalog('antigravity')
+        const offered = await service.chatCatalog('antigravity', gemini.id)
+        expect(offered?.models.map((model) => [model.id, model.efforts])).toEqual([
+          ['gemini-4-neon', ['low', 'medium', 'high', 'xhigh']],
+          ['gemini-4-carbon', ['low']]
+        ])
+        await expect(service.validateStartOptions('antigravity', { permissionMode: 'acceptEdits', model: 'gemini-4-neon', effort: 'xhigh' }, gemini.id)).resolves.toBeUndefined()
+        await expect(service.validateStartOptions('antigravity', { permissionMode: 'auto', model: 'gemini-4-neon', effort: 'xhigh' }, gemini.id)).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+      } finally {
+        catalog.mockRestore()
+      }
     })
   })
 

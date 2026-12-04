@@ -95,9 +95,14 @@ const Preferences = z.object({
   squadModes: z.record(z.string(), ChatPermissionMode).catch({}),
   // The mode each agent looks into an issue in, as last picked; until then, the one it only reads in.
   investigationModes: z.partialRecord(AgentKind, ChatPermissionMode).catch({}),
-  // What each agent last started with on the new conversation page, on its own account.
+  // What each agent last started with on the new conversation page, on its own account or a provider.
   defaultProviders: z.partialRecord(AgentKind, ModelProviderId.nullable()).catch({}),
   draftChoices: z.partialRecord(AgentKind, z.object({
+    mode: ChatPermissionMode.optional().catch(undefined),
+    model: z.string().max(200).optional().catch(undefined),
+    effort: z.string().max(50).optional().catch(undefined)
+  })).catch({}),
+  providerDraftChoices: z.record(z.string(), z.object({
     mode: ChatPermissionMode.optional().catch(undefined),
     model: z.string().max(200).optional().catch(undefined),
     effort: z.string().max(50).optional().catch(undefined)

@@ -41,6 +41,8 @@ for (const [name, entry] of [
   ['wechat-ilink', 'packages/core/src/wechat-ilink-main.ts'],
   // CodeArts' bridge, which an agent stage runs (codearts-bridge-command.ts).
   ['codearts-bridge', 'packages/core/src/codearts-bridge-main.ts'],
+  // Antigravity's local Gemini compatibility relay, which a provider stage runs (gemini-relay-command.ts).
+  ['gemini-relay', 'packages/core/src/gemini-relay-main.ts'],
   ...forLinuxBackend
 ]) {
   await build({

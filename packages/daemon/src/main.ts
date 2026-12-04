@@ -21,7 +21,12 @@ delete process.env.ELECTRON_RUN_AS_NODE
 
 const paths = antumiPaths()
 await mkdir(paths.home, { recursive: true, mode: 0o700 })
-await claimEndpoint(paths.daemonSocket)
+// The app starts a daemon whenever it starts core, trusting one already there to keep the socket:
+// the one started beside it says so in a line and leaves.
+await claimEndpoint(paths.daemonSocket).catch((error: unknown) => {
+  console.error(`[antumi-daemon] ${error instanceof Error ? error.message : String(error)}`)
+  process.exit(1)
+})
 
 const clients = new Set<net.Socket>()
 const awake = new AwakeService()
@@ -60,6 +65,14 @@ const server = net.createServer((socket) => {
   socket.on('data', createLineDecoder((line) => { void handleLine(socket, line) }))
   socket.on('close', () => clients.delete(socket))
   socket.on('error', () => clients.delete(socket))
+})
+
+// claimEndpoint skips Windows, where a pipe leaves no stale file, so a daemon already serving it
+// shows up only here: leave as the claim does elsewhere.
+server.on('error', (error: NodeJS.ErrnoException) => {
+  if (error.code !== 'EADDRINUSE') throw error
+  console.error(`[antumi-daemon] another Antumi daemon is already serving ${paths.daemonSocket}`)
+  process.exit(1)
 })
 
 server.listen(paths.daemonSocket, async () => {

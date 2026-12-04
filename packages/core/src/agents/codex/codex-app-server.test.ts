@@ -160,6 +160,7 @@ describe('CodexAppServer steering', () => {
     driver.due().forEach((frame) => out(frame))
     answer({ id: 'antumi-init', result: {} })
     driver.due().forEach((frame) => out(frame))
+    answer({ id: 'antumi-skills', result: { data: [] } })
     answer({ id: 'antumi-thread', result: { thread: { id: 'thread-1' } } })
     out({ id: 'antumi-turn-1', method, params: { threadId: 'thread-1', input: [{ type: 'text', text: 'list forty numbers' }] } }, 'm1')
     expect(driver.canSteer()).toBe(false)
@@ -220,6 +221,7 @@ describe('CodexAppServer questions asked in passing', () => {
     driver.due().forEach((frame) => out(frame))
     answer({ id: 'antumi-init', result: {} })
     driver.due().forEach((frame) => out(frame))
+    answer({ id: 'antumi-skills', result: { data: [] } })
     answer({ id: 'antumi-thread', result: { thread: { id: 'thread-1' } } })
     out({ id: 'antumi-turn-1', method: 'turn/start', params: { threadId: 'thread-1', input: [{ type: 'text', text: 'release it' }] } }, 'm1')
     answer({ method: 'turn/started', params: { threadId: 'thread-1', turn: { id: 'turn-1' } } })
@@ -386,7 +388,7 @@ describe('CodexAppServer commands', () => {
     expect(driver.sessionLost()).toBe(lost)
   })
 
-  const handshake = (driver: CodexAppServer, threadId = 'thread-1', thread: Record<string, unknown> = {}) => {
+  const handshake = (driver: CodexAppServer, threadId = 'thread-1', thread: Record<string, unknown> = {}, answerSkills = true) => {
     driver.due().forEach((frame) => driver.apply({ dir: 'out', at, frame }))
     driver.apply({ dir: 'in', at, frame: { id: 'antumi-init', result: {} } })
     const [initialized, open, models, config, skills] = driver.due()
@@ -395,6 +397,7 @@ describe('CodexAppServer commands', () => {
     expect(skills).toEqual({ id: 'antumi-skills', method: 'skills/list', params: { cwds: ['/work/repo'] } })
     for (const frame of [initialized, open, models, config, skills]) driver.apply({ dir: 'out', at, frame })
     driver.apply({ dir: 'in', at, frame: { id: 'antumi-thread', result: { thread: { id: threadId }, ...thread } } })
+    if (answerSkills) driver.apply({ dir: 'in', at, frame: { id: 'antumi-skills', result: { data: [] } } })
     return { initialized, open }
   }
 
@@ -473,10 +476,10 @@ describe('CodexAppServer commands', () => {
       }]
     }
   }
-  const withSkills = () => {
+  const withSkills = (reply = skillsReply) => {
     const driver = new CodexAppServer('stage-1', OPTIONS)
-    handshake(driver)
-    driver.apply({ dir: 'in', at, frame: driver.logged(skillsReply) })
+    handshake(driver, 'thread-1', {}, false)
+    driver.apply({ dir: 'in', at, frame: driver.logged(reply) })
     return driver
   }
   const userTexts = (driver: CodexAppServer) => ofKind(driver.items.list(), 'user').map((item) => item.text)
@@ -487,8 +490,16 @@ describe('CodexAppServer commands', () => {
     expect(ofKind(driver.items.list(), 'state')[0]?.commands).toEqual([
       { name: 'compact', description: expect.any(String), argumentHint: null, argumentMode: 'none' },
       { name: 'review', description: expect.any(String), argumentHint: '[分支]', argumentMode: 'any' },
-      { name: 'simplify', description: 'Simplify code.', argumentHint: null, kind: 'skill' }
+      { name: 'simplify', description: 'Simplify code.', argumentHint: null, kind: 'skill', inline: true }
     ])
+  })
+
+  it('waits for the first skill catalog when the thread opens first, including an unsupported catalog', () => {
+    const driver = new CodexAppServer('stage-1', OPTIONS)
+    handshake(driver, 'thread-1', {}, false)
+    expect(driver.ready()).toBe(false)
+    driver.apply({ dir: 'in', at, frame: { id: 'antumi-skills', error: { code: -32601, message: 'method not found' } } })
+    expect(driver.ready()).toBe(true)
   })
 
   it('compacts the thread on /compact, as a turn of its own', () => {
@@ -541,6 +552,21 @@ describe('CodexAppServer commands', () => {
       method: 'turn/start',
       params: { input: [{ type: 'text', text: '/review is this right?' }, { type: 'skill', name: 'review', path: '/home/.codex/skills/review/SKILL.md' }] }
     })
+  })
+
+  it('attaches every named skill once on send and steer, skipping paths and file references', () => {
+    const driver = withSkills({ ...skillsReply, result: { data: [{ ...skillsReply.result.data[0]!, skills: [
+      ...skillsReply.result.data[0]!.skills, { name: 'check', path: '/skills/check', enabled: true, description: '', scope: 'user' }
+    ] }] } })
+    const text = '先用 /check 再用 /simplify /check @/check /other/check'
+    const input = [{ type: 'text', text }, { type: 'skill', name: 'check' }, { type: 'skill', name: 'simplify' }]
+    const { wire } = driver.send(text)
+    expect(wire).toMatchObject({ params: { input } })
+    driver.apply({ dir: 'out', at, frame: wire, ref: 'ref-1' })
+    driver.apply({ dir: 'in', at, frame: { method: 'turn/started', params: { threadId: 'thread-1', turn: { id: 't-1' } } } })
+    expect(driver.steer(text).wire).toMatchObject({ params: { input } })
+    expect(driver.steer('/check /simplify', [], [{ start: 0, end: 6, target: { kind: 'file', path: '/check', relative: null } }]).wire)
+      .toMatchObject({ params: { input: [{ type: 'text' }, { type: 'skill', name: 'simplify' }] } })
   })
 
   it('lists the skills again when Codex says they changed', () => {

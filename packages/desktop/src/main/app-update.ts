@@ -82,7 +82,7 @@ export type UpdaterOptions = {
   // Why the app cannot replace itself here, or null when it can.
   installBlocked: () => Promise<string | null>
   // Puts the app from the downloaded installer in place of this one and restarts into it.
-  install: (installer: string, version: string) => Promise<void>
+  install: (installer: string, version: string, confirmed?: readonly string[]) => Promise<void>
   publish: (state: UpdateState) => void
 }
 
@@ -165,20 +165,24 @@ export class AppUpdater {
     this.set({ skipped: version })
   }
 
-  install(): Promise<void> {
-    this.installing ??= this.installNow().finally(() => { this.installing = null })
+  install(confirmed?: readonly string[]): Promise<void> {
+    this.installing ??= this.installNow(confirmed).finally(() => { this.installing = null })
     return this.installing
   }
 
-  private async installNow(): Promise<void> {
+  private async installNow(confirmed?: readonly string[]): Promise<void> {
     if (this.automaticRun) await this.automaticRun
     const release = this.release
     const asset = release && installerFor(release, this.options.platform, this.options.arch, this.options.linuxPackage)
     if (!release || !asset || this.busy() || this.state.status === 'checking' || !this.state.canInstall) return
+    // A dialog can outlive a check or retry in another window. Its consent covers only the shown sessions.
+    if (confirmed && (this.options.platform !== 'win32' || this.state.status !== 'error' || this.state.error !== 'agents-running'
+      || !this.hasDownload(asset) || !confirmed.length || confirmed.length !== this.state.blockers.length
+      || this.state.blockers.some((b) => !confirmed.includes(b.sessionId)))) return
     try {
       const file = await this.downloadRelease(release, asset)
       this.set({ status: 'installing', progress: null, error: null, blockers: [] })
-      await this.options.install(file, versionOf(release))
+      await this.options.install(file, versionOf(release), confirmed)
     } catch (error) {
       this.failed(error)
     }

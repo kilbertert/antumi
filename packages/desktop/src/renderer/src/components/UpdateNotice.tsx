@@ -1,5 +1,6 @@
 import { SupportActions } from './ContactAuthor'
 import { useState } from 'react'
+import { askConfirm } from '../confirm-dialog'
 import type { UpdateState } from '../../../shared/app-update'
 import { t } from '../i18n'
 import { checkForUpdate, installUpdate, setUpdateAutomatic, setUpdatePrerelease, skipUpdate, useUpdate } from '../update-state'
@@ -16,6 +17,8 @@ const ERROR_TEXT: Record<string, () => string> = {
   'wrong-version': () => t('AppUpdate.errorBadInstaller'),
   'no-app-in-dmg': () => t('AppUpdate.errorBadInstaller'),
   'agents-running': () => t('AppUpdate.errorAgentsRunning'),
+  'core-unresponsive': () => t('AppUpdate.coreUnresponsive'),
+  'daemon-unresponsive': () => t('AppUpdate.daemonUnresponsive'),
   'backend-unresponsive': () => t('AppUpdate.errorBackendUnresponsive')
 }
 
@@ -32,29 +35,36 @@ const isMac = () => window.antumi?.platform === 'darwin'
 function InstallBlockers({ blockers }: { blockers: UpdateState['blockers'] }) {
   const terminals = useCore((s) => s.terminals)
   const conversations = useCore((s) => s.conversations)
+  const tasks = useCore((s) => s.tasks)
   if (blockers.length === 0) return null
-  return (
+  const rows = blockers.map(({ sessionId, agent }) => {
+    const terminal = terminals.find((each) => each.sessionId === sessionId)
+    const conversation = Object.values(conversations).find((each) => each.sessionId === sessionId)
+    const task = conversation?.taskId ? tasks[conversation.taskId] : null
+    const label = terminal ? t('AppUpdate.blockerTerminal', { title: terminal.title })
+      : task ? t('AppUpdate.blockerTask', { title: task.title })
+      : conversation ? t('AppUpdate.blockerConversation', { title: conversation.title })
+      : [agent ? t('AppUpdate.blockerAgent', { agent: agentLabel(agent) }) : t('AppUpdate.blockerUnknown'), sessionId].join(' · ')
+    return { sessionId, label, terminal, conversation }
+  })
+  const stopAndInstall = async () => {
+    const list = rows.map(({ label }) => `• ${label}`).join('\n')
+    if (await askConfirm({ message: t('AppUpdate.confirmStop', { list }), confirm: t('AppUpdate.stopAndInstall'), danger: true })) {
+      await window.antumi?.installUpdate?.(rows.map(({ sessionId }) => sessionId))
+    }
+  }
+  return <>
     <ul className="update-blockers">
-      {blockers.map(({ sessionId, agent }) => {
-        const terminal = terminals.find((each) => each.sessionId === sessionId)
-        if (terminal) return (
-          <li key={sessionId}>
-            <span className="update-blocker-label">{t('AppUpdate.blockerTerminal', { title: terminal.title })}</span>
-            <button type="button" className="button" onClick={() => showTerminal(terminal.id)}>{t('AppUpdate.open')}</button>
-            {!terminal.conversationId && <button type="button" className="button" onClick={() => closeTerminal(terminal.id)}>{t('AppUpdate.closeTerminal')}</button>}
-          </li>
-        )
-        const conversation = Object.values(conversations).find((each) => each.sessionId === sessionId)
-        if (conversation) return (
-          <li key={sessionId}>
-            <span className="update-blocker-label">{t('AppUpdate.blockerConversation', { title: conversation.title })}</span>
-            <button type="button" className="button" onClick={() => selectConversation(conversation.id)}>{t('AppUpdate.open')}</button>
-          </li>
-        )
-        return <li key={sessionId}><span className="update-blocker-label">{agent ? t('AppUpdate.blockerAgent', { agent: agentLabel(agent) }) : t('AppUpdate.blockerUnknown')}</span></li>
-      })}
+      {rows.map(({ sessionId, label, terminal, conversation }) => <li key={sessionId}>
+        <span className="update-blocker-label">{label}</span>
+        {terminal ? <>
+          <button type="button" className="button" onClick={() => showTerminal(terminal.id)}>{t('AppUpdate.open')}</button>
+          {!terminal.conversationId && <button type="button" className="button" onClick={() => closeTerminal(terminal.id)}>{t('AppUpdate.closeTerminal')}</button>}
+        </> : conversation && <button type="button" className="button" onClick={() => selectConversation(conversation.id)}>{t('AppUpdate.open')}</button>}
+      </li>)}
     </ul>
-  )
+    {window.antumi?.platform === 'win32' && <button type="button" className="button danger" onClick={() => void stopAndInstall()}>{t('AppUpdate.stopAndInstall')}</button>}
+  </>
 }
 
 // What can be done about the newer version: install it in place where main can, else fetch the

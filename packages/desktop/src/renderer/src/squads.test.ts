@@ -110,26 +110,25 @@ describe('squad read-only warnings', () => {
     expect(submit(launch)).toContain('disabled')
   })
 
-  it('allows Antigravity as squad lead, disabling plan-first on managed-acp and keeping both options on agy-cli', () => {
+  it.each([
+    { backend: 'managed-acp', version: '1.4.1', path: '/bin/agy_acp_server' },
+    { backend: 'agy-cli', version: '1.5.21', path: '/bin/agy' }
+  ])('starts directly when the Antigravity lead uses $backend', ({ backend, version, path }) => {
     const saved = { ...squad, members: members(['antigravity', 'claude']) }
     useCore.setState({
       squads: { [squad.id]: saved },
-      environment: { checkedAt: 0, searchPath: [], checks: [{ tool: 'antigravity', status: 'ok', version: '1.4.1', path: '/bin/agy_acp_server', signedIn: true, runtime: { active: 'managed-acp', available: ['managed-acp'] } }] }
+      environment: { checkedAt: 0, searchPath: [], checks: [{ tool: 'antigravity', status: 'ok', version, path, signedIn: true, runtime: { active: backend, available: [backend] } }] }
     })
-    const managedLaunch = renderLaunch()
-    expect(managedLaunch).not.toContain('不支持只读')
-    expect(managedLaunch).toContain('当前后端不支持规划模式')
-    expect(managedLaunch).toContain('开始团队开发</button>')
-    expect(submit(managedLaunch)).toBe('<button type="submit" class="button primary">')
+    const launch = renderLaunch()
+    const [planFirst, startDirectly] = launch.match(/<input [^>]*name="squad-launch-way"[^>]*>/g) ?? []
+    expect(planFirst).toContain('disabled')
+    expect(planFirst).not.toContain('checked')
+    expect(startDirectly).toContain('checked')
+    expect(launch).not.toContain('（推荐）')
+    expect(launch).toContain('当前队长不支持团队计划审批')
+    expect(launch).toContain('开始团队开发</button>')
+    expect(submit(launch)).toBe('<button type="submit" class="button primary">')
     expect(renderOverview()).not.toContain('data-kind="error"')
-
-    useCore.setState({
-      environment: { checkedAt: 0, searchPath: [], checks: [{ tool: 'antigravity', status: 'ok', version: '1.5.17', path: '/bin/agy', signedIn: true, runtime: { active: 'agy-cli', available: ['agy-cli', 'managed-acp'] } }] }
-    })
-    const agyLaunch = renderLaunch()
-    expect(agyLaunch).not.toContain('当前后端不支持规划模式')
-    expect(agyLaunch).toContain('开始规划</button>')
-    expect(submit(agyLaunch)).toBe('<button type="submit" class="button primary">')
   })
 
   it('allows launch with Gemini assigned development and testing', () => {

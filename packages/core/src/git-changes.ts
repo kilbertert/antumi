@@ -59,13 +59,18 @@ export async function gitOrNull(dir: string, args: readonly string[]): Promise<s
   }
 }
 
-function nameStatus(output: string): Array<Pick<ChangedFile, 'kind' | 'path' | 'oldPath'>> {
+// One `git diff --raw --numstat -z -M` carries statuses then counts, halving full-tree git scans.
+function parseDiffSummary(output: string): ChangedFile[] {
   const tokens = output.split('\0')
   const files: Array<Pick<ChangedFile, 'kind' | 'path' | 'oldPath'>> = []
-  for (let i = 0; i < tokens.length - 1; ) {
-    const status = tokens[i] ?? ''
-    if (status.startsWith('R')) {
-      files.push({ kind: 'renamed', oldPath: tokens[i + 1] ?? '', path: tokens[i + 2] ?? '' })
+  const counts = new Map<string, Pick<ChangedFile, 'additions' | 'deletions'>>()
+  let i = 0
+  while (i < tokens.length - 1 && (tokens[i] ?? '').startsWith(':')) {
+    const token = tokens[i] ?? ''
+    const status = token.slice(token.lastIndexOf(' ') + 1)
+    if (status.startsWith('R') || status.startsWith('C')) {
+      const renamed = status.startsWith('R')
+      files.push({ kind: renamed ? 'renamed' : 'added', oldPath: renamed ? (tokens[i + 1] ?? '') : null, path: tokens[i + 2] ?? '' })
       i += 3
     } else {
       const kind = status === 'A' ? 'added' : status === 'D' ? 'deleted' : 'modified'
@@ -73,14 +78,8 @@ function nameStatus(output: string): Array<Pick<ChangedFile, 'kind' | 'path' | '
       i += 2
     }
   }
-  return files
-}
-
-// `--numstat -z` puts a rename's two paths in their own fields after an empty one; "-" marks binary.
-function lineCounts(output: string): Map<string, Pick<ChangedFile, 'additions' | 'deletions'>> {
-  const tokens = output.split('\0')
-  const counts = new Map<string, Pick<ChangedFile, 'additions' | 'deletions'>>()
-  for (let i = 0; i < tokens.length - 1; i++) {
+  // `--numstat -z` puts a rename's two paths in their own fields after an empty one; "-" marks binary.
+  for (; i < tokens.length - 1; i++) {
     const match = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(tokens[i] ?? '')
     if (!match) continue
     let file = match[3] ?? ''
@@ -91,19 +90,17 @@ function lineCounts(output: string): Map<string, Pick<ChangedFile, 'additions' |
     const count = (value: string | undefined) => (value === undefined || value === '-' ? null : Number(value))
     counts.set(file, { additions: count(match[1]), deletions: count(match[2]) })
   }
-  return counts
+  return files.map((file) => ({ ...file, ...(counts.get(file.path) ?? { additions: null, deletions: null }) }))
 }
 
 // Everything in the working tree that differs from `base`, committed or not, plus untracked files.
-// With no base (a repo without commits yet) only the untracked files count.
+// With no base (a repo without commits yet) staged additions and untracked files count.
 export async function changedFiles(root: string, base: string | null): Promise<ChangedFile[]> {
-  const [names, numstat, untracked] = await Promise.all([
-    base ? git(root, ['diff', '--name-status', '-z', '-M', base]) : '',
-    base ? git(root, ['diff', '--numstat', '-z', '-M', base]) : '',
+  const [summary, untracked] = await Promise.all([
+    git(root, base ? ['diff', '--raw', '--numstat', '-z', '-M', base] : ['diff', '--cached', '--raw', '--numstat', '-z', '-M']),
     git(root, ['ls-files', '--others', '--exclude-standard', '-z'])
   ])
-  const counts = lineCounts(numstat)
-  const tracked = nameStatus(names).map((file) => ({ ...file, ...(counts.get(file.path) ?? { additions: null, deletions: null }) }))
+  const tracked = parseDiffSummary(summary)
   const added = untracked.split('\0').filter(Boolean)
     .map((file) => ({ kind: 'untracked' as const, path: file, oldPath: null, additions: null, deletions: null }))
   return [...tracked, ...added].sort((a, b) => a.path.localeCompare(b.path))

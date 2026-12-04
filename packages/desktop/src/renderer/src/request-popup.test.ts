@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation, ConversationRequest, Task } from '@antumi/protocol'
-import { islandActivity, newlyWaiting, popupKey, popupLabel, popupQueue } from './request-popup'
+import { followPopupComposition, islandActivity, newlyWaiting, popupKey, popupLabel, popupQueue } from './request-popup'
 
 const request = (requestId: string, patch: Partial<ConversationRequest> = {}): ConversationRequest => ({
   requestId, kind: 'approval', tool: 'Bash', title: 'pnpm test', decisions: ['allow', 'deny'], open: 1, ...patch
@@ -169,4 +169,45 @@ it('never opens a global request popup for a helper', () => {
   const next = byId([awaiting('helper', request('r'), { helperOf: 'parent' })])
   expect(newlyWaiting(prev, next)).toBe(false)
   expect(popupQueue({ tasks: {}, conversations: next }, new Set())).toEqual([])
+})
+
+describe('followPopupComposition', () => {
+  it('tells of a composition once, and of its end', () => {
+    const target = new EventTarget()
+    const told: boolean[] = []
+    followPopupComposition((composing) => told.push(composing), target)
+    target.dispatchEvent(new Event('compositionstart'))
+    target.dispatchEvent(new Event('compositionstart'))
+    target.dispatchEvent(new Event('compositionend'))
+    target.dispatchEvent(new Event('compositionend'))
+    expect(told).toEqual([true, false])
+  })
+
+  it('taking the listener off mid-composition ends it and hears no more', () => {
+    const target = new EventTarget()
+    const told: boolean[] = []
+    const stop = followPopupComposition((composing) => told.push(composing), target)
+    target.dispatchEvent(new Event('compositionstart'))
+    stop()
+    expect(told).toEqual([true, false])
+    target.dispatchEvent(new Event('compositionstart'))
+    expect(told).toEqual([true, false])
+  })
+
+  it('ends a composition when the input loses focus', () => {
+    const target = new EventTarget()
+    const told: boolean[] = []
+    followPopupComposition((composing) => told.push(composing), target)
+    target.dispatchEvent(new Event('compositionstart'))
+    target.dispatchEvent(new Event('blur'))
+    target.dispatchEvent(new Event('compositionstart'))
+    expect(told).toEqual([true, false, true])
+  })
+
+  it('a listener taken off with nothing composing says nothing', () => {
+    const target = new EventTarget()
+    const told: boolean[] = []
+    followPopupComposition((composing) => told.push(composing), target)()
+    expect(told).toEqual([])
+  })
 })

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { AgentKind, AgentProfile, ChatContextUse, Conversation, ConversationChannel, ConversationMessage, ConversationStage, ProviderRoute, TaskSource } from '@antumi/protocol'
+import { isSqliteBusy } from './sqlite-busy'
 
 const lastEnded = (column: string) => `(SELECT ${column} FROM conversation_stages
   WHERE conversation_id = conversations.id AND ended_at IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1)`
@@ -17,7 +18,7 @@ const SELECT = `SELECT id, title, title_locked AS titleLocked, agent, workspace_
   updated_at AS updatedAt, ${lastEnded('exit_code')} AS lastExitCode, ${lastEnded('ended_at')} AS lastExitAt,
   (SELECT plan_only FROM conversation_stages WHERE conversation_id = conversations.id ORDER BY started_at DESC, rowid DESC LIMIT 1) AS planOnly,
   task_id AS taskId, pinned_at AS pinnedAt, archived_at AS archivedAt, routine_id AS routineId, forked_from_id AS forkedFromId,
-  discussion_id AS discussionId, squad_run_id AS squadRunId, workspace_read_only AS workspaceReadOnly, helper_of AS helperOf, source,
+  discussion_id AS discussionId, squad_run_id AS squadRunId, workspace_read_only AS workspaceReadOnly, read_only_by_instruction AS readOnlyByInstruction, helper_of AS helperOf, source,
   agent_profile AS profile, parent_conversation_id AS parentConversationId, agent_call_id AS agentCallId,
   model_provider AS modelProvider, auto_investigation_id AS autoInvestigationId, channel,
   (SELECT context_usage FROM conversation_stages WHERE conversation_id = conversations.id ORDER BY started_at DESC, rowid DESC LIMIT 1) AS context
@@ -71,7 +72,7 @@ function conversation(row: Record<string, unknown>): Conversation {
   const references: unknown = JSON.parse(String(row.referencePaths ?? '[]'))
   return Conversation.parse({ ...rest, context: parsedJson(row.context, ChatContextUse), profile: parsedJson(row.profile, AgentProfile), source: source(row.source), channel: parsedJson(row.channel, ConversationChannel), projectPaths: JSON.parse(String(row.projectPaths)),
     projectGroupPath: row.projectGroupPath ?? undefined, referencePaths: Array.isArray(references) && references.length ? references : undefined,
-    titleLocked: Boolean(row.titleLocked), managedWorkspace: Boolean(row.managedWorkspace), planOnly: Boolean(row.planOnly), workspaceReadOnly: Boolean(row.workspaceReadOnly),
+    titleLocked: Boolean(row.titleLocked), managedWorkspace: Boolean(row.managedWorkspace), planOnly: Boolean(row.planOnly), workspaceReadOnly: Boolean(row.workspaceReadOnly), readOnlyByInstruction: Boolean(row.readOnlyByInstruction),
     lastExit: lastExitAt === null ? null : { code: lastExitCode, at: lastExitAt } })
 }
 // An unreadable route is kept as an unknown provider's rather than as the agent's own account, so
@@ -88,13 +89,18 @@ function message(row: Record<string, unknown>): ConversationMessage {
 
 export class ConversationStore {
   private readonly db: DatabaseSync
+  private readonly pendingChatOffsets = new Map<string, number>()
+  private chatOffsetRetry: NodeJS.Timeout | null = null
 
   constructor(file: string, private readonly now: () => number = Date.now) {
     this.db = new DatabaseSync(file)
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON')
   }
 
-  close(): void { this.db.close() }
+  close(): void {
+    if (this.chatOffsetRetry) clearTimeout(this.chatOffsetRetry)
+    this.db.close()
+  }
 
   list(): Conversation[] {
     return this.db.prepare(`${SELECT} ORDER BY updated_at DESC`).all().map(conversation)
@@ -159,8 +165,9 @@ export class ConversationStore {
     this.db.prepare('UPDATE conversations SET agent_profile = ?, parent_conversation_id = ?, agent_call_id = ? WHERE id = ?').run(JSON.stringify(profile), parentId, callId, id)
   }
 
+  // A squad's read-only member is told to read, not fenced: it works in its run's mode.
   setSquad(id: string, runId: string | null, readOnly: boolean): void {
-    this.db.prepare('UPDATE conversations SET squad_run_id = ?, workspace_read_only = ? WHERE id = ?').run(runId, Number(readOnly), id)
+    this.db.prepare('UPDATE conversations SET squad_run_id = ?, workspace_read_only = ?, read_only_by_instruction = ? WHERE id = ?').run(runId, Number(readOnly), Number(readOnly), id)
   }
 
   // Marks it as opened for a chat platform's asker, for good.
@@ -168,8 +175,8 @@ export class ConversationStore {
     this.db.prepare('UPDATE conversations SET channel = ? WHERE id = ?').run(JSON.stringify(channel), id)
   }
 
-  setWorkspaceReadOnly(id: string, readOnly: boolean): void {
-    this.db.prepare('UPDATE conversations SET workspace_read_only = ? WHERE id = ?').run(Number(readOnly), id)
+  setWorkspaceReadOnly(id: string, readOnly: boolean, byInstruction = false): void {
+    this.db.prepare('UPDATE conversations SET workspace_read_only = ?, read_only_by_instruction = ? WHERE id = ?').run(Number(readOnly), Number(readOnly && byInstruction), id)
   }
 
   setSource(id: string, issue: TaskSource): void {
@@ -353,6 +360,11 @@ export class ConversationStore {
     return row ? stage(row) : null
   }
 
+  // The agent's newest chat stages across accounts and providers, for reusing observed model efforts.
+  recentChatStages(agent: AgentKind, limit = 10): ConversationStage[] {
+    return this.db.prepare(`${STAGE_SELECT} WHERE agent = ? ORDER BY started_at DESC, rowid DESC LIMIT ?`).all(agent, limit).map((row) => stage(row))
+  }
+
   stage(id: string): ConversationStage | null {
     const row = this.db.prepare(`${STAGE_SELECT} WHERE id = ?`).get(id)
     return row ? stage(row) : null
@@ -368,11 +380,42 @@ export class ConversationStore {
 
   // How far a chat stage's output has been read, counted like the daemon's offsets.
   chatOffset(id: string): number {
-    return Number(this.db.prepare('SELECT chat_offset FROM conversation_stages WHERE id = ?').get(id)?.chat_offset ?? 0)
+    const saved = Number(this.db.prepare('SELECT chat_offset FROM conversation_stages WHERE id = ?').get(id)?.chat_offset ?? 0)
+    return Math.max(saved, this.pendingChatOffsets.get(id) ?? 0)
   }
 
   setChatOffset(id: string, offset: number): void {
+    const end = Math.max(offset, this.pendingChatOffsets.get(id) ?? 0)
+    try {
+      this.writeChatOffset(id, end)
+      this.pendingChatOffsets.delete(id)
+    } catch (error) {
+      if (!isSqliteBusy(error)) throw error
+      this.pendingChatOffsets.set(id, end)
+      if (!this.chatOffsetRetry) this.retryChatOffsets()
+    }
+  }
+
+  private writeChatOffset(id: string, offset: number): void {
     this.db.prepare('UPDATE conversation_stages SET chat_offset = MAX(chat_offset, ?) WHERE id = ?').run(offset, id)
+  }
+
+  private retryChatOffsets(): void {
+    this.chatOffsetRetry = setTimeout(() => {
+      this.chatOffsetRetry = null
+      for (const [id, offset] of this.pendingChatOffsets) {
+        try {
+          this.writeChatOffset(id, offset)
+        } catch (error) {
+          if (isSqliteBusy(error)) {
+            this.retryChatOffsets()
+            break
+          }
+          console.error('[antumi-core] saving chat output progress failed:', error)
+        }
+        this.pendingChatOffsets.delete(id)
+      }
+    }, 1000).unref()
   }
 
   setStageContext(id: string, context: ChatContextUse | null): boolean {
@@ -432,12 +475,11 @@ export class ConversationStore {
 
   // The latest matching message per conversation: SQLite takes the bare text column from the
   // row holding MAX(sequence). lower() folds only ASCII, which CJK text does not need.
-  // Free conversations only, as list() is, and tasks' chats when asked for.
-  searchMessages(query: string, includeTasks = false): Array<{ conversationId: string; text: string; stageId: string; eventKey: string }> {
+  searchMessages(query: string, includeTasks: boolean, includeDelegates: boolean): Array<{ conversationId: string; text: string; stageId: string; eventKey: string }> {
     return this.db.prepare(`SELECT conversation_id AS conversationId, text, stage_id AS stageId, event_key AS eventKey, MAX(sequence) AS sequence
       FROM conversation_messages WHERE instr(lower(text), lower(?)) > 0
-      AND conversation_id IN (SELECT id FROM conversations WHERE (task_id IS NULL OR ?) AND discussion_id IS NULL AND squad_run_id IS NULL AND helper_of IS NULL AND parent_conversation_id IS NULL AND channel IS NULL) GROUP BY conversation_id`)
-      .all(query, includeTasks ? 1 : 0).map((row) => ({ conversationId: String(row.conversationId), text: String(row.text), stageId: String(row.stageId), eventKey: String(row.eventKey) }))
+      AND conversation_id IN (SELECT id FROM conversations WHERE (task_id IS NULL OR ?) AND discussion_id IS NULL AND squad_run_id IS NULL AND helper_of IS NULL AND (parent_conversation_id IS NULL OR ?) AND channel IS NULL) GROUP BY conversation_id`)
+      .all(query, includeTasks ? 1 : 0, includeDelegates ? 1 : 0).map((row) => ({ conversationId: String(row.conversationId), text: String(row.text), stageId: String(row.stageId), eventKey: String(row.eventKey) }))
   }
 
   hasProviderMessages(conversationId: string, providerSessionId: string): boolean {
@@ -526,20 +568,36 @@ export class ConversationStore {
       .all().map((row) => `${String(row.agent)}:${String(row.id)}`))
   }
 
+  // The agent sessions stages of one account ran: what is that account's own, wherever its files are kept.
+  accountSessions(agent: string, account: string): string[] {
+    return this.db.prepare('SELECT DISTINCT provider_session_id AS id FROM conversation_stages WHERE agent = ? AND account = ? AND provider_session_id IS NOT NULL')
+      .all(agent, account).map((row) => String(row.id))
+  }
+
   sessionImports(): SessionImport[] {
     return this.db.prepare(`SELECT agent, provider_session_id AS sessionId, conversation_id AS conversationId,
       imported_through AS importedThrough, source_modified_at AS sourceModifiedAt FROM session_imports`).all().map((row) => SessionImport.parse(row))
   }
 
-  ungroupedSessionImports(): Array<{ id: string; cwd: string }> {
-    return this.db.prepare(`SELECT DISTINCT c.id, c.workspace_path AS cwd FROM session_imports i
-      JOIN conversations c ON c.id = i.conversation_id WHERE c.project_group_path IS NULL`)
-      .all().map((row) => ({ id: String(row.id), cwd: String(row.cwd) }))
+  // Conversations in a project that were never placed under one. repo: the repository a worktree
+  // that has since been cleaned belonged to, which git can no longer be asked.
+  ungroupedConversations(): Array<{ id: string; cwd: string; repo?: string }> {
+    return this.db.prepare(`SELECT id, workspace_path AS cwd, cleaned_worktrees AS cleaned FROM conversations
+      WHERE project_group_path IS NULL AND managed_workspace = 0`).all().map((row) => {
+      const cwd = String(row.cwd)
+      const repo = parsedJson(row.cleaned, z.array(CleanedWorktree).catch([]))?.find((each) => each.dir === cwd)?.repo
+      return { id: String(row.id), cwd, ...(repo ? { repo } : {}) }
+    })
   }
 
-  setImportedProjectGroup(id: string, cwd: string, projectGroupPath: string): boolean {
+  // Only where it still works in that folder and has no group yet: the folder was looked up a while ago.
+  fillProjectGroup(id: string, cwd: string, projectGroupPath: string): boolean {
     return this.db.prepare(`UPDATE conversations SET project_group_path = ?
       WHERE id = ? AND workspace_path = ? AND project_group_path IS NULL`).run(projectGroupPath, id, cwd).changes !== 0
+  }
+
+  setProjectGroup(id: string, projectGroupPath: string | null): void {
+    this.db.prepare('UPDATE conversations SET project_group_path = ? WHERE id = ?').run(projectGroupPath, id)
   }
 
   recordSessionImport(value: SessionImport): void {

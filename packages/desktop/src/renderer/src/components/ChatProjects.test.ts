@@ -80,7 +80,7 @@ beforeEach(() => {
   hooks.pending.length = 0
 })
 
-it('shows recent sources while copies are still loading and keeps picks through the refresh', async () => {
+it('shows recent sources while copies are still loading, never a copy, and keeps picks through the refresh', async () => {
   const sent: ReturnType<typeof RpcRequest.parse>[] = []
   const client = createRpcClient((wire) => sent.push(RpcRequest.parse(JSON.parse(wire))))
   hooks.state.rpc = { ...client, features: ['conversation-projects', 'project-choices', 'project-suggestions'], close() {}, closed: new Promise(() => {}) }
@@ -98,12 +98,12 @@ it('shows recent sources while copies are still loading and keeps picks through 
   const recent = find(render(), (row) => row.role === 'menuitemcheckbox' && nodes(row.children).some((child) => child.choice?.path === source.path))
   expect(recent['aria-checked']).toBe(false)
   recent.onClick?.()
-  find(render(), (row) => row.className === 'menu-item project-copies-toggle').onClick?.()
   for (const request of sent.filter((request) => request.method === 'projects.describe')) {
     client.receive(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: [{ ...copy, branch: 'new' }] }))
   }
-  await vi.waitFor(() => expect(render().some((row) => row.choice?.branch === 'new')).toBe(true))
+  await new Promise((resolve) => setTimeout(resolve, 0))
   const updated = render()
+  expect(updated.some((row) => row.choice?.path === copy.path)).toBe(false)
   expect(find(updated, (row) => row.role === 'menuitemcheckbox' && nodes(row.children).some((child) => child.choice?.path === source.path))['aria-checked']).toBe(true)
   find(updated, (row) => typeof row.onClose === 'function').onClose?.()
   expect(sent.find((request) => request.method === 'conversations.setAdditionalProjects')).toMatchObject({ params: { id: conversation.id, projectPaths: [source.path] } })

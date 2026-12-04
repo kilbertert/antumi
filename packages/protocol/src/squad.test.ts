@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { Squad, SquadFields, agentSupportsPlan, agentSupportsReadOnly, checkSquadStart, squadModes, squadReadOnlyIssues } from './squad'
+import { agentDescriptor } from './agents'
+import { Squad, SquadFields, agentSupportsSquadPlanning, agentSupportsReadOnly, checkSquadStart, squadModes, squadReadOnlyIssues } from './squad'
 import { Task } from './task'
 import { checkScheduleTask } from './schedule'
 import { rpcSchemas } from './rpc'
@@ -31,11 +32,12 @@ describe('squad contracts', () => {
     expect(agentSupportsReadOnly(agent)).toBe(true)
   })
 
-  it('checks backend-specific plan mode support for squad leaders', () => {
-    expect(agentSupportsPlan('antigravity', 'agy-cli')).toBe(true)
-    expect(agentSupportsPlan('antigravity', 'managed-acp')).toBe(false)
-    expect(agentSupportsPlan('antigravity', null)).toBe(true)
-    expect(agentSupportsPlan('claude', null)).toBe(true)
+  it('keeps Antigravity plan mode available without offering squad planning', () => {
+    expect(agentDescriptor('antigravity').backendModes?.['agy-cli']).toContain('plan')
+    expect(agentSupportsSquadPlanning('antigravity', 'agy-cli')).toBe(false)
+    expect(agentSupportsSquadPlanning('antigravity', 'managed-acp')).toBe(false)
+    expect(agentSupportsSquadPlanning('antigravity', null)).toBe(false)
+    expect(agentSupportsSquadPlanning('claude', null)).toBe(true)
   })
 
   it('loads legacy squads and reports an unsupported lead before the other read-only members', () => {

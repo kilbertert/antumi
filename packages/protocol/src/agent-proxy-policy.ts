@@ -7,6 +7,7 @@ export function defaultAgentProxyPolicy(agent: AgentKind): AgentProxyPolicy {
   return agentDescriptor(agent).proxyPolicy ?? 'followGlobal'
 }
 
-export function agentProxyPolicy(settings: AgentProxySettings | undefined, agent: AgentKind): AgentProxyPolicy {
+export function agentProxyPolicy(settings: AgentProxySettings | undefined, agent: AgentKind | null): AgentProxyPolicy {
+  if (agent === null) return 'followGlobal' // An interactive terminal has no agent-specific policy.
   return settings?.agents[agent] ?? defaultAgentProxyPolicy(agent)
 }

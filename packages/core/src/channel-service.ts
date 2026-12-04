@@ -39,6 +39,7 @@ import { projectsOf } from './channel-tools/project'
 import type { ConversationService } from './conversation-service'
 import type { CredentialStore } from './credential-store'
 import { Rejection } from './rejection'
+import { isSqliteBusy } from './sqlite-busy'
 
 // Agents on chat platforms (docs/CHANNELS.md). The gateway child holds the platforms' connections
 // and hands every message in; everything else is here: taking each once, who may ask, how much a
@@ -166,6 +167,7 @@ export class ChannelService {
   private stopping = false
   private attempts = 0
   private restartTimer: NodeJS.Timeout | null = null
+  private recoveryTimer: NodeJS.Timeout | null = null
   private outboxTimer: NodeJS.Timeout | null = null
   private purgeTimer: NodeJS.Timeout | null = null
   private readonly now: () => number
@@ -197,27 +199,41 @@ export class ChannelService {
 
   // Once core is up. A question left running by the last core has no agent answering it any more.
   start(): void {
-    this.started = true
-    this.abandonPosts()
-    for (const request of this.store.requestsIn('running')) this.fail(request, 'failed', SAY.restarted)
-    this.purge()
-    this.purgeTimer = setInterval(() => this.purge(), PURGE_EVERY_MS)
-    this.purgeTimer.unref()
-    this.sync()
-    this.tick()
-    this.pump()
+    if (this.started) return
+    this.recover(() => this.store.transaction(() => {
+      const reports = this.store.abandonInflight()
+      const requests = this.store.requestsIn('running')
+      for (const request of requests) this.recordFailure(request, 'failed', SAY.restarted, null, null)
+      const conversations = this.purgeRecords()
+      return { reports, requests, conversations }
+    }), ({ reports, requests, conversations }) => {
+      for (const id of reports) this.options.reports?.posted(id)
+      for (const request of requests) this.options.reports?.answered(request.id)
+      this.deletePurgedConversations(conversations)
+      this.started = true
+      this.purgeTimer = setInterval(() => this.deletePurgedConversations(this.purgeRecords()), PURGE_EVERY_MS).unref()
+      this.sync()
+      this.tick()
+      this.pump()
+    })
   }
 
   stop(): void {
     this.stopping = true
-    for (const timer of [this.restartTimer, this.outboxTimer, this.purgeTimer]) if (timer) clearTimeout(timer)
+    for (const timer of [this.restartTimer, this.recoveryTimer, this.outboxTimer, this.purgeTimer]) if (timer) clearTimeout(timer)
     for (const timer of this.timeouts.values()) clearTimeout(timer)
     this.giveUpAsking('stopped')
-    this.abandonPosts()
     for (const { timer } of this.fetching.values()) clearTimeout(timer)
     this.fetching.clear()
     this.link?.stop()
     this.link = null
+    this.clearDeliveryTimers()
+    try {
+      for (const id of this.store.abandonInflight()) this.options.reports?.posted(id)
+    } catch (error) {
+      // Startup will reconcile any sends the closing core could not record.
+      if (!isSqliteBusy(error)) throw error
+    }
   }
 
   list(profileId?: string): Channel[] {
@@ -547,7 +563,7 @@ export class ChannelService {
 
   // A slot freed, or something else that may let a waiting question start.
   tick(): void {
-    if (!this.started || this.stopping) return
+    if (!this.started || this.stopping || this.recoveryTimer) return
     const running = this.store.requestsIn('running')
     const runningIds = new Set(running.map((each) => each.id))
     for (const each of this.starting.values()) if (!runningIds.has(each.id)) running.push(each)
@@ -602,14 +618,16 @@ export class ChannelService {
 
   // The gateway runs while a channel wants a connection, and is told them all, whole.
   private sync(): void {
-    if (!this.started || this.stopping) return
+    if (!this.started || this.stopping || this.recoveryTimer) return
     const wanted = this.store.channels().filter((each) => this.ready(each))
     if (wanted.length === 0) {
-      this.link?.stop()
+      if (!this.link) return
+      const link = this.link
       this.link = null
-      this.abandonPosts()
+      link.stop()
       this.posting.clear()
       this.states.clear()
+      this.abandonPosts(() => this.sync())
       return
     }
     if (!this.link) this.launch()
@@ -628,15 +646,14 @@ export class ChannelService {
       if (this.link !== link) return
       this.link = null
       this.giveUpAsking('gateway restarted')
-      this.abandonPosts()
       this.posting.clear()
       for (const [id, live] of this.states) if (live.state !== 'failed') this.states.set(id, { state: 'connecting', error: null })
-      this.notify()
-      if (this.stopping) return
-      const delay = RESTART_DELAYS_MS[Math.min(this.attempts, RESTART_DELAYS_MS.length - 1)]!
-      this.attempts += 1
-      this.restartTimer = setTimeout(() => this.sync(), delay)
-      this.restartTimer.unref()
+      this.abandonPosts(() => {
+        this.notify()
+        const delay = RESTART_DELAYS_MS[Math.min(this.attempts, RESTART_DELAYS_MS.length - 1)]!
+        this.attempts += 1
+        this.restartTimer = setTimeout(() => { this.sync(); this.tick() }, delay).unref()
+      })
     })
     this.link = link
   }
@@ -950,15 +967,20 @@ export class ChannelService {
   private fail(request: StoredRequest, state: 'failed' | 'timeout', say: string, totalTokens: number | null = null, error: unknown = null): void {
     this.clearTimeout(request.id)
     if (request.state !== 'running' && request.state !== 'queued') return
+    this.store.transaction(() => this.recordFailure(request, state, say, totalTokens, error))
+    this.pump()
+    this.options.reports?.answered(request.id)
+    queueMicrotask(() => this.tick())
+  }
+
+  private recordFailure(request: StoredRequest, state: 'failed' | 'timeout', say: string, totalTokens: number | null, error: unknown): void {
     const detail = error instanceof Error ? error.message : error ? String(error) : null
     // A rejection's reason is what the owner's client explains it by, in their language.
     const errorReason = error instanceof Rejection ? error.reason : null
     this.store.updateRequest(request.id, { state, refusal: say === SAY.restarted ? 'restarted' : null, error: detail ? redact(detail).text.slice(0, 4000) : say, errorReason, endedAt: this.now(), ...(totalTokens === null ? {} : { totalTokens }) })
     const channel = this.store.channel(request.channelId)
     const thread = this.store.threadById(request.threadId)
-    if (channel && thread) this.post(channel, request.id, this.replyTo(request, thread), say, false, true)
-    this.options.reports?.answered(request.id)
-    queueMicrotask(() => this.tick())
+    if (channel && thread) this.queuePost(channel, request.id, this.replyTo(request, thread), say, false, true)
   }
 
   private timedOut(requestId: string): void {
@@ -985,15 +1007,44 @@ export class ChannelService {
   }
 
   private post(channel: StoredChannel, requestId: string | null, reply: ReplyAddress, text: string, denial = false, finish = false): void {
-    const wecom: WecomPost | undefined = reply.wecom
-      ? { ...reply.wecom, phase: denial ? 'denial' : finish ? 'final' : 'notice' } : undefined
-    this.enqueue(channel, requestId, 'post', { ...reply, target: null, text: channelNotice(channel.platform, text), emoji: null, wecom })
+    this.queuePost(channel, requestId, reply, text, denial, finish)
+    this.pump()
   }
 
-  private abandonPosts(): void {
+  private queuePost(channel: StoredChannel, requestId: string | null, reply: ReplyAddress, text: string, denial: boolean, finish: boolean): void {
+    const wecom: WecomPost | undefined = reply.wecom
+      ? { ...reply.wecom, phase: denial ? 'denial' : finish ? 'final' : 'notice' } : undefined
+    this.store.addOutbox({ id: randomUUID(), channelId: channel.id, requestId, op: 'post',
+      payload: { ...reply, target: null, text: channelNotice(channel.platform, text), emoji: null, wecom } }, this.now())
+  }
+
+  private clearDeliveryTimers(): void {
     for (const timer of this.deliveryTimers.values()) clearTimeout(timer)
     this.deliveryTimers.clear()
-    for (const reportId of this.store.abandonInflight()) this.options.reports?.posted(reportId)
+  }
+
+  private abandonPosts(ready: () => void): void {
+    this.clearDeliveryTimers()
+    this.recover(() => this.store.abandonInflight(), (reports) => {
+      for (const id of reports) this.options.reports?.posted(id)
+      ready()
+    })
+  }
+
+  private recover<T>(work: () => T, ready: (result: T) => void): void {
+    if (this.stopping || this.recoveryTimer) return
+    let result: T
+    try {
+      result = work()
+    } catch (error) {
+      if (!isSqliteBusy(error)) throw error
+      this.recoveryTimer = setTimeout(() => {
+        this.recoveryTimer = null
+        this.recover(work, ready)
+      }, 1000).unref()
+      return
+    }
+    ready(result)
   }
 
   private enqueue(channel: StoredChannel, requestId: string | null, op: OutboxOp, payload: OutboxPayload, reportId: string | null = null): void {
@@ -1004,7 +1055,7 @@ export class ChannelService {
   // Hands the gateway what is due: in order, one at a time to each place, no faster than the
   // platform takes them. What cannot go now stays, across a restart too.
   private pump(): void {
-    if (!this.started || this.stopping) return
+    if (!this.started || this.stopping || this.recoveryTimer) return
     const pending = this.store.pendingOutbox()
     if (pending.length === 0) {
       if (this.outboxTimer) clearInterval(this.outboxTimer)
@@ -1088,9 +1139,13 @@ export class ChannelService {
     this.pump()
   }
 
-  private purge(): void {
+  private purgeRecords(): string[] {
     const now = this.now()
-    for (const conversation of this.store.purge(now - EVENTS_KEPT_MS, now - REQUESTS_KEPT_MS)) void this.options.conversations.delete(conversation).catch(() => {})
+    return this.store.purge(now - EVENTS_KEPT_MS, now - REQUESTS_KEPT_MS)
+  }
+
+  private deletePurgedConversations(conversations: string[]): void {
+    for (const conversation of conversations) void this.options.conversations.delete(conversation).catch(() => {})
     if (this.told.size > 10_000) this.told.clear()
   }
 }

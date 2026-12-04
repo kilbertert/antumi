@@ -89,7 +89,7 @@ export async function runDriverQuick(params: {
     const command: AgentCommand = adapter.command(launch)
     const prepared = await adapter.launch?.prepare(stage, undefined, launch)
     if (prepared?.command) command.command = prepared.command
-    if (prepared?.args) command.args = [...command.args, ...prepared.args]
+    command.args = [...prepared?.leadingArgs ?? [], ...command.args, ...prepared?.args ?? []]
     command.env = { ...command.env, ...prepared?.env }
     command.unsetEnv = [...new Set([...(command.unsetEnv ?? []), ...(prepared?.unsetEnv ?? [])])]
 

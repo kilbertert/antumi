@@ -1,5 +1,5 @@
 import type { AgentAuthentication, AgentCliInstallation, AgentKind, ChatCatalog, ChatModel, ChatPermissionMode, EnvironmentCheck, FileRewind, KnowledgeBase } from '@antumi/protocol'
-import type { AgentCommand, AgentMcpServer, McpServer } from '../agent-command'
+import type { AccountAuthCommand, AgentCommand, AgentMcpServer, McpServer } from '../agent-command'
 import type { ChatDriver, ChatPreferences, ChatStageOptions } from '../chat-driver'
 import type { ResetCreditUse, UsageSource } from '../usage-source'
 import type { QuickAnswer } from '../model-metering'
@@ -65,10 +65,27 @@ export type AgentLaunch = {
 
 // How an agent signs in to more than one account (its descriptor's capabilities.accounts): each in
 // a folder of its own, which its process is pointed at. home: that folder; undefined, the user's.
+// A browser sign-in as an account keeps it: the tokens, when each ends (ms), and who it is.
+export type AccountSession = { access: string; refresh: string; expires: number; refreshExpiresAt: number; domain: string; uid: string; enterpriseId: string; name: string | null }
+
+// What reads an account's credits: the service its edition lives on, the token and the user id. `client`: the headers of the client
+// a browser sign-in was made as, sent with its calls; none with a token the user gave.
+export type CreditsAuth = { origin: string; token: string; userId: string; client?: Record<string, string> }
+
 export type AccountSupport = {
+  // false for an agent with no account of the user's own (WorkBuddy): nothing starts on it, since its CLI would run on another
+  // product's sign-in (CodeBuddy's). Its first account that signs in becomes the one it runs as.
+  own?: false
+  // For an agent whose descriptor has accountCredits: the service of an edition, and when a browser sign-in is due to be renewed
+  // or has ended for good.
+  credits?: {
+    origin(edition: string | null | undefined): string | null
+    renewalDue(session: AccountSession, now: number): boolean
+    sessionEnded(session: AccountSession, now: number): boolean
+  }
   env(home: string): Record<string, string>
   // Readies the folder for a start, sharing with the user's own what is not tied to the sign-in.
-  prepare(home: string): Promise<void>
+  prepare(home: string, account?: { edition: string | null; sessions: () => readonly string[] }): Promise<void>
   identity(home: string | undefined): Promise<{ email: string | null }>
   // Its CLI's arguments to sign in, and out, in the folder its env names.
   login: readonly string[]
@@ -77,7 +94,7 @@ export type AccountSupport = {
   // that sign in at that one, beside env(home). For sign-in only.
   site?(site: string): Record<string, string>
   // Managed runtimes may authenticate over their protocol instead of a CLI subcommand.
-  authCommand?(action: 'login' | 'logout', home?: string): Promise<AgentCommand & { backend?: string }>
+  authCommand?(action: 'login' | 'logout', home?: string): Promise<AccountAuthCommand>
   // Synchronizes credentials after a login terminal exits successfully.
   afterLogin?(home: string | undefined, backend?: string): Promise<void>
   // Preserves account data before its private folder is deleted.
@@ -88,6 +105,9 @@ export type AccountSupport = {
   // For an agent whose descriptor has accountKeys: the variables that run it on an API key of
   // that edition, beside env(home).
   keys?(apiKey: string, edition: string): Record<string, string>
+  // For an agent whose service has a sign-in in the browser (descriptor accountCredits): the variables that run it on that login's
+  // access token for the edition, with the headers of the client the service signed it in as.
+  loginToken?(accessToken: string, edition: string, headers: Record<string, string>): Record<string, string>
 }
 
 export type AgentDetection = Omit<EnvironmentCheck, 'tool'>
@@ -113,7 +133,8 @@ export type SessionRewind = {
 
 // The stage an adapter's launch steps act for.
 export type AgentStage = { sessionsRoot: string; conversationId: string; stageId: string; planOnly: boolean }
-type PreparedLaunch = { command?: string; args?: readonly string[]; env?: Record<string, string>; unsetEnv?: readonly string[] }
+// leadingArgs go before the command's own (the script a runtime runs), args after them.
+type PreparedLaunch = { command?: string; leadingArgs?: readonly string[]; args?: readonly string[]; env?: Record<string, string>; unsetEnv?: readonly string[] }
 
 // Everything core knows of one agent beyond its descriptor: how to start it, speak to it, find it
 // and read its limits. Core asks the adapter rather than the agent's name, so an agent is added by
@@ -127,12 +148,28 @@ export interface AgentAdapter {
     // The newest release Antumi was checked with, for a CLI whose releases have broken it before:
     // a newer one is still offered, with a way back.
     checkedVersion?: string
-    brew?: { name: string; cask: boolean }
-    native?: { roots: Partial<Record<NodeJS.Platform, readonly string[]>>; args: readonly string[]; latestUrl?: string; tagPrefix?: string }
+    brew?: {
+      name: string
+      cask: boolean
+      // Its maker's own tap, whose formulae formulae.brew.sh does not list: its names, today's first
+      // (a renamed tap keeps the old one in kegs installed before), the formulae of it that install
+      // this CLI besides name, where their latest release is read, and the formula that took over
+      // from one that goes no further.
+      tap?: { names: readonly string[]; formulae: readonly string[]; latestUrl: string; replaced?: Readonly<Record<string, string>> }
+    }
+    native?: {
+      roots: Partial<Record<NodeJS.Platform, readonly string[]>>
+      args: readonly string[]
+      // Extra flags appended when the installed version needs them (e.g. a major-version jump),
+      // kept only when `<subcommand> --help` advertises them.
+      extraArgs?: (version: string | null) => readonly string[]
+      latestUrl?: string
+      tagPrefix?: string
+    }
   }
   readonly kind: AgentKind
   // Resolves the active backend for a new stage.
-  resolveBackend?(): Promise<string | null>
+  resolveBackend?(onProvider?: boolean): Promise<string | null>
   // The user's choice among its descriptor's backends, or auto (backendChoice), at core's start and
   // whenever it changes.
   chooseBackend?(choice: string): void
@@ -141,7 +178,7 @@ export interface AgentAdapter {
   // Antumi's modes it can start in; a start asking another is refused before anything runs.
   readonly permissionModes: readonly string[]
   // Backend-specific modes; without this hook, permissionModes applies.
-  permissionModesFor?(backend?: string | null): readonly string[]
+  permissionModesFor?(backend?: string | null, onProvider?: boolean): readonly string[]
   // Permission modes that require restarting the process (with session resume) to enter or leave.
   restartForModes?(backend?: string | null): readonly ChatPermissionMode[]
   // True when each account keeps isolated provider session storage so another account cannot resume its sessionId.
@@ -170,6 +207,9 @@ export interface AgentAdapter {
   readonly startTimeoutMs?: number
   // Who asks before Antumi's MCP tools run a terminal command: the agent itself, or Antumi in the chat.
   readonly mcpApproval: 'agent' | 'antumi'
+  // What its model calls one of Antumi's MCP tools, where that differs from the tool's own name so
+  // much that the own name in an instruction gets called as is (OpenCode's antumi_antumi_agent_list).
+  mcpToolName?(tool: string): string
   // A model provider's models under the ids it takes them by, for an agent that can run on one
   // (its descriptor's capabilities.modelProviders); its command then takes AgentLaunch.provider.
   providerModels?(provider: Pick<ProviderLaunch, 'providerId' | 'models' | 'defaultModel'>): ChatModel[]

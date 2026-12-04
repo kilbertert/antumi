@@ -16,13 +16,16 @@ const TokenCredential = z.object({ kind: z.literal('token'), payload: z.object({
 type Credential = { source: ProjectStarIdentity['source']; instance: string | null; token: string }
 type Dependencies = { ghToken?: (signal: AbortSignal) => Promise<string | null>; fetch?: typeof fetch }
 
-async function ghToken(signal: AbortSignal): Promise<string | null> {
+export async function ghToken(signal: AbortSignal): Promise<string | null> {
   try {
     const env = { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' }
     const launch = planLaunch('gh', ['auth', 'token', '--hostname', 'github.com'], process.cwd(), env)
-    const { stdout } = await execFileAsync(launch.file, launch.args, {
+    const pending = execFileAsync(launch.file, launch.args, {
       env: launch.env, encoding: 'utf8', windowsHide: true, timeout: 5_000, maxBuffer: 16 * 1024, signal
     })
+    // Read-only probes have no input. Some Windows launchers wait for EOF before exiting.
+    pending.child.stdin?.end()
+    const { stdout } = await pending
     return stdout.trim() || null
   } catch {
     return null

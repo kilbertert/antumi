@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentProfile, MAX_CHANNEL_ANSWER_CHARS, type Channel } from '@antumi/protocol'
 import { AttachmentStore } from './attachment-store'
@@ -818,6 +819,32 @@ describe('ChannelService', () => {
     await new Promise((resolve) => setTimeout(resolve, 1100))
     expect(launches).toBe(2)
     expect(sent('channels').at(-1)?.channels).toHaveLength(1)
+  })
+
+  it('resumes startup recovery after a write lock without resending an unconfirmed post', async () => {
+    await ask()
+    const sending = sent('deliver')[0]!
+    channels.stop()
+    store.outboxSending(sending.outboxId)
+    channels = new ChannelService(store, {
+      conversations, credentials, profile: () => profile, recentProjects: () => [repo], isRepo: async () => true,
+      keepImage: async () => ({ id: 'x' }), changed: () => {}, now: () => now,
+      launch: () => {
+        launches += 1
+        return { send: (message) => toGateway.push(message), stop: () => {} }
+      }
+    })
+    const lock = new DatabaseSync(path.join(root, 'antumi.db'))
+    try {
+      lock.exec('BEGIN IMMEDIATE')
+      channels.start()
+      expect(launches).toBe(1)
+      expect(store.sendingOutbox(sending.outboxId)).not.toBeNull()
+      lock.exec('COMMIT')
+      await vi.waitFor(() => expect(launches).toBe(2), { timeout: 2500 })
+      expect(store.outboxStates()[0]).toMatchObject({ state: 'unknown' })
+      expect(sent('deliver').filter(({ outboxId }) => outboxId === sending.outboxId)).toHaveLength(1)
+    } finally { lock.close() }
   })
 
   it('ends what the last core left running, and removes a channel with all that was asked of it', async () => {

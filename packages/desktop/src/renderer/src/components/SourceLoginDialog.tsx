@@ -2,6 +2,7 @@ import { SupportActions } from './ContactAuthor'
 import { getLocale, t, tr } from '../i18n'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { translatedText, type LoginPrompt } from '@antumi/protocol'
+import { useOccludesBrowser } from '../browser-occlusion'
 import { answerLogin, closeLogin, useCore } from '../core-store'
 import { sourceProblemText } from '../labels'
 
@@ -75,6 +76,7 @@ function PromptForm({ prompt }: { prompt: LoginPrompt }) {
 
 // Renders whatever a source's sign-in flow asks, in the vocabulary every client shares.
 export function SourceLoginDialog() {
+  useOccludesBrowser()
   const login = useCore((s) => s.login)
   const dialog = useRef<HTMLDialogElement>(null)
   const ids = useId()

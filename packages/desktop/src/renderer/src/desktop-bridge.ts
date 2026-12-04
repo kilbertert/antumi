@@ -1,3 +1,4 @@
+import { LoginItemState } from '../../shared/login-item'
 import { CloseBehavior, CloseBehaviorState, CloseConfirmResponse, DEFAULT_CLOSE_BEHAVIOR } from '../../shared/close-behavior'
 import { t } from './i18n'
 import { MAX_WALLPAPER_BYTES, WallpaperAsset, WallpaperResult } from '../../shared/wallpaper'
@@ -16,6 +17,8 @@ declare global {
       getCloseBehavior?(): Promise<unknown>
       setCloseBehavior?(behavior: unknown): Promise<unknown>
       respondCloseConfirm?(response: unknown): Promise<unknown>
+      getLoginItem?(): Promise<unknown>
+      setLoginItem?(enabled: boolean): Promise<unknown>
       onCloseBehaviorChanged?(listener: (behavior: unknown) => void): () => void
       onCloseConfirmRequest?(listener: () => void): () => void
       platform: string
@@ -64,6 +67,7 @@ declare global {
       onRequestPopupGeometry?(listener: (geometry: unknown) => void): () => void
       requestPopupLayout?(layout: { visible: boolean; height: number }): void
       requestPopupInteractive?(interactive: boolean): void
+      requestPopupComposing?(composing: boolean): void
       openFromRequestPopup?(target: unknown): Promise<unknown>
       // The built-in browser's tab on show, a native view main places over the panel.
       browserShow?(tabId: string | null): Promise<unknown>
@@ -97,7 +101,7 @@ declare global {
       // Newer releases (main's app-update.ts); absent from a main older than the renderer.
       updateState?(): Promise<unknown>
       checkForUpdate?(): Promise<unknown>
-      installUpdate?(): Promise<unknown>
+      installUpdate?(confirmed?: string[]): Promise<unknown>
       skipUpdate?(version: string | null): Promise<unknown>
       setUpdateAutomatic?(automatic: boolean): Promise<unknown>
       setUpdatePrerelease?(prerelease: boolean): Promise<unknown>
@@ -262,6 +266,7 @@ export function setBadge(count: number): void {
 const Target = z.union([
   z.object({ kind: z.enum(['task', 'conversation']), id: z.string() }),
   z.object({ kind: z.literal('routines') }),
+  z.object({ kind: z.literal('providers') }),
   z.object({ kind: z.literal('usage'), agent: AgentKind }),
   z.object({ kind: z.literal('inbox'), key: z.string() }),
   z.object({ kind: z.literal('pullRequest'), taskId: z.string() })
@@ -335,6 +340,12 @@ export function layoutRequestPopup(visible: boolean, height: number): void {
 // through to the menu bar and whatever is under the card.
 export function setRequestPopupInteractive(interactive: boolean): void {
   window.antumi?.requestPopupInteractive?.(interactive)
+}
+
+// From the card: an answer is being composed with an input method, so the island steps below the
+// candidate panel instead of drawing over it.
+export function setRequestPopupComposing(composing: boolean): void {
+  window.antumi?.requestPopupComposing?.(composing)
 }
 
 // Without a target, keep the main window on its current page.
@@ -515,6 +526,27 @@ export async function setCloseBehavior(behavior: CloseBehavior): Promise<CloseBe
   const found = await window.antumi?.setCloseBehavior?.(input).catch(() => null)
   const parsed = CloseBehaviorState.safeParse(found)
   return parsed.success ? parsed.data : UNSUPPORTED_CLOSE_BEHAVIOR
+}
+
+const UNSUPPORTED_LOGIN_ITEM: LoginItemState = { supported: false, enabled: false }
+
+// Whether this build has a login item to offer: the desktop app on macOS or Windows. Main still
+// reports `supported: false` when running from source.
+export function canManageLoginItem(): boolean {
+  const platform = window.antumi?.platform
+  return (platform === 'darwin' || platform === 'win32') && window.antumi?.getLoginItem !== undefined && window.antumi.setLoginItem !== undefined
+}
+
+export async function getLoginItem(): Promise<LoginItemState> {
+  const found = await window.antumi?.getLoginItem?.().catch(() => null)
+  const parsed = LoginItemState.safeParse(found)
+  return parsed.success ? parsed.data : UNSUPPORTED_LOGIN_ITEM
+}
+
+export async function setLoginItem(enabled: boolean): Promise<LoginItemState> {
+  const found = await window.antumi?.setLoginItem?.(enabled).catch(() => null)
+  const parsed = LoginItemState.safeParse(found)
+  return parsed.success ? parsed.data : UNSUPPORTED_LOGIN_ITEM
 }
 
 export async function respondCloseConfirm(response: CloseConfirmResponse): Promise<void> {

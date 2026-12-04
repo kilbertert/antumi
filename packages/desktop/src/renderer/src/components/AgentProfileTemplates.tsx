@@ -3,11 +3,11 @@ import { AGENT_PROFILE_TEMPLATES, type AgentProfileTemplate } from '../agent-pro
 import { useOccludesBrowser } from '../browser-occlusion'
 import { openConversationDraft } from '../core-store'
 import { t } from '../i18n'
-import { BookIcon, BugIcon, CloseIcon, FileChangesIcon, PlusIcon, PulseIcon, SearchIcon } from './icons'
+import { BookIcon, BugIcon, CloseIcon, DocumentIcon, FileChangesIcon, PlusIcon, PulseIcon, SearchIcon } from './icons'
 
 const ICONS = { explorer: <SearchIcon />, reviewer: <FileChangesIcon />, debugger: <BugIcon />, tester: <PulseIcon />, planner: <BookIcon /> }
 
-export function AgentProfileTemplatesDialog({ onPick, onBlank, onClose }: { onPick: (template: AgentProfileTemplate) => void; onBlank: () => void; onClose: () => void }) {
+export function AgentProfileTemplatesDialog({ onPick, onBlank, onImportMarkdown, onClose }: { onPick: (template: AgentProfileTemplate) => void; onBlank: () => void; onImportMarkdown?: () => void; onClose: () => void }) {
   useOccludesBrowser()
   const dialog = useRef<HTMLDialogElement>(null)
   const titleId = useId()
@@ -37,6 +37,7 @@ export function AgentProfileTemplatesDialog({ onPick, onBlank, onClose }: { onPi
             </button>
           </li>)}
           <li><button type="button" className="squad-card squad-card-new" onClick={() => choose(onBlank)}><span className="squad-card-plus"><PlusIcon /></span>{t('AgentTemplates.blank')}<span className="squad-card-new-hint">{t('AgentTemplates.blankHint')}</span></button></li>
+          {onImportMarkdown && <li><button type="button" className="squad-card squad-card-new" onClick={() => choose(onImportMarkdown)}><span className="squad-card-plus"><DocumentIcon /></span>{t('AgentMarkdown.importButton')}<span className="squad-card-new-hint">{t('AgentMarkdown.importCardHint')}</span></button></li>}
         </ul>
       </section>
     </div>

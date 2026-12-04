@@ -16,14 +16,9 @@ export function sourceProjects(choices: readonly ProjectChoice[]): ProjectChoice
   return [...sources.values()]
 }
 
-export function availableProjects(choices: readonly ProjectChoice[], selected: readonly string[]): {
-  sources: ProjectChoice[]
-  copies: ProjectChoice[]
-} {
-  return {
-    sources: sourceProjects(choices).filter((choice) => !selected.includes(choice.path)),
-    copies: choices.filter((choice) => choice.worktree && !selected.includes(choice.path))
-  }
+// A worktree copy is never offered itself: the project it came from stands for it.
+export function availableProjects(choices: readonly ProjectChoice[], selected: readonly string[]): ProjectChoice[] {
+  return sourceProjects(choices).filter((choice) => !selected.includes(choice.path))
 }
 
 // The project a worktree copy came from, or the path itself. Known identities skip the Git lookup.

@@ -39,6 +39,32 @@ button.chat-reference:focus-visible { outline: 2px solid var(--focus); outline-o
 .chat-reference-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-reference { display: inline; }
 .cm-reference .chat-reference { user-select: none; }
+.chat-reference-draft > .chat-reference {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  top: 0;
+}
+.chat-reference-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.chat-reference-remove > svg { width: 12px; height: 12px; }
+.chat-reference-remove:hover { background: var(--fill-2); color: var(--text); }
+.chat-reference-remove:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .chat-input-field .cm-editor { background: transparent; color: var(--text); }
 .chat-input-field .cm-editor.cm-focused { outline: none; }

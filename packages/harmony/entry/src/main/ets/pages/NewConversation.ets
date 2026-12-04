@@ -1,4 +1,7 @@
 import { common } from '@kit.AbilityKit';
+import { ComposerPickList } from '../common/ComposerPickList';
+import { commandsOf } from '../model/chat';
+import { SavedCommand, Suggestion, Trigger, agentPicks, commandPicks, expandSaved, filePicks, placeSuggestion, rankPicks, savedCommands, squadPicks, triggerAt } from '../model/mentions';
 import { Session } from '../session/session';
 import { folderName } from '../model/conversation';
 import { say } from '../model/words';
@@ -21,11 +24,17 @@ struct NewConversationPage {
   @StorageProp(PALETTE_KEY) colors: PaletteColors = currentColors();
   @StorageProp(LOCKED_KEY) locked: boolean = false;
   @State text: string = '';
+  @State caret: number = 0;
+  @State suggestions: Suggestion[] = [];
+  private inputController: TextAreaController = new TextAreaController();
+  private queryVersion: number = 0;
+  private timer: number = -1;
+  private saved: SavedCommand[] = [];
   @State projects: string[] | null = null;
   @State picked: string[] = [];
   @State agents: string[] | null = null;
   @State agentsFailed: boolean = false;
-  @State pick: StartPick = new StartPick();
+  @State @Watch('lookUp') pick: StartPick = new StartPick();
   @State worktree: boolean = false;
   // What the computer said of each project; one not answered for yet counts as git, so the choice
   // does not flicker away while it is asked.
@@ -40,6 +49,48 @@ struct NewConversationPage {
     this.session = session;
     this.loadProjects();
     this.loadAgents();
+  }
+
+  aboutToDisappear(): void {
+    ++this.queryVersion;
+    if (this.timer >= 0) clearTimeout(this.timer);
+  }
+
+  private lookUp(): void {
+    const version = ++this.queryVersion;
+    this.suggestions = [];
+    if (this.timer >= 0) clearTimeout(this.timer);
+    const session = this.session;
+    const agent = this.pick.agent;
+    const trigger = triggerAt(this.text, this.caret);
+    if (session === null || !session.draftCompletionsSupported() || agent === null || trigger === null || trigger.query.length > 200 || this.picked.length === 0) return;
+    this.timer = setTimeout(() => this.findPicks(session, agent, trigger, version), 120);
+  }
+
+  private async findPicks(session: Session, agent: string, trigger: Trigger, version: number): Promise<void> {
+    const projects = this.picked;
+    const result = await session.draftCompletions(agent, projects, this.pick.provider, this.pick.shownMode(null), trigger.kind, trigger.query);
+    if (version !== this.queryVersion || result === null) return;
+    if (trigger.kind === 'command') {
+      const saved = savedCommands(await session.savedCommands(), projects);
+      if (version !== this.queryVersion) return;
+      this.saved = saved;
+      this.suggestions = commandPicks(trigger, commandsOf(result['commands']), saved).slice(0, 30);
+    } else {
+      const targets = agentPicks(result['agents'] ?? null).concat(squadPicks(result['squads'] ?? null));
+      this.suggestions = rankPicks(targets, trigger.query).concat(filePicks(result['files'] ?? null, agent, projects[0])).slice(0, 30);
+    }
+  }
+
+  private choose(pick: Suggestion): void {
+    const trigger = triggerAt(this.text, this.caret);
+    if (trigger === null || !this.session?.draftCompletionsSupported()) return;
+    const placed = placeSuggestion(this.text, trigger, pick);
+    ++this.queryVersion;
+    this.text = placed.text;
+    this.caret = placed.caret;
+    this.suggestions = [];
+    setTimeout(() => this.inputController.caretPosition(placed.caret), 0);
   }
 
   private async loadProjects(): Promise<void> {
@@ -68,6 +119,8 @@ struct NewConversationPage {
 
   private setPicked(paths: string[]): void {
     this.picked = paths;
+    this.saved = [];
+    this.lookUp();
     for (const path of paths) {
       if (!this.git.has(path)) this.askGit(path);
     }
@@ -103,7 +156,7 @@ struct NewConversationPage {
     if (session === null || agent === null || !this.ready()) return;
     this.busy = true;
     const id = await session.startConversation({
-      agent: agent, projectPaths: this.picked, worktree: this.worktree && this.worktreeOffered(), text: this.text.trim(),
+      agent: agent, projectPaths: this.picked, worktree: this.worktree && this.worktreeOffered(), text: expandSaved(this.text, this.saved) ?? this.text.trim(),
       permissionMode: this.pick.shownMode(null), modelProvider: this.pick.provider, model: this.pick.pickedModel(), effort: this.pick.pickedEffort()
     });
     this.busy = false;
@@ -222,14 +275,23 @@ struct NewConversationPage {
         Scroll() {
           Column({ space: Space.lg }) {
             Column({ space: Space.sm }) {
-              TextArea({ text: this.text, placeholder: $r('app.string.first_message_placeholder') })
+              if (this.suggestions.length > 0) {
+                ComposerPickList({ suggestions: this.suggestions, onChoose: (pick: Suggestion) => this.choose(pick) })
+              }
+              TextArea({ text: this.text, controller: this.inputController, placeholder: $r('app.string.first_message_placeholder') })
                 .fontSize(16)
                 .fontColor(this.colors.text)
                 .backgroundColor(Color.Transparent)
                 .constraintSize({ minHeight: 96, maxHeight: 220 })
                 .defaultFocus(true)
                 .onChange((value: string) => {
+                  if (this.caret >= this.text.length) this.caret = value.length;
                   this.text = value;
+                  this.lookUp();
+                })
+                .onTextSelectionChange((start: number, end: number) => {
+                  this.caret = start === end ? end : -1;
+                  this.lookUp();
                 })
               Row({ space: Space.sm }) {
                 this.ProjectChip()

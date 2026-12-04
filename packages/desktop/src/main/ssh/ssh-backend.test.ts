@@ -86,6 +86,21 @@ describe('findSshBackendPlace', () => {
     expect(asked).toEqual(['arm64'])
   })
 
+  it.each([
+    ['dataFs=lustre', 'lustre'],
+    ['dataFs=ext4\ndatabaseFs=nfs4', 'nfs4'],
+    ['dataFs=fuse.parastor', 'fuse.parastor']
+  ])('refuses shared Antumi storage before looking for Node (%s)', async (mount, filesystem) => {
+    const { host, scripts } = ready((script) => script.includes('uname -s') ? { code: 0, stdout: `${PROBE_OK}${mount}\n` } : undefined)
+    expect(await find(host)).toEqual({ ok: false, problem: { kind: 'ssh-shared-storage', filesystem } })
+    expect(scripts).toHaveLength(1)
+  })
+
+  it('allows a data directory on a local disk', async () => {
+    const { host } = ready((script) => script.includes('uname -s') ? { code: 0, stdout: `${PROBE_OK}dataFs=xfs\ndatabaseFs=xfs\n` } : undefined)
+    expect(await find(host)).toMatchObject({ ok: true })
+  })
+
   it('says what is wrong with the connection or the server', async () => {
     const problem = async (overrides: (script: string) => Reply | undefined, archive?: (arch: string) => typeof ARCHIVE | null) => {
       const found = await find(ready(overrides).host, archive)

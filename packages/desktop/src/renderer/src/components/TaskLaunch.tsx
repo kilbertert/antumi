@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { checkStartMode, type ChatCatalog, type ChatPermissionMode, type Task, type TaskLaunchOptions } from '@antumi/protocol'
 import { resolveModel, useProviderCatalog, type ResolvedModel } from '../agent-models'
 import { updateTask, useCore, useTaskLaunchSupported } from '../core-store'
+import { providerFor } from '../model-provider-choice'
 import { ProviderPicker } from './ProviderPicker'
 import { ChatModelPicker } from './ChatPicker'
 import { effortLabel, startModes, useAgentBackend } from './ChatOptionsBar'
@@ -20,12 +21,14 @@ export type TaskLaunch = ResolvedModel & {
 // now. null when not `enabled`, when core does not keep a launch, or when there is no agent to start.
 export function useTaskLaunch(task: Task, dependencies: readonly Task[], enabled = true): TaskLaunch | null {
   const supported = useTaskLaunchSupported() && enabled
-  const activeBackend = useAgentBackend(task.agent ?? null)
+  const providers = useCore((state) => state.modelProviders)
   const provider = useCore((state) => task.conversationId && state.conversations[task.conversationId] ? state.conversations[task.conversationId]?.modelProvider ?? null : task.launch.modelProvider)
+  const activeProvider = providerFor(providers, provider, task.agent ?? null)
+  const activeBackend = useAgentBackend(task.agent ?? null, Boolean(activeProvider))
   const catalog = useProviderCatalog(task.agent, provider, supported && task.status === 'pending')
   if (!supported || !task.agent) return null
   const resolved = resolveModel(catalog, { model: task.launch.model ?? undefined, effort: task.launch.effort ?? undefined })
-  const offered = startModes(task.agent, resolved.model, activeBackend)
+  const offered = startModes(task.agent, resolved.model, activeBackend, Boolean(activeProvider))
   const wanted = task.launch.permissionMode ?? 'plan'
   // Auto depends on the model, so the task's mode stands until the catalog says otherwise.
   const takes = offered.includes(wanted) || catalog === undefined

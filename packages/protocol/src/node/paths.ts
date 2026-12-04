@@ -46,6 +46,8 @@ export type AntumiPaths = {
   agentAccountHomes: string
   // Which projects' setup and check commands the user allowed, by a hash of them.
   projectTrust: string
+  // WorkBuddy's plugins, installed by its CLI into a config folder of their own that every WorkBuddy account shares.
+  workbuddyPlugins: string
 }
 
 export function antumiPaths(home: string = antumiHome()): AntumiPaths {
@@ -70,7 +72,8 @@ export function antumiPaths(home: string = antumiHome()): AntumiPaths {
     modelProviders: path.join(home, 'model-providers.json'),
     agentAccounts: path.join(home, 'agent-accounts.json'),
     agentAccountHomes: path.join(home, 'agent-accounts'),
-    projectTrust: path.join(home, 'project-trust.json')
+    projectTrust: path.join(home, 'project-trust.json'),
+    workbuddyPlugins: path.join(home, 'workbuddy-plugins')
   }
 }
 

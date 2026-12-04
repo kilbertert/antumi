@@ -9,11 +9,11 @@ vi.hoisted(() => {
 const { availableProjects, plainProject, recentProjectChoices, sourceProject, sourceProjects } = await import('./project-choices')
 
 describe('source project suggestions', () => {
-  it('offers the source of an already selected copy, and a copy of an already selected source', () => {
+  it('offers the source of an already selected copy, and never a copy', () => {
     const copy = { path: '/worktrees/copy/magi', source: '/code/magi', worktree: true, branch: 'feature' }
-    expect(availableProjects([copy], [copy.path])).toEqual({ sources: [plainProject('/code/magi')], copies: [] })
-    expect(availableProjects([copy, plainProject('/code/magi')], ['/code/magi'])).toEqual({ sources: [], copies: [copy] })
-    expect(availableProjects([copy], [copy.path, '/code/magi'])).toEqual({ sources: [], copies: [] })
+    expect(availableProjects([copy], [copy.path])).toEqual([plainProject('/code/magi')])
+    expect(availableProjects([copy, plainProject('/code/magi')], ['/code/magi'])).toEqual([])
+    expect(availableProjects([copy], [copy.path, '/code/magi'])).toEqual([])
   })
   it('offers the source once when recent entries include multiple copies, keeping recency', () => {
     const copies = [
@@ -54,7 +54,7 @@ describe('progressive project choices', () => {
     reply(0, { paths: [source.path, copy.path], choices: [source, copy] })
     await vi.waitFor(() => expect(sent).toHaveLength(2))
     expect(publish).toHaveBeenCalledWith([source, copy])
-    expect(availableProjects(publish.mock.calls[0]![0], []).sources).toEqual([source])
+    expect(availableProjects(publish.mock.calls[0]![0], [])).toEqual([source])
     expect(settled).toBe(false)
     expect(sent[1]).toMatchObject({ method: 'projects.describe', params: { paths: [copy.path] } })
     reply(1, [{ ...copy, branch: 'new' }])
@@ -70,7 +70,7 @@ describe('progressive project choices', () => {
     expect(publish).toHaveBeenCalledWith([])
     const copy = { path: '/unknown/copy', source: '/code/app', worktree: true, branch: 'feature' }
     reply(1, [copy])
-    expect(availableProjects(await loading, []).sources).toEqual([plainProject('/code/app')])
+    expect(availableProjects(await loading, [])).toEqual([plainProject('/code/app')])
   })
 
   it('shares an outstanding copy inspection across repeated openings', async () => {

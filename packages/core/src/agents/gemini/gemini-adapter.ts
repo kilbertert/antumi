@@ -6,7 +6,7 @@ import { AcpDriver } from '../acp/acp-driver'
 import { clearMcpReadyFile, mcpReadyFile, mcpReadyWithin, mcpServerReporting } from '../mcp-ready-file'
 import { Rejection } from '../../rejection'
 import { geminiDialect } from './gemini-dialect'
-import { detectGemini, geminiCatalog, geminiInstallation, geminiSignedIn, requireGemini } from './gemini-cli'
+import { detectGemini, geminiAuthEnv, geminiCatalog, geminiInstallation, geminiSignedIn, requireGemini } from './gemini-cli'
 import { readGeminiUsage } from './gemini-usage'
 
 const readyFile = (stage: Parameters<typeof mcpReadyFile>[0]) => mcpReadyFile(stage, 'gemini')
@@ -37,9 +37,10 @@ export const gemini: AgentAdapter = {
     },
     prepare: async (stage) => {
       const command = await requireGemini()
-      if (!await geminiSignedIn()) throw new Rejection('gemini-sign-in-required', '请先在终端运行 gemini 登录 Google 账号，或设置 GEMINI_API_KEY')
+      const env = await geminiAuthEnv()
+      if (!env) throw new Rejection('gemini-sign-in-required', '请先在终端运行 gemini 登录 Google 账号，或设置 GEMINI_API_KEY')
       await clearMcpReadyFile(readyFile(stage))
-      return { command }
+      return { command, env }
     },
     ready: async (stage) => {
       if (!await mcpReadyWithin(readyFile(stage), 15_000)) throw new Rejection('gemini-mcp-unavailable', 'Gemini CLI 未能加载 Antumi MCP，请检查 Node.js 和 Gemini 配置后重试')

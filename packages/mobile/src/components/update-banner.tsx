@@ -1,11 +1,12 @@
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { Download, X } from 'lucide-react-native'
+import { apkUpdatesAvailable, openApkUpdate } from '../apk-update'
 import { t } from '../i18n'
 import { radius, space, type, useTheme } from '../theme'
 import { dismissUpdate, useUpdate } from '../updates'
 import { tap } from './ui'
 
-// A newer version, on the pages the app opens on, until it is downloaded or closed for it.
+// A newer version on the pages the app opens on, until it is dismissed or installed.
 export function UpdateBanner() {
   const theme = useTheme()
   const found = useUpdate((s) => s.found)
@@ -13,10 +14,10 @@ export function UpdateBanner() {
   if (!found || found.version === dismissed) return null
   return (
     <View style={[styles.banner, { backgroundColor: theme.accentSoft }]} accessibilityLiveRegion="polite">
-      <Pressable accessibilityRole="link" onPress={() => { tap(); void Linking.openURL(found.url) }} style={styles.body}>
+      <Pressable accessibilityRole={apkUpdatesAvailable ? 'button' : 'link'} onPress={() => { tap(); openApkUpdate(found) }} style={styles.body}>
         <Download size={18} color={theme.accent} strokeWidth={2} />
         <Text style={[type.secondary, styles.text, { color: theme.text }]} numberOfLines={1}>{t('updateAvailable', { version: found.version })}</Text>
-        <Text style={[type.secondary, styles.action, { color: theme.accent }]}>{t('download')}</Text>
+        <Text style={[type.secondary, styles.action, { color: theme.accent }]}>{t(apkUpdatesAvailable ? 'updateNow' : 'download')}</Text>
       </Pressable>
       <Pressable accessibilityLabel={t('close')} hitSlop={8} onPress={() => dismissUpdate(found.version)} style={styles.close}>
         <X size={16} color={theme.textMuted} />

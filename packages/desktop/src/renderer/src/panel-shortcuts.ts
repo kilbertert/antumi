@@ -6,7 +6,7 @@ import type { PanelKind } from '../../shared/panel-window'
 import { focusSplitPane, openSearch, setNewTaskOpen, toggleSplit, toggleBrowserPanel, toggleFilesPanel, toggleGitPanel, toggleTerminalPanel, setSettingsOpen, useCore } from './core-store'
 import { toggleSidebar } from './components/WindowBrand'
 import { usePreferences } from './preferences'
-import { isShortcut, recordingShortcut, useShortcutLabel } from './keyboard-shortcuts'
+import { isShortcut, recordingShortcut, SHORTCUT_PLATFORM, useShortcutLabel } from './keyboard-shortcuts'
 
 export { SHORTCUT_PLATFORM } from './keyboard-shortcuts'
 
@@ -49,9 +49,9 @@ function browserKey(addressFocused?: boolean): void {
 
 function runAppShortcut(action: ShortcutAction, addressFocused?: boolean): boolean {
   const state = useCore.getState()
-  if (action === 'toggle-sidebar') { toggleSidebar(); return true }
   if (action === 'open-settings') { setSettingsOpen(!state.settingsOpen); return true }
   if (state.settingsOpen) return false
+  if (action === 'toggle-sidebar') { toggleSidebar(); return true }
   if (action === 'toggle-files') toggleFilesPanel()
   else if (action === 'toggle-terminal') void toggleTerminalPanel()
   else if (action === 'toggle-browser') browserKey(addressFocused)
@@ -68,15 +68,46 @@ export function runForwardedShortcut(action: ShortcutAction, addressFocused: boo
   runAppShortcut(action, addressFocused)
 }
 
-// A dialog or menu on screen takes the keys: no app shortcut runs under it.
-function overlayOpen(): boolean {
-  return typeof document !== 'undefined' && [...document.querySelectorAll('dialog[open], [role="dialog"], [role="menu"]')].some((element) => element.getClientRects().length > 0)
+// Modal dialogs and menus take the keys: non-modal floating boxes (selection quote, usage card) do not.
+export const MODAL_OVERLAY_SELECTOR = 'dialog[open], [role="dialog"]:not([data-non-modal]), [role="menu"]'
+
+export function modalOverlayOpen(): boolean {
+  return typeof document !== 'undefined' && [...document.querySelectorAll(MODAL_OVERLAY_SELECTOR)].some((element) => element.getClientRects().length > 0)
+}
+
+const NON_TEXT_INPUTS = new Set(['checkbox', 'radio', 'range', 'button', 'submit', 'reset'])
+
+function isEditableField(target: Element): boolean {
+  if (target.closest('textarea, select, [contenteditable="true"]')) return true
+  const input = target.closest('input')
+  if (!input) return false
+  return !NON_TEXT_INPUTS.has(input.getAttribute('type')?.toLowerCase() ?? '')
+}
+
+// Esc closes settings only when no modal, menu or focused text field inside it takes Esc first.
+export function closesSettings(event: Pick<KeyboardEvent, 'defaultPrevented' | 'target'>): boolean {
+  const s = useCore.getState()
+  if (event.defaultPrevented || !s.settingsOpen || s.newTaskOpen) return false
+  const target = event.target
+  const blocked = typeof Element !== 'undefined' && target instanceof Element
+    && (isEditableField(target) || target.closest(MODAL_OVERLAY_SELECTOR) !== null)
+  return !blocked && !modalOverlayOpen()
+}
+
+// A visible reply selection owns ⌘L / Ctrl+L to quote the passage rather than opening the browser.
+export function replyQuoteOwns(input: ShortcutInput): boolean {
+  const mac = SHORTCUT_PLATFORM === 'darwin'
+  const chord = input.key.toLowerCase() === 'l'
+    && (mac ? input.metaKey && !input.ctrlKey : input.ctrlKey && !input.metaKey)
+    && !input.altKey && !input.shiftKey
+  if (!chord || typeof document === 'undefined') return false
+  return [...document.querySelectorAll('[data-quote-chord]')].some((element) => element.getClientRects().length > 0)
 }
 
 // A chord pressed where the window cannot hear it, inside a plugin page's frame: the app shortcut it
 // matches runs as if pressed here. False when it matches none.
 export function runShortcutChord(input: ShortcutInput): boolean {
-  if (recordingShortcut() || overlayOpen()) return false
+  if (recordingShortcut() || modalOverlayOpen() || replyQuoteOwns(input)) return false
   const action = ShortcutAction.options.find((candidate) => SHORTCUTS[candidate].scope === 'app' && isShortcut(candidate, input))
   return action ? runAppShortcut(action) : false
 }
@@ -85,7 +116,7 @@ export function usePanelWindowShortcuts(kind: PanelKind): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (recordingShortcut()) return
-      if (overlayOpen()) return
+      if (modalOverlayOpen()) return
       const action = ShortcutAction.options.find((candidate) => SHORTCUTS[candidate].scope === 'app' && isShortcut(candidate, event))
       if (!action || event.repeat) return
       const terminal = event.target instanceof Element && event.target.closest('.xterm') !== null
@@ -109,7 +140,7 @@ export function usePanelShortcuts(): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (recordingShortcut()) return
-      if (overlayOpen()) return
+      if (modalOverlayOpen() || replyQuoteOwns(event)) return
       const action = ShortcutAction.options.find((candidate) => SHORTCUTS[candidate].scope === 'app' && isShortcut(candidate, event))
       if (!action) return
       const terminal = event.target instanceof Element && event.target.closest('.xterm') !== null

@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { z } from 'zod'
-import type { PullRequestCheck, PullRequestComment, PullRequestFailure, PullRequestMergeMethod, PullRequestProblem, PullRequestRepo, PullRequestReview } from '@antumi/protocol'
+import type { PullRequestCheck, PullRequestComment, PullRequestMergeMethod, PullRequestRepo, PullRequestReview } from '@antumi/protocol'
 import { planLaunch } from '@antumi/protocol/node'
+import { HostError, isoTime as at, pullRequestProblem, readTail, type HostPull, type PullRequestHost } from './pull-request-host'
 import type { SourceService } from './source-service'
 
 const execFileAsync = promisify(execFile)
@@ -20,38 +21,9 @@ const PAGE = 100
 const LOG_LINES = 150
 const MAX_LOG_BYTES = 256 * 1024
 
-// What GitHub refused or failed, in terms every client can explain.
-export class GitHubError extends Error {
-  constructor(
-    readonly code: PullRequestFailure,
-    message: string
-  ) {
-    super(message)
-    this.name = 'GitHubError'
-  }
-}
-
-export function pullRequestProblem(error: unknown): PullRequestProblem {
-  if (error instanceof GitHubError) return { code: error.code, message: error.message }
-  return { code: 'request-failed', message: error instanceof Error ? error.message : String(error) }
-}
-
-// A pull request as the host has it, reduced to what core keeps. headOwner is null when the fork
-// it came from is gone.
-export type GitHubPull = {
-  number: number
-  url: string
-  state: 'open' | 'merged' | 'closed'
-  draft: boolean
-  title: string
-  headSha: string
-  headRef: string
-  headOwner: string | null
-  base: string
-  mergeable: 'mergeable' | 'conflicting' | 'unknown'
-  mergedAt: number | null
-  updatedAt: number
-}
+// Kept under their GitHub names for the callers that have them.
+export { HostError as GitHubError, pullRequestProblem }
+export type GitHubPull = HostPull
 
 // An account the GitHub CLI is signed in to; login is null when gh is too old to say.
 export type GhAccount = { login: string | null; token: string }
@@ -104,12 +76,7 @@ export function failureDetail(text: string): string {
   }
 }
 
-const at = (iso: string | null | undefined): number | null => {
-  const ms = iso ? Date.parse(iso) : NaN
-  return Number.isNaN(ms) ? null : ms
-}
-
-export function pullOf(data: z.infer<typeof Pull>): GitHubPull {
+export function pullOf(data: z.infer<typeof Pull>): HostPull {
   return {
     number: data.number,
     url: data.html_url,
@@ -148,9 +115,12 @@ async function ghRun(args: string[], signal: AbortSignal): Promise<string | null
   try {
     const env = { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' }
     const launch = planLaunch('gh', args, process.cwd(), env)
-    const { stdout } = await execFileAsync(launch.file, launch.args, {
+    const pending = execFileAsync(launch.file, launch.args, {
       env: launch.env, encoding: 'utf8', windowsHide: true, timeout: 5_000, maxBuffer: 64 * 1024, signal
     })
+    // Read-only probes have no input. Some Windows launchers wait for EOF before exiting.
+    pending.child.stdin?.end()
+    const { stdout } = await pending
     return stdout.trim() || null
   } catch {
     return null
@@ -160,7 +130,7 @@ async function ghRun(args: string[], signal: AbortSignal): Promise<string | null
 // Every account gh is signed in to on github.com, the active one first, each with its token: a
 // person often has a work and a personal one, and a repo may take only one of them. A gh too old
 // to list them gives the active account's token alone.
-async function ghAccounts(signal: AbortSignal): Promise<GhAccount[]> {
+export async function ghAccounts(signal: AbortSignal): Promise<GhAccount[]> {
   const status = GhStatus.safeParse(JSON.parse(await ghRun(['auth', 'status', '--hostname', 'github.com', '--json', 'hosts'], signal) ?? 'null'))
   const logins = status.success
     ? (status.data.hosts['github.com'] ?? []).filter((entry) => !entry.state || entry.state === 'success').sort((a, b) => Number(b.active ?? false) - Number(a.active ?? false)).map((entry) => entry.login)
@@ -182,7 +152,7 @@ async function ghAccounts(signal: AbortSignal): Promise<GhAccount[]> {
 // a personal repo is never written to as a work account that can only read it. Every request is
 // pinned to api.github.com, follows no redirect, and gives up after TIMEOUT_MS; tokens never leave
 // this class.
-export class GitHubClient {
+export class GitHubClient implements PullRequestHost {
   private readonly readGhAccounts: NonNullable<Dependencies['ghAccounts']>
   private readonly fetch: typeof fetch
   private readonly now: () => number
@@ -212,22 +182,23 @@ export class GitHubClient {
     return (await this.choose(repo)).defaultBranch
   }
 
-  async pull(repo: PullRequestRepo, number: number): Promise<GitHubPull> {
+  async pull(repo: PullRequestRepo, number: number): Promise<HostPull> {
     return pullOf(Pull.parse(await this.call(repo, 'GET', `/repos/${repo.owner}/${repo.name}/pulls/${number}`)))
   }
 
   // Every pull request whose head is the branch in this repo (not a fork's), open or not, newest first.
-  async pullsByHead(repo: PullRequestRepo, branch: string): Promise<GitHubPull[]> {
+  async pullsByHead(repo: PullRequestRepo, branch: string): Promise<HostPull[]> {
     const query = new URLSearchParams({ head: `${repo.owner}:${branch}`, state: 'all', sort: 'updated', direction: 'desc', per_page: '10' })
     return z.array(Pull).parse(await this.call(repo, 'GET', `/repos/${repo.owner}/${repo.name}/pulls?${query}`)).map(pullOf)
   }
 
-  async createPull(repo: PullRequestRepo, fields: { title: string; body: string; head: string; base: string; draft: boolean }): Promise<GitHubPull> {
+  async createPull(repo: PullRequestRepo, fields: { title: string; body: string; head: string; base: string; draft: boolean }): Promise<HostPull> {
     return pullOf(Pull.parse(await this.call(repo, 'POST', `/repos/${repo.owner}/${repo.name}/pulls`, fields)))
   }
 
   // Check runs and the older commit statuses on a commit, as one list.
-  async checks(repo: PullRequestRepo, sha: string): Promise<PullRequestCheck[]> {
+  async checks(repo: PullRequestRepo, pull: string | Pick<HostPull, 'headSha'>): Promise<PullRequestCheck[]> {
+    const sha = typeof pull === 'string' ? pull : pull.headSha
     const path = `/repos/${repo.owner}/${repo.name}/commits/${sha}`
     const [runs, statuses] = await Promise.all([
       this.call(repo, 'GET', `${path}/check-runs?per_page=${PAGE}`).then((data) => CheckRuns.parse(data).check_runs),
@@ -329,7 +300,7 @@ export class GitHubClient {
 
   private async chooseInner(repo: PullRequestRepo): Promise<{ credential: Credential; defaultBranch: string }> {
     const list = await this.resolve()
-    if (list.length === 0) throw new GitHubError('auth-failed', '这台电脑上没有 GitHub 凭据：登录 gh，或在 设置 → 集成 → GitHub 登录。')
+    if (list.length === 0) throw new HostError('auth-failed', '这台电脑上没有 GitHub 凭据：登录 gh，或在 设置 → 集成 → GitHub 登录。')
     const owner = repo.owner.toLowerCase()
     const ordered = [...list].sort((a, b) => Number(b.login?.toLowerCase() === owner) - Number(a.login?.toLowerCase() === owner))
     let readable: { credential: Credential; defaultBranch: string } | null = null
@@ -342,12 +313,12 @@ export class GitHubClient {
         readable ??= found
       } catch (error) {
         // Out of calls is no answer about access: say so rather than settle for another account.
-        if (error instanceof GitHubError && error.code === 'rate-limited') throw error
+        if (error instanceof HostError && error.code === 'rate-limited') throw error
         failure ??= error
       }
     }
     if (readable) return this.keepChoice(repo, readable)
-    throw failure ?? new GitHubError('not-found', 'GitHub 上没有这个仓库，或凭据看不到它。')
+    throw failure ?? new HostError('not-found', 'GitHub 上没有这个仓库，或凭据看不到它。')
   }
 
   private keepChoice(repo: PullRequestRepo, found: { credential: Credential; defaultBranch: string }): { credential: Credential; defaultBranch: string } {
@@ -362,14 +333,14 @@ export class GitHubClient {
     try {
       return await this.json(credential, method, path, body)
     } catch (error) {
-      if (error instanceof GitHubError && error.code === 'auth-failed') this.chosen.delete(repoKey(repo))
+      if (error instanceof HostError && error.code === 'auth-failed') this.chosen.delete(repoKey(repo))
       throw error
     }
   }
 
   private async json(credential: Credential, method: Method, path: string, body?: unknown): Promise<unknown> {
     const limited = this.limitedUntil.get(credential.token) ?? 0
-    if (this.now() < limited) throw new GitHubError('rate-limited', `GitHub 的请求额度用完了，${new Date(limited).toLocaleTimeString()} 后恢复。`)
+    if (this.now() < limited) throw new HostError('rate-limited', `GitHub 的请求额度用完了，${new Date(limited).toLocaleTimeString()} 后恢复。`)
     let response: Response
     try {
       response = await this.fetch(`${API}${path}`, {
@@ -378,7 +349,7 @@ export class GitHubClient {
         ...(body === undefined ? {} : { body: JSON.stringify(body) })
       })
     } catch (error) {
-      throw new GitHubError('request-failed', error instanceof Error ? error.message : String(error))
+      throw new HostError('request-failed', error instanceof Error ? error.message : String(error))
     }
     this.noteRateLimit(credential, response)
     if (response.ok) return response.status === 204 ? null : await response.json()
@@ -397,20 +368,20 @@ export class GitHubClient {
     if (Number.isFinite(remaining) && response.headers.has('x-ratelimit-remaining') && remaining < RATE_LIMIT_FLOOR && reset > 0) this.limit(credential, reset * 1000)
   }
 
-  private failure(credential: Credential, response: Response, detail: string): GitHubError {
+  private failure(credential: Credential, response: Response, detail: string): HostError {
     const { status } = response
     if (status === 401) {
       this.credentials = null
-      return new GitHubError('auth-failed', detail || 'GitHub 不认这个凭据，请重新登录。')
+      return new HostError('auth-failed', detail || 'GitHub 不认这个凭据，请重新登录。')
     }
     if (status === 429 || (status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || /rate limit/i.test(detail)))) {
       const retry = Number(response.headers.get('retry-after'))
       if (retry > 0) this.limit(credential, this.now() + retry * 1000)
-      return new GitHubError('rate-limited', detail || 'GitHub 的请求额度用完了，稍后再试。')
+      return new HostError('rate-limited', detail || 'GitHub 的请求额度用完了，稍后再试。')
     }
-    if (status === 403) return new GitHubError('forbidden', detail ? `GitHub 拒绝了：${detail}` : 'GitHub 拒绝了：这个凭据没有这个仓库 Pull requests 的权限。')
-    if (status === 404) return new GitHubError('not-found', detail || 'GitHub 上没有这个仓库，或凭据看不到它。')
-    return new GitHubError('request-failed', detail ? `GitHub 返回 ${status}：${detail}` : `GitHub 返回 ${status}。`)
+    if (status === 403) return new HostError('forbidden', detail ? `GitHub 拒绝了：${detail}` : 'GitHub 拒绝了：这个凭据没有这个仓库 Pull requests 的权限。')
+    if (status === 404) return new HostError('not-found', detail || 'GitHub 上没有这个仓库，或凭据看不到它。')
+    return new HostError('request-failed', detail ? `GitHub 返回 ${status}：${detail}` : `GitHub 返回 ${status}。`)
   }
 }
 
@@ -427,23 +398,6 @@ function logLocation(response: Response): string | null {
   } catch {
     return null
   }
-}
-
-// The last `max` bytes of a stream, so a huge log is never held whole.
-async function readTail(body: ReadableStream<Uint8Array>, max: number): Promise<string> {
-  const reader = body.getReader()
-  let chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    chunks.push(value)
-    size += value.byteLength
-    while (size - (chunks[0]?.byteLength ?? 0) >= max && chunks.length > 1) size -= chunks.shift()?.byteLength ?? 0
-  }
-  const bytes = Buffer.concat(chunks)
-  chunks = []
-  return bytes.subarray(Math.max(0, bytes.byteLength - max)).toString('utf8')
 }
 
 // The lines as a person reads them: no timestamps GitHub puts in front, no terminal colours. A

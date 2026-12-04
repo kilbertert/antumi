@@ -1,6 +1,6 @@
 import { execFile, fork, type ChildProcess } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { homedir, hostname, networkInterfaces } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,6 +25,7 @@ import {
   type MobileFailurePush,
   type WorkFailureNotice,
   type TaskReviewNotice,
+  quotaAlertText, quotaTarget, type QuotaAlert, type MobileQuotaPush,
   type MobileTaskReviewPush,
   type MobileStatus
 } from '@antumi/protocol'
@@ -35,6 +36,7 @@ import { bridgeInstallScript, readBridgeBundle } from './bridge-install'
 import { MobileBridgeSettings } from './mobile-bridge'
 import { MobileRelay, type RelayDeps } from './mobile-relay'
 import type { MobileSettings, MobileStore } from './mobile-store'
+import { projectLocation } from './conversation-files'
 import { Rejection } from './rejection'
 import { encryptWebPush, generateVapidKey, vapidAuthorization, vapidKeyFromJwk, type VapidKey } from './web-push'
 import { harmonyNotifyId, type HarmonyNotice, type HarmonyPushSender } from './harmony-push'
@@ -108,6 +110,14 @@ export type MobileServiceOptions = {
   relay?: Partial<RelayDeps>
 }
 
+async function projectDirectory(folder: string): Promise<string> {
+  if (path.isAbsolute(folder)) {
+    const dir = await realpath(folder).catch(() => null)
+    if (dir && (await stat(dir).catch(() => null))?.isDirectory()) return dir
+  }
+  throw new Rejection('mobile-folder-unavailable', '目录不存在或无法读取')
+}
+
 export class MobileService {
   private settings: MobileSettings
   private state: MobileGatewayState = 'off'
@@ -165,6 +175,7 @@ export class MobileService {
       pairing,
       devices: this.store.devices().map(({ publicKey: _key, ...device }) => ({ ...device, online: online.has(device.id), push: device.id in this.settings.subscriptions })),
       pushUrl: this.settings.pushUrl,
+      projectRoot: this.settings.projectRoot,
       extraHosts: this.settings.extraHosts,
       relay: this.relay.status(),
       bridge: this.bridge.status()
@@ -190,6 +201,33 @@ export class MobileService {
   setPushUrl(url: string | null): MobileStatus {
     this.save({ ...this.settings, pushUrl: url })
     return this.notify()
+  }
+
+  async setProjectRoot(folder: string | null): Promise<MobileStatus> {
+    const projectRoot = folder === null ? null : await projectDirectory(folder)
+    this.save({ ...this.settings, projectRoot })
+    return this.notify()
+  }
+
+  async sharedProject(folder?: string): Promise<string> {
+    const root = this.settings.projectRoot
+    const requested = folder ?? root
+    if (!root || !requested || !path.isAbsolute(requested) || !projectLocation(requested, [root]).root) {
+      throw new Rejection('mobile-folder-not-shared', '请在电脑的「设置 → 手机」选择允许访问的项目目录')
+    }
+    const resolved = await projectDirectory(requested)
+    if (!projectLocation(resolved, [root]).root) throw new Rejection('mobile-folder-not-shared', '目录不在电脑允许访问的范围内')
+    return resolved
+  }
+
+  async projectFolders(folder?: string) {
+    const dir = await this.sharedProject(folder)
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => {
+      throw new Rejection('mobile-folder-unavailable', '目录不存在或无法读取')
+    })
+    const folders = entries.filter((entry) => entry.isDirectory() && entry.name !== '.git')
+      .map((entry) => path.join(dir, entry.name)).sort((a, b) => a.localeCompare(b))
+    return { path: dir, folders }
   }
 
   setExtraHosts(hosts: readonly string[]): MobileStatus {
@@ -378,6 +416,16 @@ export class MobileService {
     }
   }
 
+  pushQuota(alert: QuotaAlert): void {
+    if (!this.key || !this.rememberNotice(alert.id)) return
+    const c = base64Url.encode(this.key.publicKey)
+    for (const [deviceId, subscription] of Object.entries(this.settings.subscriptions)) {
+      if (!('endpoint' in subscription) || subscription.quotaPairedAt === undefined || !this.store.device(deviceId)) continue
+      void this.webPush(deviceId, subscription, { v: 4, c, id: quotaTarget(alert), eventId: alert.id, pairedAt: subscription.quotaPairedAt,
+        title: alert.subject, zh: quotaAlertText(alert, true).body, en: quotaAlertText(alert, false).body })
+    }
+  }
+
   pushTaskReview(notice: TaskReviewNotice): void {
     if (!this.key || !this.rememberNotice(notice.id)) return
     const c = base64Url.encode(this.key.publicKey)
@@ -478,7 +526,7 @@ export class MobileService {
     }
   }
 
-  private async webPush(deviceId: string, subscription: MobileWebPushSubscription, payload: MobilePushPayload | MobileFailurePush | MobileTaskReviewPush): Promise<void> {
+  private async webPush(deviceId: string, subscription: MobileWebPushSubscription, payload: MobilePushPayload | MobileFailurePush | MobileTaskReviewPush | MobileQuotaPush): Promise<void> {
     try {
       const vapid = await this.loadVapid()
       const body = encryptWebPush(new TextEncoder().encode(JSON.stringify(payload)), subscription.p256dh, subscription.auth)

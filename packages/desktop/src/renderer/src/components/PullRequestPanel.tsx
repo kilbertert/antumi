@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { PULL_REQUEST_MERGE_METHODS, type PullRequestCheck, type PullRequestComment, type PullRequestLink, type PullRequestMergeMethod, type PullRequestReview, type Task } from '@antumi/protocol'
+import { mergeMethodsFor, type PullRequestCheck, type PullRequestComment, type PullRequestLink, type PullRequestMergeMethod, type PullRequestReview, type Task } from '@antumi/protocol'
 import { askConfirm } from '../confirm-dialog'
 import { timeAgo } from '../conversation-state'
 import { perform, useCore } from '../core-store'
@@ -54,7 +54,7 @@ function LinkSection({ task, link, named }: { task: Task; link: PullRequestLink;
     if (done) (kind === 'checks' ? setChosenChecks : setChosenReviews)(new Set())
   }
   return (
-    <section className="pr-panel-link" aria-label={`#${link.number}`}>
+    <section className="pr-panel-link" aria-label={`${link.repo.host === 'gitlab' ? '!' : '#'}${link.number}`}>
       <header className="pr-panel-head">
         {named && <span className="pr-panel-project">{projectName(link.repoPath)}</span>}
         <PullRequestChip link={link} />
@@ -69,7 +69,7 @@ function LinkSection({ task, link, named }: { task: Task; link: PullRequestLink;
         {link.refreshing ? t('PullRequest.refreshing') : link.fetchedAt ? t('PullRequest.fetchedAt', { time: timeAgo(link.fetchedAt, Date.now()) }) : null}
         {!link.refreshing && <>{' '}<button type="button" className="link-button" onClick={() => void refreshPullRequests(task.id)}>{t('PullRequest.refreshNow')}</button></>}
       </p>
-      {link.problem && <p className="pr-panel-problem" role="alert">{pullRequestProblemText(link.problem)}</p>}
+      {link.problem && <p className="pr-panel-problem" role="alert">{pullRequestProblemText(link.problem, link.repo.host)}</p>}
       {status?.state === 'open' && <PushRow task={task} link={link} />}
       {status && status.state === 'open' && !status.draft && <MergeRow task={task} link={link} />}
 
@@ -145,7 +145,7 @@ function PushRow({ task, link }: { task: Task; link: PullRequestLink }) {
   }
   return (
     <div className="pr-push-row">
-      <span className="pr-push-note">{t('PullRequest.unpushed', { count: ahead.count })}</span>
+      <span className="pr-push-note">{link.repo.host === 'gitlab' ? t('PullRequest.unpushedMr', { count: ahead.count }) : t('PullRequest.unpushed', { count: ahead.count })}</span>
       <button type="button" className="button" disabled={busy} onClick={() => void push()}>{busy ? t('PullRequest.pushing') : t('PullRequest.push')}</button>
     </div>
   )
@@ -157,27 +157,29 @@ const METHOD_LABEL: Record<PullRequestMergeMethod, () => string> = {
   rebase: () => t('PullRequest.mergeMethod.rebase')
 }
 
-// Merging on the host, by the method chosen, squash first. What the host would refuse is said
+// Merging on the host, by the method chosen from those it has (protocol's mergeMethodsFor), squash first. What the host would refuse is said
 // beside the button rather than found out by pressing it; the host still has the last word.
 function MergeRow({ task, link }: { task: Task; link: PullRequestLink }) {
   const [method, setMethod] = useState<PullRequestMergeMethod>('squash')
   const [busy, setBusy] = useState(false)
   const status = link.status
+  const methods = mergeMethodsFor(link.repo.host)
   if (!status) return null
   const reason = status.mergeable === 'conflicting' ? t('PullRequest.mergeable.conflicting', { base: link.base })
     : checksSummary(status) === 'failure' ? t('PullRequest.checks.failure')
     : status.reviews.some((review) => review.state === 'changes_requested') ? t('PullRequest.review.changesRequested')
     : null
   const merge = async () => {
-    if (!(await askConfirm({ message: t('PullRequest.mergeConfirm', { number: link.number, base: link.base, method: METHOD_LABEL[method]() }), confirm: t('PullRequest.merge') }))) return
+    const values = { number: link.number, base: link.base, method: METHOD_LABEL[method]() }
+    if (!(await askConfirm({ message: link.repo.host === 'gitlab' ? t('PullRequest.mergeConfirmMr', values) : t('PullRequest.mergeConfirm', values), confirm: t('PullRequest.merge') }))) return
     setBusy(true)
     await perform((rpc) => rpc.call('pullRequests.merge', { taskId: task.id, repoPath: link.repoPath, method, expectedHeadSha: status.headSha }))
     setBusy(false)
   }
   return (
     <div className="pr-merge-row">
-      <select className="input pr-merge-method" aria-label={t('PullRequest.mergeMethodLabel')} value={method} onChange={(event) => setMethod(PULL_REQUEST_MERGE_METHODS.find((each) => each === event.target.value) ?? 'squash')}>
-        {PULL_REQUEST_MERGE_METHODS.map((each) => <option key={each} value={each}>{METHOD_LABEL[each]()}</option>)}
+      <select className="input pr-merge-method" aria-label={t('PullRequest.mergeMethodLabel')} value={method} onChange={(event) => setMethod(methods.find((each) => each === event.target.value) ?? 'squash')}>
+        {methods.map((each) => <option key={each} value={each}>{METHOD_LABEL[each]()}</option>)}
       </select>
       <button type="button" className="button primary" disabled={busy || link.refreshing} data-tooltip={reason ?? undefined} onClick={() => void merge()}>{busy ? t('PullRequest.merging') : t('PullRequest.merge')}</button>
       {reason && <span className="pr-merge-reason muted">{reason}</span>}

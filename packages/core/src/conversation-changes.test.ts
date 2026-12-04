@@ -63,8 +63,14 @@ describe('conversation changes', () => {
     const fresh = path.join(root, 'fresh')
     execFileSync('git', ['init', '-q', fresh])
     writeFileSync(path.join(fresh, 'first.txt'), 'first\n')
-    expect((await folderChanges(fresh, null)).files).toMatchObject([{ path: 'first.txt', kind: 'untracked' }])
+    writeFileSync(path.join(fresh, 'staged.txt'), 'a\nb\n')
+    execFileSync('git', ['-C', fresh, 'add', 'staged.txt'])
+    expect((await folderChanges(fresh, null)).files).toEqual([
+      { path: 'first.txt', oldPath: null, kind: 'untracked', additions: null, deletions: null },
+      { path: 'staged.txt', oldPath: null, kind: 'added', additions: 2, deletions: 0 }
+    ])
     expect((await folderDiff(fresh, 'first.txt')).diff).toContain('+first')
+    expect((await folderDiff(fresh, 'staged.txt')).diff).toContain('+a')
   })
 
   it('diffs only files with an uncommitted change', async () => {

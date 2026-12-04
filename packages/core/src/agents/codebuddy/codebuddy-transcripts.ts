@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { clip } from '../../chat-items'
+import { withoutStartNote } from '../../agent-prompt'
 import { fileTranscriptSource, type FileTranscriptParser } from '../../file-transcript-source'
 import { TranscriptBuilder, transcriptImages } from '../../transcript-builder'
 import { array, json, object, string, timestamp } from '../../transcript-values'
@@ -25,9 +26,21 @@ const IMAGE_PATH_NOTE = /^\s*<image_local_path>[\s\S]*<\/image_local_path>\s*$/
 const PLACEHOLDER_TITLE = /^(\(No content\)|\/compact)$/
 const BLOB_EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/bmp': 'bmp', 'image/tiff': 'tiff' }
 
+// The WorkBuddy app wraps each prompt: blocks of context it adds (<system-reminder data-role="…">: the machine, the identity files,
+// the mode, the time), then the user's own words in <user_query>. Those words are the prompt; a prompt that is context alone has none.
+const REMINDER = /<system-reminder data-role="[^"]*">[\s\S]*?<\/system-reminder>\s*/g
+const QUERY = /<user_query>([\s\S]*?)<\/user_query>/g
+function unwrapped(text: string): string {
+  const queries = [...text.matchAll(QUERY)].map((match) => match[1]!.trim())
+  if (queries.length) return withoutStartNote(queries.join('\n\n'))
+  // Context blocks with nothing of the user's around them; text with no block at all is the user's as it is.
+  const rest = text.replace(REMINDER, '')
+  return rest !== text && rest.trim() === '' ? '' : withoutStartNote(text)
+}
+
 // What the user typed: a prompt command as its invocation, not the prompt it expands to.
 function promptText(content: unknown): string {
-  const text = array(content).map(object).filter((part) => part.type === 'input_text' && !IMAGE_PATH_NOTE.test(string(part.text))).map((part) => string(part.text)).join('')
+  const text = unwrapped(array(content).map(object).filter((part) => part.type === 'input_text' && !IMAGE_PATH_NOTE.test(string(part.text))).map((part) => string(part.text)).join(''))
   if (!COMMAND.test(text)) return text
   const name = COMMAND_NAME.exec(text)?.[1]?.trim()
   return name ? `/${name} ${COMMAND_ARGS.exec(text)?.[1]?.trim() ?? ''}`.trim() : text
@@ -77,6 +90,7 @@ export function codebuddyTranscripts(home: () => string = () => codebuddyHome())
       if (type === 'message' && row.role === 'user') {
         // What it put in the user's place: a background task's report, a reminder.
         if (object(row.providerData).isMeta === true) continue
+        // The app's context alone, no words of the user's (a mode switch), comes out empty, which the builder leaves out.
         builder.user(id, promptText(row.content), at, await transcriptImages(await promptImages(row.content, path.join(home(), 'blobs')), cwd, attachments, builder, at))
       } else if (type === 'message' && row.role === 'assistant') {
         builder.assistant(id, array(row.content).map(object).filter((part) => part.type === 'output_text').map((part) => string(part.text)).join(''), at)

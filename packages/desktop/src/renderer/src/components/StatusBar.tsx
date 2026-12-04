@@ -36,11 +36,12 @@ const CONNECTION_HINT: Record<ConnectionIssue, string> = localized(() => ({
 // Only interruptions need a status-bar indicator; healthy is the default.
 function ConnectionStatus() {
   const connection = useCore((s) => s.connection)
+  const failure = useCore((s) => s.connectionError)
   const coreProblem = useCore((s) => s.coreProblem)
   if (connection === 'connected') return null
   // Remote mode names its own failure: "waiting for core to start" would tell the user to start a
   // local one, which is the opposite of what this build is doing.
-  const hint = coreProblem ?? CONNECTION_HINT[connection]
+  const hint = coreProblem ?? (failure && connection === 'connecting' ? `${CONNECTION_HINT[connection]}\n${t('StatusBar.lastConnectionFailure', { value1: failure })}` : CONNECTION_HINT[connection])
   return (
     <span
       className="connection"

@@ -1,10 +1,23 @@
-import type { PullRequestLink, PullRequestStatus } from '@antumi/protocol'
+import type { PullRequestHostKind, PullRequestLink, PullRequestStatus } from '@antumi/protocol'
 import { perform, useCore } from './core-store'
 
 const NONE: readonly PullRequestLink[] = []
 
 export function usePullRequestsSupported(): boolean {
   return useCore((state) => state.rpc?.features.includes('pull-requests') ?? false)
+}
+
+// Whether core opens merge requests on GitLab too.
+export function usePullRequestsOnGitLab(): boolean {
+  return useCore((state) => state.rpc?.features.includes('pull-requests-gitlab') ?? false)
+}
+
+// The host the task's pull requests are all on, which names them (GitLab's are MRs); null for none
+// or a mix, which keeps the generic name.
+export function pullRequestsHost(links: readonly Pick<PullRequestLink, 'repo'>[]): PullRequestHostKind | null {
+  const hosts = new Set(links.map((link) => link.repo.host))
+  const [only] = hosts
+  return hosts.size === 1 && only ? only : null
 }
 
 // The task's pull requests as core last told, every repo's; core announces each change.

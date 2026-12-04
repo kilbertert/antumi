@@ -4,8 +4,9 @@ import type { ChatModel, ChatPermissionMode, UnattendedMode } from './chat'
 
 // What a new conversation can start in, with auto where the model takes it (as the agent's catalog
 // says) and bypass where the agent has it, in the order a running chat lists them.
-export function startModes(agent: AgentKind, model: ChatModel | undefined, backend?: string | null): ChatPermissionMode[] {
-  const { startModes, backendModes, capabilities } = agentDescriptor(agent)
+export function startModes(agent: AgentKind, model: ChatModel | undefined, backend?: string | null, onProvider = false): ChatPermissionMode[] {
+  const { startModes, backendModes, providerModes, capabilities } = agentDescriptor(agent)
+  if (onProvider && providerModes) return [...providerModes]
   if (backend && backendModes?.[backend]) return [...backendModes[backend]]
   return [...startModes, ...(model?.autoMode && capabilities.autoMode && !startModes.includes('auto') ? ['auto' as const] : []), ...(capabilities.bypass ? ['bypass' as const] : [])]
 }
@@ -22,4 +23,33 @@ export function defaultStartMode(agent: AgentKind, offered: readonly ChatPermiss
 export function unattendedPermission(agent: AgentKind, mode: UnattendedMode, offered: readonly string[]): ChatPermissionMode | null {
   const wanted = mode === 'bypass' ? ['bypass' as const] : agentDescriptor(agent).unattendedModes ?? ['acceptEdits' as const]
   return wanted.find((each) => offered.includes(each)) ?? null
+}
+
+// Resolves the global default permission mode against what the agent currently offers.
+// When globalDefault is unset, keeps the agent's own default; when set but not offered,
+// falls back to the agent's own default and reports fallback: true.
+export function resolveDefaultPermissionMode(
+  agent: AgentKind,
+  globalDefault: ChatPermissionMode | null | undefined,
+  offered: readonly ChatPermissionMode[]
+): { mode: ChatPermissionMode; fallback: boolean } {
+  const base = defaultStartMode(agent, offered)
+  if (!globalDefault) return { mode: base, fallback: false }
+  if (offered.includes(globalDefault)) return { mode: globalDefault, fallback: false }
+  return { mode: base, fallback: true }
+}
+
+// Whether offering this mode depends on the agent's model catalog (for example Claude's auto mode),
+// so a UI avoids showing a fallback notice before the catalog finishes loading.
+export function needsCatalogForMode(
+  agent: AgentKind,
+  mode: ChatPermissionMode | null | undefined,
+  backend?: string | null,
+  onProvider = false
+): boolean {
+  if (mode !== 'auto') return false
+  const { startModes, backendModes, providerModes, capabilities } = agentDescriptor(agent)
+  if (onProvider && providerModes) return false
+  if (backend && backendModes?.[backend]) return false
+  return Boolean(capabilities.autoMode) && !startModes.includes('auto')
 }

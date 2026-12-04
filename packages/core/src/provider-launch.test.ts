@@ -11,6 +11,7 @@ const models: ProviderModel[] = [
 ]
 
 function launchOn(agent: AgentKind, preset: keyof typeof MODEL_PROVIDER_PRESETS = 'zhipu-glm-coding'): ProviderLaunch {
+  if (agentDescriptor(agent).capabilities.modelProviders.includes('gemini')) return { providerId: 'glm-1', endpoint: { wire: 'gemini', baseUrl: 'http://127.0.0.1:4000', anthropic: null }, models, defaultModel: 'glm-5.3', smallModel: 'glm-5.3-flash', headers: {}, apiKey: KEY }
   const { anthropic, openai } = MODEL_PROVIDER_PRESETS[preset]
   const endpoint = providerEndpoint({ anthropic, openai, agents: [agent] }, agent)
   if (!endpoint) throw new Error(`${preset} serves no ${agent}`)

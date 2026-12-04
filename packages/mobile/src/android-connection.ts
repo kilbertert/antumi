@@ -22,9 +22,11 @@ declare class AntumiAndroidModule extends NativeModule<Events> {
   showTaskReview(computer: string, pairedAt: number, task: string, channel: string, id: string): Promise<void>
   clearNotices(computer: string, conversation: string): Promise<void>
   takeNotice(): Promise<NotificationTarget | null>
+  installUpdate(contentUri: string): Promise<void>
 }
 
 const native = Platform.OS === 'android' ? requireOptionalNativeModule<AntumiAndroidModule>('AntumiAndroid') : null
+export const installApk = native?.installUpdate?.bind(native)
 const timers = new Map<number, () => void>()
 let nextTimer = 0
 native?.addListener('timer', ({ id }) => {

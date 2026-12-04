@@ -4,7 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Task, type PullRequestComment, type PullRequestLink, type PullRequestStatus } from '@antumi/protocol'
 import { GitHubClient } from './github-client'
-import { actionsRun, checksPrompt, reviewsPrompt } from './pull-request-handoff'
+import { actionsRun, checksPrompt, failedJob, gitlabJob, reviewsPrompt } from './pull-request-handoff'
 import { PullRequestService, type PullRequestChat } from './pull-request-service'
 import { PullRequestStore } from './pull-request-store'
 import { TaskStore } from './task-store'
@@ -31,6 +31,25 @@ describe('checksPrompt', () => {
     expect(prompt).toContain('- ok-file：https://github.com/flyhero/antumi-pr-test/actions/runs/9/job/8\n  日志末尾：\n    ok.txt is missing\n    Error: Process completed with exit code 1.')
     expect(prompt).toContain('gh run view 9 -R flyhero/antumi-pr-test --log-failed')
     expect(prompt.indexOf('日志末尾')).toBeLessThan(prompt.indexOf('</untrusted-source>'))
+  })
+
+  it('names a GitLab merge request and points at glab for a job log it could not read', () => {
+    const gitlab = { number: 3, url: 'https://git.example.com/team/app/-/merge_requests/3', headBranch: 'antumi/abc', repo: { host: 'gitlab' as const, owner: 'team', name: 'app', origin: 'https://git.example.com' } }
+    const prompt = checksPrompt(gitlab, [{ id: 'job:70', name: 'test', state: 'failure', url: 'https://git.example.com/team/app/-/jobs/70', completedAt: null, log: null }], true)
+    expect(prompt).toContain('MR !3（https://git.example.com/team/app/-/merge_requests/3）在分支 antumi/abc 上有 1 项检查失败')
+    expect(prompt).toContain('（GitLab CI，日志：glab ci trace 70 -R https://git.example.com/team/app）')
+    expect(prompt).toContain('不要在 GitLab 上回复')
+    expect(prompt).not.toContain('gh run view')
+    expect(reviewsPrompt(gitlab, [])).toContain('MR !3')
+  })
+
+  it('reads the job out of a GitLab job URL, by host', () => {
+    expect(gitlabJob('https://gitlab.com/o/r/-/jobs/123')).toBe('123')
+    expect(gitlabJob('https://gitlab.com/o/r/-/jobs/123/raw')).toBe('123')
+    expect(gitlabJob('https://gitlab.com/o/r/-/pipelines/5')).toBeNull()
+    expect(failedJob('gitlab', 'https://gitlab.com/o/r/-/jobs/9')).toBe('9')
+    expect(failedJob('github', 'https://gitlab.com/o/r/-/jobs/9')).toBeNull()
+    expect(failedJob('github', 'https://github.com/o/r/actions/runs/1/job/2')).toBe('2')
   })
 
   it('reads the run out of an Actions URL only', () => {

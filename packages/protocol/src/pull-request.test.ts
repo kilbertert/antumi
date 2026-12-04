@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkAcceptOnMerge, type PullRequestLink } from './pull-request'
+import { PullRequestLink, checkAcceptOnMerge, mergeMethodsFor, pullRequestNoun } from './pull-request'
 import type { Task, TaskStatus } from './task'
 
 const repo = (path: string, reference = false): Task['repos'][number] => ({ path, worktreePath: null, branch: null, startRef: null, start: null, ...(reference ? { reference } : {}) })
@@ -36,5 +36,27 @@ describe('checkAcceptOnMerge', () => {
     expect(checkAcceptOnMerge(task('pending'), [link('/a', 'merged')])).toBe('not-finished')
     expect(checkAcceptOnMerge(task('done'), [link('/a', 'merged')])).toBe('not-finished')
     expect(checkAcceptOnMerge(task('abandoned'), [link('/a', 'merged')])).toBe('not-finished')
+  })
+})
+
+describe('pull requests on GitLab', () => {
+  const stored = { taskId: 't', repoPath: '/a', number: 7, url: 'https://github.com/o/r/pull/7', headBranch: 'b', base: 'main', status: null, problem: null, fetchedAt: null, refreshing: false }
+
+  it('still reads the GitHub rows stored before GitLab', () => {
+    expect(PullRequestLink.parse({ ...stored, repo: { host: 'github', owner: 'flyhero', name: 'antumi' } }).repo).toEqual({ host: 'github', owner: 'flyhero', name: 'antumi' })
+  })
+
+  it('takes a nested namespace and an instance of its own', () => {
+    const repo = { host: 'gitlab', owner: 'team/sub/deeper', name: 'app', origin: 'https://git.example.com:8443/gitlab' }
+    expect(PullRequestLink.parse({ ...stored, repo }).repo).toEqual(repo)
+    expect(PullRequestLink.safeParse({ ...stored, repo: { host: 'bitbucket', owner: 'o', name: 'r' } }).success).toBe(false)
+  })
+
+  it('merges by the ways each host has, and calls it by its name', () => {
+    expect(mergeMethodsFor('github')).toEqual(['squash', 'merge', 'rebase'])
+    expect(mergeMethodsFor('gitlab')).toEqual(['squash', 'merge'])
+    expect(pullRequestNoun('gitlab')).toBe('MR')
+    expect(pullRequestNoun('github')).toBe('PR')
+    expect(pullRequestNoun(undefined)).toBe('PR')
   })
 })

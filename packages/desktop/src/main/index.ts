@@ -10,6 +10,7 @@ import { AgentPreviewRef, connectRpc, coreUrl, PLUGIN_PAGE_SCHEME, PluginPageFil
 import { AGENT_PREVIEW_SCHEME } from '../shared/agent-preview'
 import { CloseBehavior, CloseConfirmResponse, DEFAULT_CLOSE_BEHAVIOR, supportsSystemTray } from '../shared/close-behavior'
 import { readCloseBehavior, writeCloseBehavior } from './close-behavior-store'
+import { launchesAtLogin, supportsLoginItem, type LoginItemState } from '../shared/login-item'
 import { trayIconPath, trayMenuTemplate, WindowCloseController } from './system-tray'
 import { applicationMenu } from './application-menu'
 import type { BackendFileRead } from './linux-backend/backend-elsewhere'
@@ -155,6 +156,18 @@ ipcMain.handle('antumi:close-behavior-set', async (event, behavior: unknown) => 
   closeController.cancelPrompt()
   sendCloseBehavior(closeBehavior)
   return { supported: isTrayActive(), behavior: closeBehavior }
+})
+// The OS keeps the setting, so it is read back each time: turning Antumi off in Task Manager or
+// System Settings shows. Unpackaged, the executable is Electron itself and is never registered.
+function loginItemState(): LoginItemState {
+  if (!supportsLoginItem(process.platform) || !app.isPackaged) return { supported: false, enabled: false }
+  return { supported: true, enabled: launchesAtLogin(process.platform, app.getLoginItemSettings()) }
+}
+ipcMain.handle('antumi:login-item-get', () => loginItemState())
+ipcMain.handle('antumi:login-item-set', (event, enabled: unknown) => {
+  if (!fromMain(event.sender) || typeof enabled !== 'boolean') return
+  if (loginItemState().supported) app.setLoginItemSettings({ openAtLogin: enabled })
+  return loginItemState()
 })
 ipcMain.handle('antumi:close-confirm-response', async (event, response: unknown) => {
   if (!fromMain(event.sender)) return
@@ -586,7 +599,11 @@ ipcMain.handle('antumi:wallpaper-clear', async (event) => {
   return wallpaperStore.clear().then(() => true, () => false)
 })
 
-ipcMain.handle('antumi:core-endpoint', () => backend.coreEndpoint())
+ipcMain.handle('antumi:core-endpoint', () => {
+  // Not while an update stops core to replace its files.
+  if (updater?.current().status !== 'installing') backend.restoreCore()
+  return backend.coreEndpoint()
+})
 
 // Remote mode's failure is not a local core the user can start, so it has to say its own reason.
 ipcMain.handle('antumi:remote-problem', () => backend.remoteProblem())
@@ -866,6 +883,10 @@ ipcMain.on('antumi:request-popup-interactive', (event, interactive: unknown) => 
   if (!requestPopup.owns(event.sender) || typeof interactive !== 'boolean') return
   requestPopup.setInteractive(interactive)
 })
+ipcMain.on('antumi:request-popup-composing', (event, composing: unknown) => {
+  if (!requestPopup.owns(event.sender) || typeof composing !== 'boolean') return
+  requestPopup.setComposing(composing)
+})
 // The target goes to the main window as a notification's would, which checks it the same way.
 ipcMain.handle('antumi:request-popup-open', (event, target: unknown) => {
   if (!requestPopup.owns(event.sender)) return
@@ -895,8 +916,8 @@ const updater = app.isPackaged || updateApi ? new AppUpdater({
     if (process.platform === 'linux') return appImageBlocked(process.env.APPIMAGE)
     return 'unsupported'
   },
-  install: async (installer, version) => {
-    if (process.platform === 'win32') return installOnWindows(installer)
+  install: async (installer, version, confirmed) => {
+    if (process.platform === 'win32') return installOnWindows(installer, confirmed)
     if (process.platform === 'linux') return installAppImage(installer)
     const bundle = bundleOf(app.getPath('exe'))
     if (!bundle) throw new Error('not-a-bundle')
@@ -911,16 +932,16 @@ const updater = app.isPackaged || updateApi ? new AppUpdater({
 }) : null
 
 // Windows will not overwrite an exe that runs, and daemon and core run as Antumi.exe from the
-// install folder; so they go first, which the daemon allows only while no agent or terminal runs.
+// install folder, so both must exit before the installer starts.
 // The installer then runs silently into the same folder (--updated keeps it an update) and starts
 // the new version when done (--force-run).
-async function installOnWindows(installer: string): Promise<void> {
-  const stopped = await backend.stopForInstall()
+async function installOnWindows(installer: string, confirmed?: readonly string[]): Promise<void> {
+  const stopped = await backend.stopForInstall(confirmed)
   if (!stopped.stopped) {
     if (stopped.blockers) throw new InstallBlocked(stopped.blockers)
     // Part of it may have gone before the rest would not: bring back what is missing.
     void ensureBackend()
-    throw new Error('backend-unresponsive')
+    throw new Error(stopped.process === 'core' ? 'core-unresponsive' : 'daemon-unresponsive')
   }
   const child = spawn(installer, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore', windowsHide: true })
   try {
@@ -956,9 +977,10 @@ async function removeUpdateLeftovers(): Promise<void> {
 
 ipcMain.handle('antumi:update-state', () => updater?.current() ?? null)
 ipcMain.handle('antumi:update-check', () => updater?.check())
-ipcMain.handle('antumi:update-install', (event) => {
+ipcMain.handle('antumi:update-install', (event, confirmed: unknown) => {
   if (event.sender !== mainWindow?.webContents) return
-  return updater?.install()
+  const ids = z.array(z.string().min(1)).nonempty().optional().safeParse(confirmed)
+  if (ids.success) return updater?.install(ids.data)
 })
 ipcMain.handle('antumi:update-skip', (_event, version: unknown) => updater?.skip(typeof version === 'string' ? version : null))
 ipcMain.handle('antumi:update-automatic', (event, automatic: unknown) => {
@@ -1033,7 +1055,9 @@ void app.whenReady().then(async () => {
   })
   // A failed check is only logged: the next tick tries again.
   setInterval(
-    () => void backend.replaceOldDaemon().catch((error: unknown) => console.error('[antumi] the old daemon was not replaced', error)),
+    () => {
+      if (updater?.current().status !== 'installing') void backend.replaceOldDaemon().catch((error: unknown) => console.error('[antumi] the old daemon was not replaced', error))
+    },
     OLD_DAEMON_CHECK_MS
   ).unref()
   app.on('activate', () => {

@@ -17,6 +17,7 @@ export const antigravity: AgentDescriptor = {
       role: "Runs Google's Antigravity ACP server (the one behind its Zed and JetBrains extensions), which Antumi downloads into its own folder. Neither agy nor the Antigravity editor is needed.",
       install: 'Download the Antigravity ACP server from Settings → Local agents',
       signIn: 'Your first chat opens the Google sign-in page in the browser',
+      outdated: { status: 'Upgrade agy for ACP support', hint: '; use an agy version that supports ACP, or switch to Standalone ACP Server' },
       missing: { status: 'Not downloaded', hint: "Antumi runs Antigravity through Google's Antigravity ACP server, which it downloads first (110–340 MB). Neither agy nor the Antigravity editor is needed." }
     },
     backendNames: { 'agy-cli': 'agy native ACP', 'managed-acp': 'Standalone ACP Server' },
@@ -39,17 +40,22 @@ export const antigravity: AgentDescriptor = {
   },
   backendNames: { 'agy-cli': 'agy 原生 ACP', 'managed-acp': '独立 ACP Server' },
   legacyBackend: 'managed-acp',
+  providerBackend: 'agy-cli',
+  // agy ACP authenticated with gemini-api-key offers default, accept-edits, plan, plus process bypass (no auto).
+  providerModes: ['ask', 'acceptEdits', 'plan', 'bypass'],
   defaultStartMode: 'ask',
   discussionMode: 'ask',
   readOnlyMode: 'ask',
   // Signed in with a personal account, its file tools refuse anything outside its cwd.
   primaryOnlyFiles: true,
   // managedSteer: agy-cli supports it; managed-acp 1.4.1 reports steerable: false.
-  capabilities: { managedSteer: true, unattended: false, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: true },
+  // agy-cli 1.5.21 saves a plan artifact and ends the turn without an approval request.
+  capabilities: { squadPlanning: false, managedSteer: true, unattended: false, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: ['gemini'], accounts: true },
   environment: {
     role: '聊天界面运行 Google 的 Antigravity ACP 服务（Zed、JetBrains 扩展用的同一个），由 Antumi 下载到自己的目录；不需要 agy 或 Antigravity 编辑器。',
     install: '在 设置 → 外部智能体 里下载 Antigravity ACP 服务',
     signIn: '第一次对话时会在浏览器打开 Google 登录页',
+    outdated: { status: '需要升级 agy 以支持 ACP', hint: '，并使用支持 ACP 的 agy 版本，或切换为独立 ACP Server' },
     missing: { status: '未下载', hint: 'Antumi 通过 Google 的 Antigravity ACP 服务运行 Antigravity，需要先下载它（110–340 MB）；不需要 agy 或 Antigravity 编辑器。' }
   },
   usageWhere: '在 Antigravity 会话里发送 /usage 查看'

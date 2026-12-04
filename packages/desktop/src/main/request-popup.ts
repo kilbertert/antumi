@@ -19,6 +19,7 @@ export class RequestPopup {
   private height = 0
   // The chats with a reply the user has not looked at, from the main window, which alone knows.
   private unseen: string[] = []
+  private composing = false
 
   constructor(private readonly create: () => BrowserWindow) {}
 
@@ -73,6 +74,15 @@ export class RequestPopup {
     if (this.placement?.island) this.window?.setIgnoreMouseEvents(!interactive, { forward: true })
   }
 
+  setComposing(composing: boolean): void {
+    const window = this.window
+    if (process.platform !== 'darwin' || !window || window.isDestroyed()) return
+    if (this.composing === composing || (composing && !window.isVisible())) return
+    this.composing = composing
+    // The built-in Pinyin candidate window in Chromium sits below the menu bar.
+    window.setAlwaysOnTop(true, composing ? 'floating' : 'status')
+  }
+
   setAttention(unseen: string[]): void {
     this.unseen = unseen
     this.window?.webContents.send('antumi:request-popup-attention', unseen)
@@ -86,10 +96,12 @@ export class RequestPopup {
     this.window?.destroy()
     this.window = null
     this.placement = null
+    this.composing = false
   }
 
   private hide(): void {
     this.setInteractive(false)
+    this.setComposing(false)
     this.placement = null
     if (this.window?.isVisible()) this.window.hide()
   }
@@ -140,6 +152,8 @@ export class RequestPopup {
     }
     // A fresh page is a fresh showing: placed again, so it hears where it is even after the last
     // one was put away (which forgets the display).
+    window.webContents.on('did-start-loading', () => this.setComposing(false))
+    window.webContents.on('render-process-gone', () => this.setComposing(false))
     window.webContents.on('did-finish-load', () => {
       window.webContents.send('antumi:request-popup-wanted', this.wanted)
       window.webContents.send('antumi:request-popup-attention', this.unseen)
@@ -156,6 +170,7 @@ export class RequestPopup {
       if (this.window === window) {
         this.window = null
         this.placement = null
+        this.composing = false
       }
     })
   }

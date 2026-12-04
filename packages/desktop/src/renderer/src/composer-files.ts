@@ -75,7 +75,7 @@ export async function keepHeldPastes(conversationId: string, value: MentionedTex
 
 const isImage = (file: File) => IMAGE_MIME_TYPES.some((type) => type === file.type)
 
-// Files dropped on the composer and long pastes. Images go to `addImages` where the agent takes
+// Files pasted or dropped on the composer and long pastes. Images go to `addImages` where the agent takes
 // them; any other file or folder becomes a mention of its path, where the drop landed. A long paste
 // becomes a mention of the file core keeps it in; the message waits for it (`pasting`). A draft
 // (no `conversationId` yet) holds it instead, for keepHeldPastes once the conversation is made.
@@ -108,26 +108,6 @@ export function useComposerFiles({ conversationId, cwd, input, setValue, addImag
       return placed.value
     })
     input.current?.focus()
-  }
-
-  const onPasteCapture = (event: ClipboardEvent) => {
-    const data = event.clipboardData
-    if (!pastes || readOnly || event.defaultPrevented || data.types.includes(CLIPBOARD_TYPE)) return
-    const text = data.getData('text/plain')
-    if (text.length <= PASTE_AS_FILE_CHARS) return
-    event.preventDefault()
-    if (conversationId === null) return place([holdPaste(text)], null)
-    setPasting((count) => count + 1)
-    void keepPastedText(conversationId, text).then((target) => {
-      setPasting((count) => count - 1)
-      const view = input.current
-      if (!view) return
-      if (target) return place([target], null)
-      // Nothing pasted is lost: it goes in as the text it was.
-      useCore.setState({ error: t('composerFiles.pasteKeptAsText') })
-      const { from, to } = view.state.selection.main
-      view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.paste' })
-    })
   }
 
   const onDragOver = (event: DragEvent) => {
@@ -165,6 +145,31 @@ export function useComposerFiles({ conversationId, cwd, input, setValue, addImag
       })
     }
     return true
+  }
+
+  const onPasteCapture = (event: Pick<ClipboardEvent, 'clipboardData' | 'defaultPrevented' | 'preventDefault'>) => {
+    const data = event.clipboardData
+    if (readOnly || event.defaultPrevented || data.types.includes(CLIPBOARD_TYPE)) return
+    if (take([...data.files].map((file) => ({ file, directory: false })), () => null)) {
+      event.preventDefault()
+      return
+    }
+    if (!pastes) return
+    const text = data.getData('text/plain')
+    if (text.length <= PASTE_AS_FILE_CHARS) return
+    event.preventDefault()
+    if (conversationId === null) return place([holdPaste(text)], null)
+    setPasting((count) => count + 1)
+    void keepPastedText(conversationId, text).then((target) => {
+      setPasting((count) => count - 1)
+      const view = input.current
+      if (!view) return
+      if (target) return place([target], null)
+      // Nothing pasted is lost: it goes in as the text it was.
+      useCore.setState({ error: t('composerFiles.pasteKeptAsText') })
+      const { from, to } = view.state.selection.main
+      view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.paste' })
+    })
   }
 
   // In capture, before the input's own drop, which would put a file's text in.

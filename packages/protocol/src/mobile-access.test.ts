@@ -18,6 +18,18 @@ describe('the phone allowlist', () => {
 
   it('lets a viewing phone read and nothing more, and keeps settings and terminals off every phone', () => {
     expect(mobileMayCall('conversations.list', 'view')).toBe(true)
+    expect(mobileMayCall('agentCalls.list', 'view')).toBe(true)
+    expect(mobileMayCall('agentCalls.list', 'operate')).toBe(true)
+    expect(MOBILE_NOTIFICATIONS.has('agentCalls.changed')).toBe(true)
+    expect(mobileMayCall('mobile.chatDefaults', 'view')).toBe(true)
+    expect(mobileMayCall('mobile.chatDefaults', 'operate')).toBe(true)
+    expect(MOBILE_NOTIFICATIONS.has('mobile.chatDefaultsChanged')).toBe(true)
+    expect(mobileMayCall('system.chatSettings', 'operate')).toBe(false)
+    expect(mobileMayCall('system.setChatSettings', 'operate')).toBe(false)
+    for (const method of ['agentCalls.cancel', 'agentCalls.resume', 'agentCalls.redirect', 'agentCalls.steer'] as const) {
+      expect(mobileMayCall(method, 'view')).toBe(false)
+      expect(mobileMayCall(method, 'operate')).toBe(false)
+    }
     expect(mobileMayCall('conversations.send', 'view')).toBe(false)
     expect(mobileMayCall('conversations.send', 'operate')).toBe(true)
     expect(mobileMayCall('tasks.create', 'view')).toBe(false)
@@ -29,18 +41,18 @@ describe('the phone allowlist', () => {
     expect(mobileMayCall('conversations.translate', 'view')).toBe(false)
     expect(mobileMayCall('conversations.translate', 'operate')).toBe(true)
     // What @ and / offer, looked up only by a phone that may send; the general file search stays off.
-    for (const method of ['conversations.searchFiles', 'agentCalls.targets', 'squadCalls.targets', 'chatCommands.list'] as const) {
+    for (const method of ['mobile.draftCompletions', 'conversations.searchFiles', 'agentCalls.targets', 'squadCalls.targets', 'chatCommands.list'] as const) {
       expect(mobileMayCall(method, 'view'), method).toBe(false)
       expect(mobileMayCall(method, 'operate'), method).toBe(true)
     }
     for (const method of ['projects.searchFiles', 'chatCommands.save', 'chatCommands.delete', 'agentCalls.dispatch', 'squadCalls.dispatch'] as const) {
       expect(mobileMayCall(method, 'operate'), method).toBe(false)
     }
-    for (const method of ['conversations.setArchived', 'conversations.delete'] as const) {
+    for (const method of ['conversations.setArchived', 'conversations.delete', 'mobile.projectFolders'] as const) {
       expect(mobileMayCall(method, 'view'), method).toBe(false)
       expect(mobileMayCall(method, 'operate'), method).toBe(true)
     }
-    for (const method of ['terminals.open', 'files.read', 'git.execute', 'mobile.revoke', 'accounts.list', 'tasks.delete', 'modelProviders.previewCcSwitch', 'modelProviders.importCcSwitch'] as const) {
+    for (const method of ['terminals.open', 'files.read', 'git.execute', 'mobile.revoke', 'mobile.setProjectRoot', 'accounts.list', 'tasks.delete', 'modelProviders.previewCcSwitch', 'modelProviders.importCcSwitch'] as const) {
       expect(mobileMayCall(method, 'operate'), method).toBe(false)
     }
   })

@@ -1,5 +1,5 @@
 import { getLocale, localized, t } from './i18n'
-import { MAX_MEMORY_CHARS, MAX_PENDING_MEMORIES, agentDescriptor, type AgentKind, type MemoryOrigin, type PullRequestBlocker, type PullRequestEligibility, type PullRequestFailure, type PullRequestProblem, type SourceFailure, type SourceProblem, type TaskStatus } from '@antumi/protocol'
+import { MAX_MEMORY_CHARS, MAX_PENDING_MEMORIES, agentDescriptor, type AgentKind, type MemoryOrigin, type PullRequestBlocker, type PullRequestEligibility, type PullRequestFailure, type PullRequestHostKind, type PullRequestProblem, type SourceFailure, type SourceProblem, type TaskStatus } from '@antumi/protocol'
 
 export const STATUS_LABEL: Record<TaskStatus, string> = localized(() => ({
   pending: t('labels.pending'),
@@ -58,9 +58,17 @@ const PULL_REQUEST_FAILURE_TEXT: Record<PullRequestFailure, string> = localized(
   'request-failed': t('PullRequest.problem.requestFailed')
 }))
 
-// GitHub's own words say what it refused; what the network did stands on its own.
-export function pullRequestProblemText(problem: PullRequestProblem): string {
-  const text = PULL_REQUEST_FAILURE_TEXT[problem.code]
+const GITLAB_FAILURE_TEXT: Record<PullRequestFailure, string> = localized(() => ({
+  'auth-failed': t('PullRequest.problem.authFailedGitlab'),
+  forbidden: t('PullRequest.problem.forbiddenGitlab'),
+  'not-found': t('PullRequest.problem.notFoundGitlab'),
+  'rate-limited': t('PullRequest.problem.rateLimitedGitlab'),
+  'request-failed': t('PullRequest.problem.requestFailedGitlab')
+}))
+
+// The host's own words say what it refused; what the network did stands on its own.
+export function pullRequestProblemText(problem: PullRequestProblem, host?: PullRequestHostKind): string {
+  const text = (host === 'gitlab' ? GITLAB_FAILURE_TEXT : PULL_REQUEST_FAILURE_TEXT)[problem.code]
   return problem.code === 'forbidden' || problem.code === 'request-failed' ? `${text}（${problem.message}）` : text
 }
 
@@ -75,10 +83,15 @@ const PULL_REQUEST_BLOCKER_TEXT: Record<Exclude<PullRequestBlocker, 'base-missin
 }))
 
 // Why the branch cannot have a pull request opened, or what is done instead: a start branch
-// missing from the remote names the default branch taken in its place.
-export function pullRequestBlockerText(eligibility: Pick<PullRequestEligibility, 'blocker' | 'base' | 'baseFallback'>): string {
+// missing from the remote names the default branch taken in its place. gitlab: core opens merge
+// requests on GitLab too (pull-requests-gitlab), so "not on GitHub" is not the whole of it.
+export function pullRequestBlockerText(eligibility: Pick<PullRequestEligibility, 'blocker' | 'base' | 'baseFallback'> & Partial<Pick<PullRequestEligibility, 'repo'>>, { gitlab = false }: { gitlab?: boolean } = {}): string {
   if (eligibility.blocker === null) return ''
   if (eligibility.blocker === 'base-missing') return t('PullRequest.blocker.baseMissing', { base: eligibility.base ?? '', fallback: eligibility.baseFallback ?? '' })
+  const onGitLab = eligibility.repo?.host === 'gitlab'
+  if (eligibility.blocker === 'not-github' && gitlab) return t('PullRequest.blocker.notHosted')
+  if (eligibility.blocker === 'auth' && onGitLab) return t('PullRequest.blocker.authGitlab')
+  if (eligibility.blocker === 'existing-pr' && onGitLab) return t('PullRequest.blocker.existingMr')
   return PULL_REQUEST_BLOCKER_TEXT[eligibility.blocker]
 }
 
@@ -122,12 +135,14 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'squad-run-not-found': t('labels.noSquadRunToResumeStartSquadDevelopment'),
   'squad-work-unfinished': t('labels.handleUnfinishedOrFailedWorkFirst'),
   'squad-member-invalid': t('labels.thisMemberCannotTakeThisAssignment'),
+  'squad-plan-unsupported': t('SquadLaunchDialog.leaderPlanUnsupported'),
   'squad-schedule-unsupported': t('labels.schedulingSquadTasksIsNotSupportedYet'),
   'read-only-workspace': t('labels.thisMemberCanOnlyReadTheWorkspaceAssign'),
 
   ...Object.fromEntries(Object.entries(SOURCE_FAILURE_TEXT).map(([code, text]) => [`source-${code}`, text])),
   ...Object.fromEntries(Object.entries(PULL_REQUEST_FAILURE_TEXT).map(([code, text]) => [`pull-request-${code}`, text])),
   ...Object.fromEntries(Object.entries(PULL_REQUEST_BLOCKER_TEXT).map(([code, text]) => [`pull-request-${code}`, text])),
+  'pull-request-not-github': t('PullRequest.blocker.notHosted'),
   'pull-request-base-missing': t('PullRequest.blocker.baseMissingShort'),
   'pull-requests-unavailable': t('PullRequest.unavailable'),
   'source-already-imported': t('labels.thisIssueHasAlreadyBeenImportedAsA'),
@@ -208,6 +223,7 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'port-process-protected': t('PortsPanel.thisIsAnAgentProcessAndCannotBe'),
   'command-not-found': t('labels.agentCommandClaudeOrCodexNotFoundInstall'),
   'command-needs-shell': t('labels.thisWindowsCommandRequiresCmdAntumiStartsAgents'),
+  'opencode-upgrade-required': t('labels.openCodeUpgradeRequired'),
   'run-in-progress': t('labels.taskIsStartingPleaseWait'),
   'task-not-found': t('labels.taskNotFound'),
   'session-not-found': t('ChatDelivery.agentGone'),
@@ -365,6 +381,7 @@ const REASON_WITH_DETAIL: Record<string, string> = localized(() => ({
   'worktree-root-in-git': t('labels.worktreeRootInGit'),
   'worktree-root-unwritable': t('labels.worktreeRootUnwritable'),
   'chat-start-failed': t('labels.agentCouldNotStartInChatMode'),
+  'cli-version-unreadable': t('labels.cliVersionUnreadable'),
   'chat-session-lost': t('labels.agentSOriginalSessionNoLongerExists'),
   'branch-switch-busy': t('labels.failedToSwitchBranch'),
   // Chromium's own word on it (net::ERR_NAME_NOT_RESOLVED, a certificate), which says what to fix.

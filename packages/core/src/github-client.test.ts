@@ -1,7 +1,11 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { PullRequestRepo } from '@antumi/protocol'
 import type { SourceCredential } from './source-provider'
-import { GitHubClient, GitHubError, failureDetail, logTail, type GhAccount } from './github-client'
+import { GitHubClient, GitHubError, failureDetail, ghAccounts, logTail, type GhAccount } from './github-client'
+import { writeTestNodeCommand } from './test-node-command'
 
 type Call = { path: string; method: string; token: string; body: unknown; signal: AbortSignal | null | undefined; redirect: string | undefined }
 type Reply = (call: Call) => Response
@@ -206,4 +210,18 @@ describe('GitHubClient', () => {
     await h.client.defaultBranch(repo)
     expect(h.calls).toHaveLength(2)
   })
+})
+
+describe('the gh credential probe', () => {
+  it('closes stdin on a launcher that waits for the end of redirected input', async () => {
+    const bin = mkdtempSync(path.join(os.tmpdir(), 'antumi-gh-probe-'))
+    try {
+      writeTestNodeCommand(bin, 'gh', "process.stdin.on('end', () => console.log(process.argv.includes('--json') ? '{}' : 'gho_probe')); process.stdin.resume()")
+      vi.stubEnv('PATH', bin)
+      expect(await ghAccounts(AbortSignal.timeout(10_000))).toEqual([{ login: null, token: 'gho_probe' }])
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(bin, { recursive: true, force: true })
+    }
+  }, 15_000)
 })

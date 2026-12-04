@@ -51,11 +51,26 @@ const LAUNCH_SCRIPT = [
   'fi'
 ].join('\n')
 
-// What the server is, in one round trip: its system and architecture, and whether systemd ends a
-// user's processes with their last session while this user does not linger.
+// Inspect the effective data home, including a symlink to a local disk under a shared login home.
+// Use the nearest existing path on first launch, when the data home or database may not exist.
 const PROBE_SCRIPT = [
-  'printf "os=%s\\n" "$(uname -s)"',
+  'os=$(uname -s)',
+  'printf "os=%s\\n" "$os"',
   'printf "arch=%s\\n" "$(uname -m)"',
+  'if [ "$os" = Linux ] && cd "$HOME"; then',
+  '  mount_type() {',
+  '    target=$(readlink -m -- "$1" 2> /dev/null) || target=$1',
+  '    while [ ! -e "$target" ] && [ "$target" != / ] && [ "$target" != . ]; do',
+  '      target=$(dirname -- "$target")',
+  '    done',
+  '    findmnt -n -o FSTYPE -T "$target" 2> /dev/null || stat -f -c %T -- "$target" 2> /dev/null',
+  '  }',
+  '  data_home=${ANTUMI_HOME:-"$HOME/.antumi"}',
+  '  printf "dataFs=%s\\n" "$(mount_type "$data_home")"',
+  '  if [ -e "$data_home/antumi.db" ]; then',
+  '    printf "databaseFs=%s\\n" "$(mount_type "$data_home/antumi.db")"',
+  '  fi',
+  'fi',
   'if command -v busctl > /dev/null 2>&1 && command -v loginctl > /dev/null 2>&1; then',
   '  printf "kill=%s\\n" "$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager KillUserProcesses 2> /dev/null)"',
   '  printf "linger=%s\\n" "$(loginctl show-user "$(id -u)" -p Linger --value 2> /dev/null)"',
@@ -82,7 +97,9 @@ export function connectionProblem(result: LinuxResult): SshBackendProblem {
   return { kind: 'ssh-unreachable', detail: result.timedOut ? `timed out\n${detail}` : detail }
 }
 
-export type ServerProbe = { os: string; arch: string; endsSessions: boolean }
+export type ServerProbe = { os: string; arch: string; endsSessions: boolean; sharedFilesystem?: string }
+
+const SHARED_FILESYSTEM = /^(?:nfs4?|cifs|smb[23]?|smbfs|lustre|parastor(?:fs)?|gpfs|beegfs|ceph|ceph-fuse|glusterfs|afs|fuse\.(?:sshfs|glusterfs|ceph|parastor(?:fs)?))$/i
 
 export function parseProbe(stdout: string): ServerProbe | null {
   const values = new Map<string, string>()
@@ -95,7 +112,8 @@ export function parseProbe(stdout: string): ServerProbe | null {
   if (!os || !arch) return null
   // root is never killed (KillExcludeUsers), and a lingering user keeps their processes.
   const endsSessions = values.get('kill') === 'b true' && values.get('linger') !== 'yes' && values.get('uid') !== '0'
-  return { os, arch, endsSessions }
+  const sharedFilesystem = [values.get('dataFs'), values.get('databaseFs')].find((type) => type && SHARED_FILESYSTEM.test(type))
+  return { os, arch, endsSessions, ...(sharedFilesystem ? { sharedFilesystem } : {}) }
 }
 
 // The server as the backend needs it: reachable without a prompt, Linux, an architecture this build
@@ -110,6 +128,7 @@ export async function findSshBackendPlace(options: SshBackendOptions): Promise<{
   const probe = parseProbe(probed.stdout)
   if (!probe) return problem({ kind: 'ssh-unreachable', detail: said(probed) })
   if (probe.os !== 'Linux') return problem({ kind: 'os', os: probe.os })
+  if (probe.sharedFilesystem) return problem({ kind: 'ssh-shared-storage', filesystem: probe.sharedFilesystem })
   const arch = linuxArch(probe.arch)
   const archive = arch ? await options.archive(arch) : null
   if (!archive) return problem({ kind: 'arch', arch: probe.arch })

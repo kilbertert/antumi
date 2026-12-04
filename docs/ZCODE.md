@@ -4,9 +4,9 @@ Antumi 通过 ZCode 的 **app-server**（`zcode app-server --stdio`）接入 [ZC
 
 ## 安装
 
-Z.ai 只发布桌面版安装包（dmg / exe），没有单独的 CLI 发行版。可用的 `zcode` 有三种来源：
+Z.ai 只发布桌面版安装包（dmg / exe），没有单独的 CLI 发行版。Antumi 先找 PATH 上的 `zcode`，没有再找桌面版（`zcode-cli.ts` 的 `findZCode`）：
 
-- **ZCode 桌面版**：装好后 PATH 上的 `zcode` 指向应用内置的运行时。app-server 和 `--prompt` 都能用，终端界面（TUI）用不了，Antumi 也用不到它。
+- **ZCode 桌面版**：不往 PATH 放 `zcode`。它自己运行 Agent 的方式是用应用的 Electron 以 Node 身份（`ELECTRON_RUN_AS_NODE=1`）跑内置的 `resources/glm/zcode.cjs`（ZCode 仓库 `docs/runtime-tools/agent-electron-node-runtime.md`），Antumi 照做：macOS 找 `/Applications` 和 `~/Applications` 下的 `ZCode.app`，Windows 找安装程序的两个默认位置 `%LOCALAPPDATA%\Programs\ZCode` 和 `%ProgramFiles%\ZCode`（装到别处的找不到，可改装 `zcode-app-cli`）。这个脚本只在自己旁边找内置的服务商文件，桌面版放在 `resources/config/provider/zcode-builtin.json`，所以 Antumi 用 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` 指过去；ZCode 要求它和 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 同时给，后者给用户自己的 `~/.zcode/v2/provider_config.json`。Agent 跑的命令里没有 `ELECTRON_RUN_AS_NODE`（4.0.0 实测），不会影响它启动的 Electron 应用。升级跟着桌面版走，外部智能体 里不提供升级。
 - **`zcode-app-cli`**：社区维护的 npm 包，打包了桌面版同一个运行时，`npm install -g zcode-app-cli@latest`。设置 → 外部智能体 缺少 ZCode 时提供的就是这条命令，升级也按 npm 包走。
 - **从源码构建**：见 ZCode 仓库的 `apps/zcode-cli/docs/usage/01-quickstart.md`。
 

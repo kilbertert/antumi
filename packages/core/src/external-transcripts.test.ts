@@ -12,6 +12,10 @@ import { kimiTranscripts } from './agents/kimi/kimi-transcripts'
 import { geminiTranscripts } from './agents/gemini/gemini-transcripts'
 import { dshTranscripts } from './agents/dsh/dsh-transcripts'
 import { opencodeTranscripts } from './agents/opencode/opencode-transcripts'
+import { workbuddyTranscripts } from './agents/workbuddy/workbuddy-transcripts'
+import { agentCallsNote, startNote, teamCallsNote } from './agent-prompt'
+import { MEMORY_NOTE_TOOL } from '@antumi/protocol'
+import { PLAN_NOTE } from './plan-replies'
 import { cursorCliTranscripts } from './agents/cursor/cursor-cli-transcripts'
 import { cursorDesktopTranscripts, cursorDesktopUserDir } from './agents/cursor/cursor-desktop-transcripts'
 import { cursorTranscripts } from './agents/cursor/cursor-transcripts'
@@ -118,6 +122,79 @@ describe('external transcript sources', () => {
     expect(prompt?.kind === 'user' && prompt.images).toHaveLength(1)
     if (prompt?.kind === 'user') expect(await attachments.info(prompt.images[0]!.id)).toMatchObject({ width: 4, height: 3 })
     expect(items.filter((item) => item.kind === 'notice')).toHaveLength(1)
+  })
+
+  it('reads the WorkBuddy app’s own sessions, of both its builds, as WorkBuddy’s, with its account named by the build', async () => {
+    const china = path.join(root, '.workbuddy')
+    const intl = path.join(root, '.workbuddy-ai')
+    const at = (n: number) => ({ timestamp: 2_000 + n, sessionId: id, cwd })
+    jsonl(path.join(china, 'projects', 'project', `${id}.jsonl`), [
+      { type: 'session-meta', ...at(0), meta: {} },
+      { type: 'message', role: 'user', id: 'u1', ...at(1), content: [{ type: 'input_text', text: '整理这个文件夹' }] },
+      { type: 'message', role: 'assistant', id: 'a1', ...at(2), content: [{ type: 'output_text', text: '整理好了' }] },
+      { type: 'ai-title', ...at(3), aiTitle: '整理文件夹' }
+    ])
+    const other = 'b1c2d3e4-0000-4000-8000-000000000001'
+    jsonl(path.join(intl, 'projects', 'project', `${other}.jsonl`), [
+      { type: 'message', role: 'user', id: 'u1', timestamp: 3_000, sessionId: other, cwd, content: [{ type: 'input_text', text: 'Make slides' }] }
+    ])
+    // Each continues on an account of its own site; with none of that site, on whichever the conversation runs as.
+    const source = workbuddyTranscripts(() => ({ china, international: intl }), (edition) => (edition === 'international' ? 'intl-account' : null))
+    const summaries = (await source.scan()).sort((a, b) => a.startedAt - b.startedAt)
+    expect(summaries.map((summary) => [summary.sessionId, summary.title, summary.account ?? null])).toEqual([[id, '整理文件夹', null], [other, 'Make slides', 'intl-account']])
+    // Never a backend: WorkBuddy has one runtime, and a stage on another backend would start afresh rather than continue.
+    expect(summaries.every((summary) => summary.backend === undefined)).toBe(true)
+    expect(summaries[0]).toMatchObject({ cwd, source: 'desktop' })
+    const transcript = await source.read(summaries[0]!.file, attachments)
+    expect(transcript.messages.map((message) => message.text)).toEqual(['整理这个文件夹', '整理好了'])
+    // The app wraps each prompt: context blocks it adds, and the user's own words in <user_query>. Only those words are the user's.
+    const wrapped = 'd00dfeed-0000-4000-8000-000000000003'
+    const at2 = (n: number) => ({ timestamp: 5_000 + n, sessionId: wrapped, cwd })
+    const reminder = (role: string, body: string) => `<system-reminder data-role="${role}">\n${body}\n</system-reminder>\n`
+    jsonl(path.join(china, 'projects', 'project', `${wrapped}.jsonl`), [
+      { type: 'message', role: 'user', id: 'w1', ...at2(1), content: [{ type: 'input_text', text: `${reminder('user-context', '<user_info>\nOS Version: darwin\n</user_info>\n<identity_context>\nfiles\n</identity_context>')}${reminder('additional-data', '<current_time>now</current_time>')}<user_query>hello</user_query>` }] },
+      { type: 'message', role: 'assistant', id: 'w2', ...at2(2), content: [{ type: 'output_text', text: '你好' }] },
+      // A message that is the app's context alone, no words of the user's: not a message of the user's at all.
+      { type: 'message', role: 'user', id: 'w3', ...at2(3), content: [{ type: 'input_text', text: reminder('user-context', '<craft_mode>\nYou are now in Agent mode.\n</craft_mode>') }] },
+      { type: 'message', role: 'user', id: 'w4', ...at2(4), content: [{ type: 'input_text', text: `${reminder('user-context', '<craft_mode>\nAgent mode\n</craft_mode>')}<user_query>测试导入对话</user_query>` }] }
+    ])
+    const unwrapped = (await source.scan()).find((summary) => summary.sessionId === wrapped)!
+    expect(unwrapped.firstPrompt).toBe('hello')
+    const read = await source.read(unwrapped.file, attachments)
+    expect(read.messages.filter((message) => message.role === 'user').map((message) => message.text)).toEqual(['hello', '测试导入对话'])
+    expect(JSON.stringify(read)).not.toContain('system-reminder')
+    expect(JSON.stringify(read)).not.toContain('user_query')
+    // A session Antumi continued has Antumi's own start note ahead of the first message it sent (ACP has no system prompt): the note
+    // is Antumi's, not the user's, and only the words after it are theirs.
+    const continued = 'feedf00d-0000-4000-8000-000000000004'
+    const note = startNote({ instructions: `${agentCallsNote((name) => name, MEMORY_NOTE_TOOL)}\n\n${teamCallsNote((name) => name)}`, todos: true })!
+    jsonl(path.join(china, 'projects', 'project', `${continued}.jsonl`), [
+      { type: 'message', role: 'user', id: 'n1', timestamp: 6_001, sessionId: continued, cwd, content: [{ type: 'input_text', text: `${reminder('user-context', '<craft_mode>x</craft_mode>')}<user_query>${note}\n\n你在什么agent里面工作</user_query>` }] },
+      { type: 'message', role: 'assistant', id: 'n2', timestamp: 6_002, sessionId: continued, cwd, content: [{ type: 'output_text', text: 'WorkBuddy' }] },
+      // A message of the user's that only mentions the same words is theirs, whole.
+      { type: 'message', role: 'user', id: 'n3', timestamp: 6_003, sessionId: continued, cwd, content: [{ type: 'input_text', text: '<user_query>回复里列出要用户之后去做的事时怎么办？</user_query>' }] }
+    ])
+    const fromAntumi = await source.read((await source.scan()).find((summary) => summary.sessionId === continued)!.file, attachments)
+    expect(fromAntumi.messages.filter((message) => message.role === 'user').map((message) => message.text)).toEqual(['你在什么agent里面工作', '回复里列出要用户之后去做的事时怎么办？'])
+    // A plan-mode note likewise.
+    const planned = 'feedf00d-0000-4000-8000-000000000005'
+    jsonl(path.join(china, 'projects', 'project', `${planned}.jsonl`), [
+      { type: 'message', role: 'user', id: 'p1', timestamp: 7_001, sessionId: planned, cwd, content: [{ type: 'input_text', text: `${note}\n\n${PLAN_NOTE}\n\n先看看代码` }] }
+    ])
+    const plan = await source.read((await source.scan()).find((summary) => summary.sessionId === planned)!.file, attachments)
+    expect(plan.messages.map((message) => message.text)).toEqual(['先看看代码'])
+    // Read again (and a session read after another), the same: nothing in the reading keeps state from one prompt to the next.
+    const again = await source.read(unwrapped.file, attachments)
+    expect(again.messages.filter((message) => message.role === 'user').map((message) => message.text)).toEqual(['hello', '测试导入对话'])
+    // CodeBuddy's own sessions are not WorkBuddy's, and a file outside the app's folders is not read as one.
+    const codebuddyHome = path.join(root, '.codebuddy')
+    const stray = jsonl(path.join(codebuddyHome, 'projects', 'project', 'c0ffee00-0000-4000-8000-000000000002.jsonl'), [
+      { type: 'message', role: 'user', id: 'u1', timestamp: 4_000, sessionId: 'c0ffee00-0000-4000-8000-000000000002', cwd, content: [{ type: 'input_text', text: 'CodeBuddy only' }] }
+    ])
+    expect((await source.scan()).map((summary) => summary.sessionId)).not.toContain('c0ffee00-0000-4000-8000-000000000002')
+    await expect(source.read(stray, attachments)).rejects.toThrow(/不是 WorkBuddy/)
+    // A build that is not installed reads as no sessions, not an error.
+    expect(await workbuddyTranscripts(() => ({ china: path.join(root, 'absent'), international: path.join(root, 'absent-ai') })).scan()).toEqual([])
   })
 
   it('replays Gemini replacement snapshots and rewinds without resurrecting old messages', async () => {

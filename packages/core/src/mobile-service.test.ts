@@ -1,5 +1,6 @@
 import { createHash, createDecipheriv, createECDH, hkdfSync, randomBytes } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,7 +8,7 @@ import { base64Url, decodeChatLink, decodePairingCode, type Conversation, type M
 import type { CoreToGateway } from './gateway-ipc'
 import { MobileService, type GatewayLauncher } from './mobile-service'
 import type { HarmonyNotice } from './harmony-push'
-import { MobileStore } from './mobile-store'
+import { MobileSettings, MobileStore } from './mobile-store'
 import type { Connection } from './rpc-server'
 import { TaskStore } from './task-store'
 
@@ -90,6 +91,31 @@ describe('MobileService', () => {
     store.close()
     tasks.close()
     rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('browses only a shared project directory and checks it again after sharing stops', async () => {
+    const root = path.join(await realpath(dir), 'shared')
+    mkdirSync(root)
+    const project = path.join(root, 'new-project')
+    mkdirSync(project)
+    const outside = path.join(dir, 'shared-other')
+    mkdirSync(outside)
+    symlinkSync(outside, path.join(root, 'linked'), 'junction')
+    await expect(service.projectFolders()).rejects.toMatchObject({ reason: 'mobile-folder-not-shared' })
+    await service.setProjectRoot(root)
+    expect(store.settings().projectRoot).toBe(root)
+    expect(await service.projectFolders()).toEqual({ path: root, folders: [project] })
+    expect(await service.sharedProject(project)).toBe(project)
+    await expect(service.sharedProject(outside)).rejects.toMatchObject({ reason: 'mobile-folder-not-shared' })
+    await expect(service.projectFolders(path.join(root, 'linked'))).rejects.toMatchObject({ reason: 'mobile-folder-not-shared' })
+    await expect(service.sharedProject(path.join(root, 'missing'))).rejects.toMatchObject({ reason: 'mobile-folder-unavailable' })
+    await service.setProjectRoot(null)
+    await expect(service.sharedProject(project)).rejects.toMatchObject({ reason: 'mobile-folder-not-shared' })
+  })
+
+  it('keeps the other settings when a stored shared folder is unreadable', () => {
+    expect(MobileSettings.parse({ enabled: true, port: 7311, pushUrl: null, projectRoot: 5, extraHosts: [], subscriptions: {} })).toMatchObject({ enabled: true, projectRoot: null })
+    expect(MobileSettings.parse({ enabled: true, port: 7311, pushUrl: null, extraHosts: [], subscriptions: {} })).toMatchObject({ enabled: true, projectRoot: null })
   })
 
   it('keeps its settings, and starts the gateway only once turned on', async () => {
@@ -238,6 +264,24 @@ describe('MobileService', () => {
     expect(pushes.map((push) => receiver.read(push.body))).toEqual(expect.arrayContaining([first, second].map((notice) => ({
       v: 3, c: computer, id: taskId, eventId: notice.id, pairedAt: 10
     }))))
+  })
+
+  it('encrypts a quota change once for the paired phone that requested it', async () => {
+    await service.start('ws://127.0.0.1:1/?token=t')
+    await service.setEnabled(true)
+    await vi.waitFor(() => expect(service.status().state).toBe('running'))
+    const receiver = pushReceiver('https://push.example/quota')
+    for (const id of ['new', 'legacy', 'revoked']) {
+      store.add({ id, name: id, platform: 'android', publicKey: id, access: 'view', pairedAt: 1 })
+      service.setPush(phone(id), { ...receiver.subscription, ...(id !== 'legacy' && { quotaPairedAt: 7 }) })
+    }
+    service.revoke('revoked')
+    const alert = { id: '21d98f36-e912-44ca-b990-bbac0f48895b', target: { kind: 'agent', agent: 'codex', account: 'work' },
+      subject: 'Codex · work', window: 'weekly', model: null, level: 'low', resetsAt: null } as const
+    service.pushQuota(alert)
+    service.pushQuota(alert)
+    await vi.waitFor(() => expect(pushes).toHaveLength(1))
+    expect(receiver.read(pushes[0]!.body)).toMatchObject({ v: 4, id: 'codex/work', eventId: alert.id, pairedAt: 7, en: 'Weekly · Quota low' })
   })
 
   it.each(['accepted', 'rejected', 'pending', 'replaced'] as const)('sends exit pushes with a %s v2 failure push', async (outcome) => {

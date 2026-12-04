@@ -9,11 +9,21 @@ import path from 'node:path'
 import { z } from 'zod'
 import { Rejection } from '../../rejection'
 import { UsageFetchError } from '../../usage-source'
-import { AntigravityBackend, activeAntigravityBackend, agyCliTokenFile, antigravityMetaFile, backendDataDir, ensureOAuthSettingsUnlocked, withAntigravityAccountLock, writePrivateJsonAtomic, agyCliCommand, requireAgyCli } from './antigravity-backend'
+import { AntigravityBackend, activeAntigravityBackend, agyCliTokenFile, antigravityMetaFile, backendDataDir, ensureOAuthSettingsUnlocked, isDefaultGeminiHome, standaloneAgyCliTokenFiles, withAntigravityAccountLock, writePrivateJsonAtomic, agyCliCommand, requireAgyCli } from './antigravity-backend'
 
 export const ManagedCredential = z.object({ client_id: z.string().min(1), client_secret: z.string().min(1), refresh_token: z.string().min(1), token_uri: z.string().default('https://oauth2.googleapis.com/token'), scopes: z.array(z.string()).optional(), project_id: z.string().default('') })
 export type ManagedCredential = z.infer<typeof ManagedCredential>
-export const AgyCliCredential = z.object({ token: z.object({ access_token: z.string().default(''), token_type: z.string().default('Bearer'), refresh_token: z.string().min(1), expiry: z.string().default('') }), auth_method: z.string().default('consumer'), id_token: z.string().optional() })
+export const AgyCliCredential = z.looseObject({
+  token: z.looseObject({
+    access_token: z.string().default(''),
+    token_type: z.string().default('Bearer'),
+    refresh_token: z.string().min(1),
+    expiry: z.string().default('')
+  }),
+  auth_method: z.string().default('consumer'),
+  id_token: z.string().optional(),
+  id_token_email: z.string().optional()
+})
 export type AgyCliCredential = z.infer<typeof AgyCliCredential>
 export const SlotMeta = z.object({
   version: z.literal(1),
@@ -31,6 +41,17 @@ async function readJson(file: string): Promise<unknown> {
 }
 export const readManagedCredential = async (home?: string) => ManagedCredential.safeParse(await readJson(managedFile(home))).data ?? null
 export const readAgyCliCredential = async (home?: string) => AgyCliCredential.safeParse(await readJson(agyCliTokenFile(home))).data ?? null
+// Standalone agy CLI writes file tokens under <GEMINI_HOME>/antigravity-cli/ (or legacy
+// jetski-standalone-oauth-token). Only the user's own Gemini home may reuse them; isolated
+// multi-account slots must never inherit the host CLI sign-in.
+export async function readStandaloneAgyCliCredential(home?: string): Promise<AgyCliCredential | null> {
+  if (!isDefaultGeminiHome(home)) return null
+  for (const file of standaloneAgyCliTokenFiles(home)) {
+    const parsed = AgyCliCredential.safeParse(await readJson(file)).data
+    if (parsed) return parsed
+  }
+  return null
+}
 export const readAntigravityMeta = async (home?: string) => SlotMeta.safeParse(await readJson(antigravityMetaFile(home))).data ?? null
 export const writePrivateJson = writePrivateJsonAtomic
 
@@ -188,17 +209,22 @@ export function toManagedToken(agy: AgyCliCredential, template: Pick<ManagedCred
 }
 
 type CredentialIdentity = { sub: string | null; email: string | null; emailHint: string | null; verified: boolean; refreshHash: string }
-export async function resolveCredentialIdentity(backend: AntigravityBackend, home?: string, options: { network?: boolean; fetchImpl?: typeof fetch } = {}): Promise<CredentialIdentity | null> {
-  const managed = backend === 'managed-acp' ? await readManagedCredential(home) : null
-  const agy = backend === 'agy-cli' ? await readAgyCliCredential(home) : null
+const agyEmailHint = (agy: AgyCliCredential | null): string | null =>
+  decodeJwtIdentity(agy?.id_token).email ?? (agy?.id_token_email?.trim() || null)
+async function resolveIdentityFromCredential(
+  source: { managed: ManagedCredential | null; agy: AgyCliCredential | null },
+  home?: string,
+  options: { network?: boolean; fetchImpl?: typeof fetch } = {}
+): Promise<CredentialIdentity | null> {
+  const { managed, agy } = source
   const token = managed?.refresh_token ?? agy?.token.refresh_token
   if (!token) return null
   const hash = refreshHash(token)
   const meta = await readAntigravityMeta(home)
-  const decoded = decodeJwtIdentity(agy?.id_token)
+  const emailHint = agyEmailHint(agy)
   const cached = meta?.verified?.refreshHash === hash ? meta.verified : null
-  if (cached && !options.network) return { ...cached, emailHint: decoded.email, verified: true }
-  if (!options.network) return { sub: null, email: null, emailHint: decoded.email, verified: false, refreshHash: hash }
+  if (cached && !options.network) return { ...cached, emailHint, verified: true }
+  if (!options.network) return { sub: null, email: null, emailHint, verified: false, refreshHash: hash }
   let bearer = agy?.token.access_token ?? ''
   if (managed) bearer = (await refreshManagedAccessToken(managed, options.fetchImpl)).accessToken
   else if (agy && (!bearer || !(Date.parse(agy.token.expiry) > Date.now()))) {
@@ -208,7 +234,29 @@ export async function resolveCredentialIdentity(backend: AntigravityBackend, hom
       : (await refreshAgyCliAccessTokenSilently(agy)).accessToken
   }
   const verified = await verifyOAuthIdentity(bearer, options.fetchImpl)
-  return { sub: verified?.sub ?? null, email: verified?.email ?? null, emailHint: decoded.email, verified: Boolean(verified?.sub), refreshHash: hash }
+  return { sub: verified?.sub ?? null, email: verified?.email ?? null, emailHint, verified: Boolean(verified?.sub), refreshHash: hash }
+}
+export async function resolveCredentialIdentity(backend: AntigravityBackend, home?: string, options: { network?: boolean; fetchImpl?: typeof fetch } = {}): Promise<CredentialIdentity | null> {
+  const managed = backend === 'managed-acp' ? await readManagedCredential(home) : null
+  const agy = backend === 'agy-cli' ? await readAgyCliCredential(home) : null
+  return resolveIdentityFromCredential({ managed, agy }, home, options)
+}
+async function resolveStandaloneImportIdentity(
+  agy: AgyCliCredential,
+  home: string | undefined,
+  options: { fetchImpl?: typeof fetch } = {}
+): Promise<CredentialIdentity> {
+  const hash = refreshHash(agy.token.refresh_token)
+  const emailHint = agyEmailHint(agy)
+  const meta = await readAntigravityMeta(home)
+  const cached = meta?.verified?.refreshHash === hash ? meta.verified : null
+  if (cached) return { ...cached, emailHint, verified: true }
+  const bearer = agy.token.access_token
+  if (bearer && Date.parse(agy.token.expiry) > Date.now()) {
+    const verified = await verifyOAuthIdentity(bearer, options.fetchImpl).catch(() => null)
+    if (verified?.sub) return { sub: verified.sub, email: verified.email, emailHint, verified: true, refreshHash: hash }
+  }
+  return { sub: null, email: null, emailHint, verified: false, refreshHash: hash }
 }
 async function credentialHashes(home?: string) {
   const [managed, agy] = await Promise.all([readManagedCredential(home), readAgyCliCredential(home)])
@@ -227,6 +275,15 @@ async function saveMeta(home: string | undefined, authoritative: AntigravityBack
     syncBaseline: { ...hashes, authoritative }, updatedAt: Date.now()
   })
 }
+async function writeObservedMeta(home: string | undefined, identity: CredentialIdentity): Promise<void> {
+  const previous = await readAntigravityMeta(home)
+  await writePrivateJson(antigravityMetaFile(home), {
+    version: 1, verified: verifiedMeta(identity), emailHint: identity.email ?? identity.emailHint,
+    projectId: previous?.projectId ?? null, projectRefreshHash: previous?.projectRefreshHash ?? null,
+    // Identity observation must never become a synchronization baseline.
+    syncBaseline: previous?.syncBaseline ?? null, updatedAt: Date.now()
+  })
+}
 export async function readAntigravityIdentity(home?: string): Promise<{ email: string | null; sub: string | null }> {
   const backend = await activeAntigravityBackend()
   return withAntigravityAccountLock(home, async () => {
@@ -234,17 +291,27 @@ export async function readAntigravityIdentity(home?: string): Promise<{ email: s
     if (current?.verified) return { sub: current.sub, email: current.email }
     const source = current ? backend : backend === 'agy-cli' ? 'managed-acp' : 'agy-cli'
     const initial = current ?? await resolveCredentialIdentity(source, home)
-    if (!initial) return { sub: null, email: null }
-    const identity = await resolveCredentialIdentity(source, home, { network: true }).catch(() => initial)
-    const fresh = await resolveCredentialIdentity(source, home)
-    if (!identity || fresh?.refreshHash !== initial.refreshHash || identity.refreshHash !== initial.refreshHash) return { sub: null, email: fresh?.emailHint ?? null }
-    const previous = await readAntigravityMeta(home)
-    await writePrivateJson(antigravityMetaFile(home), {
-      version: 1, verified: verifiedMeta(identity), emailHint: identity.email ?? identity.emailHint,
-      projectId: previous?.projectId ?? null, projectRefreshHash: previous?.projectRefreshHash ?? null,
-      // Identity observation must never become a synchronization baseline.
-      syncBaseline: previous?.syncBaseline ?? null, updatedAt: Date.now()
-    })
+    if (initial) {
+      const identity = await resolveCredentialIdentity(source, home, { network: true }).catch(() => initial)
+      const fresh = await resolveCredentialIdentity(source, home)
+      if (!identity || fresh?.refreshHash !== initial.refreshHash || identity.refreshHash !== initial.refreshHash) return { sub: null, email: fresh?.emailHint ?? null }
+      await writeObservedMeta(home, identity)
+      return { sub: identity.verified ? identity.sub : null, email: identity.email ?? identity.emailHint }
+    }
+    if (backend !== 'agy-cli') return { sub: null, email: null }
+    const standalone = await readStandaloneAgyCliCredential(home)
+    if (!standalone) return { sub: null, email: null }
+    const standaloneInitial = await resolveIdentityFromCredential({ managed: null, agy: standalone }, home)
+    if (!standaloneInitial) return { sub: null, email: null }
+    if (standaloneInitial.verified) return { sub: standaloneInitial.sub, email: standaloneInitial.email }
+    const identity = await resolveIdentityFromCredential({ managed: null, agy: standalone }, home, { network: true }).catch(() => standaloneInitial)
+    const [afterManaged, afterAgy, freshStandalone] = await Promise.all([readManagedCredential(home), readAgyCliCredential(home), readStandaloneAgyCliCredential(home)])
+    if (afterManaged || afterAgy) return { sub: null, email: null }
+    const fresh = freshStandalone ? await resolveIdentityFromCredential({ managed: null, agy: freshStandalone }, home) : null
+    if (!identity || fresh?.refreshHash !== standaloneInitial.refreshHash || identity.refreshHash !== standaloneInitial.refreshHash) {
+      return { sub: null, email: fresh?.emailHint ?? null }
+    }
+    await writeObservedMeta(home, identity)
     return { sub: identity.verified ? identity.sub : null, email: identity.email ?? identity.emailHint }
   })
 }
@@ -280,7 +347,19 @@ export async function syncAfterAntigravityLogin(home: string | undefined, logged
 export async function syncForAntigravityBackendSwitch(home: string | undefined, targetBackend: AntigravityBackend, options: { fetchImpl?: typeof fetch } = {}): Promise<void> {
   return withAntigravityAccountLock(home, async () => {
     const [managed, agy, meta] = await Promise.all([readManagedCredential(home), readAgyCliCredential(home), readAntigravityMeta(home)])
-    if (!managed && !agy) return
+    if (!managed && !agy) {
+      if (targetBackend !== 'agy-cli') return
+      const standalone = await readStandaloneAgyCliCredential(home)
+      if (!standalone) return
+      const identity = await resolveStandaloneImportIdentity(standalone, home, options)
+      // Re-check Antumi's own slots in case credentials appeared during async verification.
+      const [afterManaged, afterAgy] = await Promise.all([readManagedCredential(home), readAgyCliCredential(home)])
+      if (afterManaged || afterAgy) return
+      await writePrivateJson(agyCliTokenFile(home), standalone)
+      await ensureOAuthSettingsUnlocked('agy-cli', home)
+      await saveMeta(home, 'agy-cli', identity)
+      return
+    }
     const initial = { managedRefreshHash: managed ? refreshHash(managed.refresh_token) : null, agyCliRefreshHash: agy ? refreshHash(agy.token.refresh_token) : null }
     const targetExists = targetBackend === 'managed-acp' ? managed : agy
     if (!managed || !agy) {
@@ -307,7 +386,8 @@ export async function hasAnyAntigravityCredential(home?: string, backend?: Antig
   const target = backend ?? await activeAntigravityBackend()
   const [managed, agy] = await Promise.all([readManagedCredential(home), readAgyCliCredential(home)])
   if (target === 'managed-acp' ? managed : agy) return true
-  return target === 'agy-cli' ? managed !== null : agy !== null && await findOAuthClientTemplate(home) !== null
+  if (target === 'agy-cli') return managed !== null || await readStandaloneAgyCliCredential(home) !== null
+  return agy !== null && await findOAuthClientTemplate(home) !== null
 }
 export async function clearAntigravityCredentials(home?: string): Promise<void> {
   await Promise.all([managedFile(home), agyCliTokenFile(home), antigravityMetaFile(home)].map(file => rm(file, { force: true })))

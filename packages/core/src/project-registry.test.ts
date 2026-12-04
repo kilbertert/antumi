@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -49,6 +50,30 @@ describe('ProjectRegistry', () => {
     // A late background response cannot bring a forgotten path back to the recent list.
     projects.rememberChoices([choices[1]!])
     expect(projects.suggestions().paths).not.toContain(copy)
+  })
+
+  it('gives a worktree\'s place to the repository it belongs to, one that is gone by what was known of it', async () => {
+    const root = realpathSync(dir)
+    const app = path.join(root, 'app')
+    const worktree = path.join(root, 'copy')
+    execFileSync('git', ['init', '-q', '-b', 'main', app])
+    execFileSync('git', ['-C', app, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'])
+    execFileSync('git', ['-C', app, 'worktree', 'add', '-qb', 'feature', worktree])
+    const gone = path.join(root, 'gone')
+    const lib = path.join(root, 'lib')
+    const unknown = path.join(root, 'unknown')
+    projects.rememberChoices([{ path: gone, source: lib, branch: 'old', worktree: true }])
+    projects.remember([unknown])
+    projects.remember([gone])
+    projects.remember([worktree])
+    await projects.settle()
+    // Each source takes the time its copy was last used; a folder nothing is known of stays.
+    expect(projects.recent()).toEqual([app, lib, unknown])
+    projects.remember([app])
+    projects.remember([worktree])
+    await projects.settle()
+    expect(projects.recent()).toEqual([app, lib, unknown])
+    expect(projects.suggestions().choices).toEqual([{ path: app, source: null, branch: null, worktree: false }])
   })
 
   it('stores and forgets paths in their normal form', () => {

@@ -5,11 +5,11 @@ import type { AgentKind, ChatItem, Conversation } from '@antumi/protocol'
 import { pathShortener } from '../chat-state'
 import { useWatchedChat } from '../chat-watch'
 import { dismissError, perform, useCore } from '../core-store'
-import { layoutRequestPopup, onRequestPopupAttention, onRequestPopupGeometry, onRequestPopupWanted, openFromRequestPopup, setRequestPopupInteractive, type PopupGeometry } from '../desktop-bridge'
+import { layoutRequestPopup, onRequestPopupAttention, onRequestPopupGeometry, onRequestPopupWanted, openFromRequestPopup, setRequestPopupComposing, setRequestPopupInteractive, type PopupGeometry } from '../desktop-bridge'
 import type { ActionableTarget } from '../attention'
 import { agentLabel } from '../labels'
 import { usePreferences } from '../preferences'
-import { islandActivity, popupKey, popupKind, popupLabel, popupQueue, type ActivityEntry, type PopupEntry, type PopupKind } from '../request-popup'
+import { followPopupComposition, islandActivity, popupKey, popupKind, popupLabel, popupQueue, type ActivityEntry, type PopupEntry, type PopupKind } from '../request-popup'
 import { ChatSurfaceContext, type ChatSurface } from './chat-surface'
 import { PendingRequests } from './ChatDock'
 import { ChatRoots } from './ChatMarkdown'
@@ -216,6 +216,11 @@ export function RequestPopup() {
       window.removeEventListener('blur', blurred)
     }
   }, [present])
+
+  // A folded island can keep its request mounted, but it no longer owns the composition.
+  useLayoutEffect(() => {
+    if (active && island) return followPopupComposition(setRequestPopupComposing)
+  }, [active, island, entry?.conversationId, entry?.request.requestId])
 
   // All answered: done until asked again. Asked for but nothing came up in time: the same.
   useEffect(() => {

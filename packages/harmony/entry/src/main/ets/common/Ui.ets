@@ -22,10 +22,10 @@ export class TypeSize {
 // The agents whose marks ship as the app's media (resources/base/media/agent_<id>.svg). TRAE's is
 // Simple Icons 16.39.0's, as the desktop's (the drawing is CC0; the logo is ByteDance's trademark);
 // omp's is assets/icon.svg in can1357/oh-my-pi, in one colour, as the desktop's; Hermes Agent's is
-// the desktop's monogram.
-const MARKED: string[] = ['claude', 'codex', 'cursor', 'opencode', 'pi', 'dsh', 'antigravity', 'zcode', 'kimi', 'gemini', 'codebuddy', 'codearts', 'trae', 'omp', 'hermes'];
+// the desktop's monogram. WorkBuddy's is its own logo (assets.workbuddy.cn), in its own colours, as the desktop's.
+const MARKED: string[] = ['claude', 'codex', 'cursor', 'opencode', 'pi', 'dsh', 'antigravity', 'zcode', 'kimi', 'gemini', 'codebuddy', 'codearts', 'trae', 'omp', 'hermes', 'workbuddy', 'mcode'];
 // Marks drawn in their own colours rather than the text's.
-const COLOURED: string[] = ['dsh', 'antigravity', 'gemini', 'codebuddy', 'codearts'];
+const COLOURED: string[] = ['dsh', 'antigravity', 'gemini', 'codebuddy', 'codearts', 'workbuddy'];
 
 export function agentMark(agent: string): Resource {
   if (agent === 'claude') return $r('app.media.agent_claude');
@@ -42,6 +42,8 @@ export function agentMark(agent: string): Resource {
   if (agent === 'trae') return $r('app.media.agent_trae');
   if (agent === 'omp') return $r('app.media.agent_omp');
   if (agent === 'hermes') return $r('app.media.agent_hermes');
+  if (agent === 'mcode') return $r('app.media.agent_mcode');
+  if (agent === 'workbuddy') return $r('app.media.agent_workbuddy');
   return $r('app.media.agent_codearts');
 }
 

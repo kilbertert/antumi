@@ -1,4 +1,4 @@
-import { access } from 'node:fs/promises'
+import { access, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { gte } from 'semver'
 import type { GitWorkspace } from '@antumi/protocol'
@@ -52,6 +52,29 @@ export async function mainCheckout(directory: string): Promise<string | null> {
   }
   const [first, detail] = await gitWorktreeFields(directory)
   return first && detail !== 'bare' ? worktreeFieldPath(first) : null
+}
+
+// The project a folder is listed under: its main checkout, so a linked worktree sits with the
+// repository it belongs to. undefined where git cannot say, which leaves the folder its own project.
+export async function projectGroupPath(directory: string): Promise<string | undefined> {
+  if (!path.isAbsolute(directory)) return undefined
+  try {
+    const project = await mainCheckout(directory)
+    return project ? await realpath(project) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const PROJECT_LOOKUPS = 8
+
+export async function projectGroupPaths(directories: Iterable<string>): Promise<Map<string, string | undefined>> {
+  const folders = [...new Set(directories)]
+  const groups = new Map<string, string | undefined>()
+  for (let offset = 0; offset < folders.length; offset += PROJECT_LOOKUPS) {
+    await Promise.all(folders.slice(offset, offset + PROJECT_LOOKUPS).map(async (folder) => groups.set(folder, await projectGroupPath(folder))))
+  }
+  return groups
 }
 
 export async function removeGitWorktree(checkout: string): Promise<void> {

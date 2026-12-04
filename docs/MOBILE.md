@@ -63,7 +63,7 @@ core 按[腾讯 iLink 协议](https://github.com/Tencent/openclaw-weixin/blob/ma
 | 回答请求（全部选项）、回答问答卡 | 内置浏览器 |
 | 发文字和图片、打断本轮、继续已停的会话；把聊天里的图片存到相册 | 设置、账号、服务商、MCP、插件、来源凭据 |
 | 改权限模式、模型和推理强度；归档、删除独立会话 | 添加任意项目路径 |
-| 在最近项目里新建会话（可选 worktree、权限模式、模型和推理强度） | 结束 Agent 进程、停后台工具 |
+| 在最近项目或电脑共享的文件夹里新建会话（可选 worktree、权限模式、模型和推理强度） | 结束 Agent 进程、停后台工具 |
 | 任务看板：在最近项目里新建任务、开始、接受或标记完成、取消 | 不经局域网、Tailscale 或中转服务器的远程连接；内置地址、对所有人开放的公共中转 |
 | App 自己的推送（UnifiedPush）和 ntfy 推送、打开时验证指纹或面容、检查更新 | |
 
@@ -214,10 +214,11 @@ core 也按序列化后的 UTF-8 字节数限制手机收到的聊天页，给 R
 |---|---|---|---|
 | 读会话 | `conversations.list` `get` `watchChat` `unwatchChat` `chatItems` `messages` `search` `chatCatalog` `configuration` | ✓ | ✓ |
 | 读其他 | `attachments.stat` `read`、`tasks.list`、`usage.list`、`projects.recent`、`system.environment`、`todos.list`（会话的待办，core 说 `mobile-todos` 时才有） | ✓ | ✓ |
+| 查看委派 | `agentCalls.list`（不传 `read`）、`agentCalls.changed`，需 `mobile-agent-calls`；查看不消费待交回主会话的结果 | ✓ | ✓ |
 | 回答请求 | `conversations.respond`（全部参数，和电脑上一样） | ✓ | |
 | 发消息 | `conversations.send` `cancelQueued` `sendQueued` `retryTurn`、`attachments.begin` `append` `commit` | ✓ | |
-| @ 和 / | `conversations.searchFiles`（只搜这个会话自己的项目目录）、`agentCalls.targets` `squadCalls.targets`、`chatCommands.list`（只读，不能保存或删除），core 说 `mobile-mentions` 时才有 | ✓ | |
-| 会话控制 | `conversations.interrupt`（结束本轮）、`continue`、`setOption`、`handoff`（只限独立会话）、`create`（只能用最近项目）、`projects.branches`（同样只限最近项目）、`translate`（用会话 Agent 的小模型翻译回复，core 说 `mobile-translate` 时才有）、`stopBackground`（单独停下一项后台工作，core 说 `mobile-background` 时才有）、`todos.check`（勾掉或改回一项待办，增删改留在电脑上） | ✓ | |
+| @ 和 / | `conversations.searchFiles`（只搜这个会话自己的项目目录）、`agentCalls.targets` `squadCalls.targets`、`chatCommands.list`（需 `mobile-mentions`）；新会话通过 `mobile.draftCompletions` 查询手机可选项目里的候选（需 `mobile-draft-completions`） | ✓ | |
+| 会话控制 | `conversations.interrupt`（结束本轮）、`continue`、`setOption`、`handoff`（只限独立会话）、`create`、`projects.branches`（最近项目或共享目录内的项目）、`mobile.projectFolders`（浏览共享目录）、`translate`（用会话 Agent 的小模型翻译回复，core 说 `mobile-translate` 时才有）、`stopBackground`（单独停下一项后台工作，core 说 `mobile-background` 时才有）、`todos.check`（勾掉或改回一项待办，增删改留在电脑上） | ✓ | |
 | 会话管理 | `conversations.setArchived`、`delete`（任务会话仍由任务管理） | ✓ | |
 | 任务 | `tasks.create`（只能用最近项目）、`start`、`resumeChat`（core 声明 `mobile-task-chat-resume` 时）、`move`（只到完成）、`cancel` | ✓ | |
 | 推送 | `mobile.pushKey` `mobile.setPush`（只能由手机调用，登记它自己的推送地址） | ✓ | ✓ |
@@ -228,7 +229,8 @@ core 也按序列化后的 UTF-8 字节数限制手机收到的聊天页，给 R
 - Android 会话列表长按或左滑打开归档、删除菜单；仅在可操作且 core 声明 `mobile-conversation-actions` 时提供。正在工作的会话等本轮结束才能归档，删除前确认并提示会同时删除委派、停止 Agent，项目文件和 worktree 保留。任务会话、委派成员、小队和群聊成员不提供此菜单。归档的会话可在电脑端恢复。
 
 - 回答请求的选项照着请求里给出的画（`choices`，没有时按 `decisions`），执行计划时可以选它给出的权限模式（`runModes`）。问答卡按电脑上的方式回答（`allow` 加 `answers`）。
-- 手机新建会话时，core 检查每个项目路径都在 `projects.recent()` 里，并且不能带 `helperOf` 和 `profileId`，否则以 `mobile-project-not-recent` 拒绝。`projects.branches` 也只答最近项目，手机用它判断项目是不是 Git 仓库，不是就不提供 worktree（和桌面端一样）；电脑答不了时照旧提供。
+- 在电脑的「设置 → 手机 → 手机可选项目目录」选择一个文件夹后，可操作的 Android 手机可以从「新建会话 → 项目 → 选择其他文件夹」浏览该目录，选中它或其子目录作为主项目。取消共享后，已用过的项目仍可从最近项目中选择。
+- 手机新建会话和查询分支时，core 检查每个项目是最近项目，或真实路径位于当前共享目录内；新建会话不能带 `helperOf` 和 `profileId`。手机调用 `projects.branches` 判断项目是不是 Git 仓库，不是就不提供 worktree（和桌面端一样）；电脑答不了时照旧提供。
 - 新建会话、任务和移交的 Agent 列表共用加载与重试逻辑。环境清单里的未知 Agent 检查和安装建议会被跳过，已认识的 Agent 仍严格校验；加载失败不等同于没有可用 Agent，协议校验失败显示简短的兼容提示。
 - 新建会话页的模型和推理强度来自 `conversations.chatCatalog`，能选的权限模式和默认模式用 protocol 的 `startModes`、`defaultStartMode`，和电脑上的新会话一样；没选的模型和推理强度不传，由 Agent 用自己的默认。项目放在弹出的列表里选，最近项目再多也不会把发送按钮挤到下面；可以选多个，先选的是主项目（Agent 的工作目录），其他作为附加目录。开 worktree 时 core 给每个项目各建一个，所以选中的都是 Git 仓库才提供。新建任务同样可以选多个仓库，第一个是主仓库。
 - 「停下」按钮对应 `interrupt`，只结束本轮。
@@ -274,6 +276,9 @@ core 也按序列化后的 UTF-8 字节数限制手机收到的聊天页，给 R
 - Noise 是纯 JS，不需要原生模块；相机、安全存储、指纹、选图用 Expo 的模块。因为用了 `expo-build-properties` 等配置插件，要用 development build（`expo prebuild` / `expo run:android`），不能用 Expo Go。
 - Hermes 可能缺的 `crypto.getRandomValues` 和 `TextDecoder` 由 `src/polyfills.ts` 补上（UTF-8 解码器有对照测试）。Noise 的 nonce 计数用普通数字而不是 BigInt 的 `DataView` 方法，避免依赖 Hermes 对它们的支持。
 - 页面：电脑列表 → 扫码配对 → 会话列表（等你、在跑、最近）→ 聊天页（消息、折叠的工具调用和思考、请求卡片、图片、选项）；另有新建会话、任务看板（任务详情、新建任务）、设置。
+- Android 会话列表可切换「按状态／按项目」。项目视图沿用桌面侧栏的主项目归属（含导入 worktree 的原项目）、名称排序和置顶规则；同名目录显示完整路径，「无项目」放在末尾。组内可选最近活动、创建时间或标题排序，视图、排序和折叠状态按配对电脑保存在本机。
+- 两种会话列表视图均可按标题、项目名称和聊天正文搜索，正文命中显示片段。查询复用 `conversations.search`，结果只显示当前电脑列表可见的会话（含「等你」中的委派子会话），配对只读权限也能使用。输入停止 200ms 后查询正文，过期回复按查询及连接丢弃；搜索时临时展开项目，清空后保留原视图、排序和折叠状态。
+- 委派进度：电脑声明 `mobile-agent-calls` 时，Android 主会话右上角可打开「委派」，列表显示成员名称、任务摘要及状态，点成员直接进入已启动的子会话查看实时输出和工具执行，「详情」面板可阅读完整任务和结果。名单先订阅更新再读快照，重连后重新读取。只读手机也能查看，确认和答复仍要求可操作权限。
 - 委派出去的子会话：会话列表连同它们一起拉（`includeDelegates`），但只在它等你确认或回答时列进「等你」，卡片上写由哪个会话委派；发起委派的会话的聊天页在输入框上方列出等你的子会话，点进去回答。子会话由发起方驱动，和电脑上一样不显示输入框和选项，只给一个回到发起方的链接。
 - 额度：连上后读一次 `usage.list`（四种窗口都要），之后跟 `usage.changed` 更新；电脑没给手机这个权限时就不显示。会话列表在「已连接」下给每个 Agent 一个标签（最紧的窗口，判断用 protocol 的 `quotaVerdict`），点开是各窗口的明细；电脑列表下面是当前电脑的明细卡片；新会话页在选中的 Agent（按所选模型）用满时提示何时重置。没登录、还没读到的 Agent 不显示。文字在 `src/quota-text.ts`。
 - 聊天页照电脑上的样子显示消息流：工具调用用电脑上的名字（命令、编辑、MCP 服务 · 工具、Antumi 自己的工具），连续的几次调用合成一行（「读取 3 个文件，运行 2 个命令」），改了文件的调用显示 +/− 和 diff，子 Agent 显示类型、用量、指令和结果，命令显示非零退出码和后台状态；用户消息里的引用显示成卡片，移交和切换分支的附注去掉；上下文压缩显示成分隔线，可重试的通知带重试按钮，额度用完说明何时恢复，每个回合结束显示用时和 tokens。这些判断和电脑共用 protocol 里的 `tool-calls.ts`、`chat-quotes.ts`、`delegation-delivery.ts`，文字在手机端自己的 `tool-labels.ts`、`chat-text.ts`。
@@ -296,7 +301,7 @@ core 也按序列化后的 UTF-8 字节数限制手机收到的聊天页，给 R
 `packages/harmony` 是 HarmonyOS NEXT 上的原生 App（ArkTS，stage 模型，API 26）。纯血鸿蒙不能装 APK（要经卓易通这类兼容层），所以另写了一个。它连同一个网关、走同一套配对和授权，电脑上把它当成又一部手机。
 
 - **功能**：配对（扫码或粘贴配对链接）、会话列表、聊天、回答请求、发文字和图片、新建会话和移交、任务看板、额度、多台电脑、App 锁和离线缓存；另有和桌面端一样的配色、深浅色、自定义背景、Markdown 主题和回复翻译。界面照 Android 版的组件和桌面端的 `DESIGN.md` 画，颜色取所选配色。
-- **@ 和 /**：输入 `@` 列出这个会话能叫的智能体和团队，以及它项目里名字对得上的文件和文件夹（`conversations.searchFiles`，手机不能用可搜任意目录的 `projects.searchFiles`）；开头输入 `/` 列出你自己的命令、Agent 自带的命令和技能（阶段 `state` 的 `commands`）。点一项就把它按 Agent 读得懂的写法放进输入框：能直接读 `@path` 的 Agent（Claude Code、Gemini）写 `@路径`，其余写路径本身；团队写成 `antumi://squad/<id>` 链接；你自己的命令发出时展开成它的提示词，要参数的先只放名字。手机的输入框是纯文本，不像电脑那样显示成小标签。规则照电脑端 `chat-mentions.ts` / `chat-commands.ts`，在 `model/mentions.ts`。
+- **@ 和 /**：输入 `@` 列出这个会话能叫的智能体和团队，以及它项目里名字对得上的文件和文件夹（`conversations.searchFiles`，手机不能用可搜任意目录的 `projects.searchFiles`）；开头输入 `/` 列出你自己的命令、Agent 自带的命令和技能。Codex 还支持在正文中连续插入多个技能。新建会话时按所选项目、Agent 和服务商查询首条消息可用的候选；已有会话使用本阶段上报的命令。点一项就把它按 Agent 读得懂的写法放进输入框：能直接读 `@path` 的 Agent（Claude Code、Gemini）写 `@路径`，其余写路径本身；团队写成 `antumi://squad/<id>` 链接；你自己的命令发出时展开成它的提示词，要参数的先只放名字。手机的输入框是纯文本，不像电脑那样显示成小标签。规则照电脑端 `chat-mentions.ts` / `chat-commands.ts`，在 `model/mentions.ts`。
 - **立刻插入**：Agent 正在工作、而且能接收插话（阶段的 `steerable`，如 Claude Code）时，输入框里有字就在发送键旁多一个「立刻插入」，用 `conversations.send` 的 `steer` 直接交给正在进行的这一轮；排队中的消息也可以「立刻插入」（`sendQueued` 带 `now`）。不能插话的 Agent 照旧排到回合结束后发送，和电脑端一样。
 - **动效**：照 `DESIGN.md`，只给进行中和等你处理的：在跑的 Agent 头像外一圈运行色缓慢呼吸，列表里等你确认或回答的卡片底色缓慢呼吸；新出现的行和卡片、确认和提问卡片用弹簧轻轻升起，按钮按下有回弹，清单里打勾的那一步跳一下。动效集中在 `common/Motion.ets`；系统打开「减少动画」（辅助功能）时全部停下，状态仍由颜色和文字表达。贴了自定义背景时，聊天输入框用系统的模糊材质（`backgroundBlurStyle`），透出背后的画面。
 - **桌面角标**：App 图标上的数字是等你确认或回答的会话数，就是列表第一段的条数。App 开着时手机自己按列表更新（`platform/Badge.ets`，`notificationManager.setBadgeNumber`，不用权限），只在连上电脑时更新，离线缓存可能是旧的；App 关着时，电脑每发一条华为推送都带上当前数（见「鸿蒙推送」）。两边按同一规则数：protocol 的 `waitingCount` 和手机 `model/conversation.ts` 的 `waitingCount`，测试里核对两者一致。
@@ -323,7 +328,8 @@ core 也按序列化后的 UTF-8 字节数限制手机收到的聊天页，给 R
 **Android：GitHub Releases 提供 APK**
 - 本地用 Gradle 打签名的 APK（没有用 EAS Build），标签 `mobile-vX.Y.Z`，步骤见 `docs/RELEASING.md`。
 - 签名密钥只有一把，离线备份，永远不换：换了密钥，已安装的用户只能卸载重装，本地缓存和配对都会丢。
-- 每种架构一个 APK（`arm64-v8a`、`armeabi-v7a`），每部手机只下载自己那一份。App 的「检查更新」读 GitHub Releases，找到更新的 `mobile-v*` 版本后，按手机支持的架构（`Device.supportedCpuArchitectures`，手机最合适的排在前面）挑对应的 APK（`src/release-apk.ts`），用浏览器打开下载链接，由系统完成安装。打开 App 时也会在后台查一次，一天最多一次（GitHub 不登录每个地址每小时 60 次）；找到新版本就在电脑列表和会话列表顶部显示横幅，关掉后这个版本不再提示，更新的版本出来才会再提示。查不到时什么都不显示，下次打开再试。检查时间、找到的版本和关掉的版本存在安全存储里（`update-check`）。没有做 App 内直接下载安装（要额外的安装权限和 FileProvider），也没有接 EAS Update（要 Expo 账号和项目配置）。
+- 每种架构一个 APK（`arm64-v8a`、`armeabi-v7a`），每部手机只下载自己那一份。App 的「检查更新」读 GitHub Releases，找到更新的 `mobile-v*` 版本后，按手机支持的架构（`Device.supportedCpuArchitectures`，手机最合适的排在前面）挑对应的 APK（`src/release-apk.ts`）。打开 App 时也会在后台查一次，一天最多一次（GitHub 不登录每个地址每小时 60 次）。找到新版本就在电脑列表和会话列表顶部显示横幅，关掉后这个版本不再提示。检查时间、找到的版本和关掉的版本存在安全存储里（`update-check`）。
+- 「立即更新」把 APK 下载到 App 的缓存，显示进度，支持取消和重试，也可点「在浏览器下载」。下载完成会打开 Android 安装界面。首次安装时，系统可能要求允许 Antumi 安装未知应用，安装会由用户在系统界面确认。发布包使用同一个包名和签名覆盖安装，原有配对和设置随 App 数据保留。
 - 安装说明要配图：允许「安装未知来源应用」，以及小米、华为、OPPO 等系统和 Play Protect 的风险提示怎么处理。
 - Google 宣布过要求商店外安装的应用也来自经过身份验证的开发者，分地区逐步执行。发布前要确认当时的政策，必要时注册开发者身份（不需要上架）。
 
@@ -335,6 +341,10 @@ core 也按序列化后的 UTF-8 字节数限制手机收到的聊天页，给 R
 - **注册开发者账号后**：用同一份 React Native 代码打 iOS 包，走 TestFlight。
 
 ## 通知
+
+在桌面的「设置 → 服务商」开启 New API 额度监控后，电脑每五分钟查询一次。阈值用站点原始额度单位填写，Key 余量与账户余额分别比较。无限 Key 也可查看站点允许读取的账户余额。手机的额度卡片显示这两项及查询状态，通知沿用下方的额度提醒开关。
+
+Android 的「设置 → 额度提醒」可单独开启。电脑按 Agent 账号和额度窗口比较新读数，达到 80%、耗尽或恢复时提醒。开启后台连接可在本机接收，配置 UnifiedPush 后关闭 App 也可接收。同一变化只显示一次，点通知可查看该账号的额度。
 
 Android 的「会话通知」默认关闭，可在手机设置里单独开启。Android 13 及以上在开启时请求通知权限，拒绝后可从设置打开系统权限页。会话通知和前台服务状态通知使用各自的渠道。拒绝通知权限时前台服务仍可运行，其状态可能只出现在系统的「活动应用」里。[Android 通知权限](https://developer.android.com/develop/ui/views/notifications/notification-permission)
 

@@ -57,10 +57,10 @@ export async function commitContext(dir: string): Promise<CommitContext> {
   const [stat, diff, untracked, log] = await Promise.all([
     head ? git(root, ['diff', 'HEAD', '--no-color', '--stat']) : Promise.resolve(''),
     head ? git(root, ['diff', 'HEAD', '--no-color']) : Promise.resolve(''),
-    gitOrNull(root, ['ls-files', '--others', '--exclude-standard']),
+    git(root, ['ls-files', '--others', '--exclude-standard', '-z']).catch(() => ''),
     head ? gitOrNull(root, ['log', '-15', '--format=%s']) : Promise.resolve(null)
   ])
-  const added = (untracked?.split('\n') ?? []).filter(Boolean)
+  const added = untracked.split('\0').filter(Boolean)
   const openings = await Promise.all(added.slice(0, MAX_NEW_FILES).map(async (file) => `新文件 ${file}：\n${await newFileOpening(root, file)}`))
   const more = added.length > MAX_NEW_FILES ? [`另有 ${added.length - MAX_NEW_FILES} 个新文件：${added.slice(MAX_NEW_FILES).join('、')}`] : []
   const changes = clipMiddle([stat.trim(), diff.trim(), ...openings, ...more].filter(Boolean).join('\n\n'), MAX_CHANGES)

@@ -1,3 +1,4 @@
+import { QuotaAlerts } from './quota-alerts'
 import { WechatRemoteService } from './wechat-remote'
 import { WechatRemoteStore } from './wechat-remote-store'
 import { AgentProxyService, setActiveAgentProxy } from './agent-proxy'
@@ -11,7 +12,7 @@ import { SourceRunEvents } from './source-run-events'
 import { SourceQuestionLoop } from './source-question-loop'
 import { SourceQuestionStore } from './source-question-store'
 import { git as readGit, gitOrNull } from './git-changes'
-import { githubRemote } from './github-remote'
+import { linksFor } from './pull-request-readers'
 import type { WorkFailureNotice } from '@antumi/protocol'
 import { SquadCallService } from './squad-call-service'
 import { SquadCallStore } from './squad-call-store'
@@ -109,6 +110,7 @@ import { SkillsLibrary } from './skills-library'
 import { McpServerStore } from './mcp-servers'
 import { ModelProviderStore } from './model-providers'
 import { AgentAccountStore } from './agent-accounts'
+import { workbuddyServices } from './agents/workbuddy/workbuddy-services'
 import { knowledgeBaseSkills } from './skills-recommended'
 import { WireLog } from './wire-log'
 import { timestampConsole } from './log-timestamps'
@@ -124,6 +126,9 @@ import { CHANNEL_TOOL_NAMES } from './channel-tools'
 import { AttachmentSweeper } from './attachment-sweep'
 
 timestampConsole()
+// Any exit Node itself sees says so; a core gone without this line was killed or crashed natively,
+// which on Windows writes nothing at all.
+process.on('exit', (code) => console.log(`[antumi-core] exiting with code ${code}`))
 await useSystemProxy()
 const paths = antumiPaths()
 await mkdir(paths.home, { recursive: true, mode: 0o700 })
@@ -598,15 +603,26 @@ for (const kind of AGENT_KINDS) {
   if (adapter.useResetCredit) resetCreditUses[kind] = adapter.useResetCredit
   const check = adapter.signedIn
   // The account its next process starts on.
-  if (check) signedIn[kind] = () => check(accounts.home(kind, accounts.activeOf(kind)))
+  if (check) signedIn[kind] = () => accounts.activeSignedIn(kind)
   const identify = adapter.authentication
   if (identify) authentication[kind] = () => identify(accounts.home(kind, accounts.activeOf(kind)))
 }
 
+// What WorkBuddy runs beside its chats (workbuddy-services.ts): its plugin store, its balance per account, its browser sign-in.
+const workbuddy = workbuddyServices({ pluginStore: paths.workbuddyPlugins, accounts: () => accounts, balanceChanged: (id) => void usage.readAccount(workbuddy.agent, id) })
+usageSources[workbuddy.agent] = workbuddy.usage
+
+const quotaAlerts = new QuotaAlerts((alert) => {
+  server?.connections.forEach((connection) => {
+    if (alert.target.kind === 'provider' || connection.usageKinds.has(alert.window)) connection.notify('quota.alert', alert)
+  })
+  mobile.pushQuota(alert)
+})
 const usage = new UsageService(usageSources, (entry) => {
   server?.connections.forEach((connection) => {
     if (usageReadable(connection.usageKinds, entry)) connection.notify('usage.changed', { usage: entry })
   })
+  quotaAlerts.agent(entry, Date.now())
   accounts.notePlan(entry.agent, usageAccount(entry), entry.plan)
   accounts.observeUsage(usage.list(), Date.now())
 },
@@ -794,7 +810,10 @@ const accounts = new AgentAccountStore(paths.agentAccounts, paths.agentAccountHo
   },
   changed: (list) => server?.broadcast('accounts.changed', { accounts: list }),
   duplicate: (agent, same) => server?.broadcast('accounts.notice', { kind: 'duplicate', agent, same }),
-  credentials
+  credentials,
+  accountSessions: (agent, id) => conversationsStore.accountSessions(agent, id),
+  // WorkBuddy's browser sign-in, which goes out as the app's own client (docs/WORKBUDDY.md).
+  browserSignIn: workbuddy.browserSignIn
 })
 channels = new ChannelService(channelStore, {
   conversations,
@@ -856,8 +875,14 @@ const chatSettings = new ChatSettingsStore(paths.chatSettings, (settings) => {
   void worktreeAutoClean.sweep()
   announcements.settingsChanged()
   server?.broadcast('system.chatSettingsChanged', { settings })
+  const nextDefaultPermissionMode = settings.defaultPermissionMode ?? null
+  if (nextDefaultPermissionMode !== lastDefaultPermissionMode) {
+    lastDefaultPermissionMode = nextDefaultPermissionMode
+    server?.broadcast('mobile.chatDefaultsChanged', { defaultPermissionMode: nextDefaultPermissionMode })
+  }
 }, (root) => worktreeRoots.check(root))
 const initialChatSettings = await chatSettings.load(freshInstall)
+let lastDefaultPermissionMode = initialChatSettings.defaultPermissionMode ?? null
 await worktreeRoots.load()
 const agentProxy = new AgentProxyService(initialChatSettings.agentProxy)
 let agentProxySettingsKey = JSON.stringify(initialChatSettings.agentProxy)
@@ -865,6 +890,7 @@ await agentProxy.start()
 setActiveAgentProxy(agentProxy)
 chooseBackends(initialChatSettings)
 await accounts.load()
+workbuddy.start()
 conversations.setAccounts(accounts)
 const projectConfigs = new ProjectConfigStore(paths.projectTrust)
 const worktreeSetup = new WorktreeSetup(projectConfigs, terminals)
@@ -1094,6 +1120,10 @@ sourceInvestigations = new SourceInvestigationService(new SourceInvestigationSto
   finishTask: (id, status) => service.finishInvestigationTask(id, status),
   createTask: (proposal, run) => { if (!sourceFixes) throw new Rejection('invalid-configuration', '新建任务尚未就绪'); return sourceFixes.create(run, proposal) },
   takeoverFix: (id) => sourceFixes?.takeover(id),
+  fixHalted: (id) => {
+    const taskId = conversationsStore.get(id)?.taskId
+    return !!taskId && !!sourceFixes?.halted(taskId)
+  },
   resumeImages: (run) => sources.resumeInvestigationImages(run.id),
   changed: (provider, instance, info, run) => {
     server?.broadcast('sources.autoInvestigationChanged', { provider, instance, info, run })
@@ -1308,7 +1338,8 @@ server = await startRpcServer({
     uploads: new AttachmentUploads(attachments),
     sweeper: attachmentSweeper
   }, terminals, worktrees, browser, awake, terminalCommands, limits, runs, turns, chatSettings, environment, schedules, chatCommands, routines, discussions, wire, () => { server?.broadcast('git.changed', {}); profiles.tick() }, squads, todos, plugins, skills, mcpServers, smallModels, projectConfigs, modelProviders, sessionImports, accounts, cliMaintenance, analytics, automation, new ProjectStar(sources), profiles, bookmarks, browserHistory, sourceUpdates,
-    { store: pullRequestStore, changed: (taskId, links) => server?.broadcast('pullRequests.changed', { taskId, links }), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus, requirements)
+    // Each client gets the links on hosts it reads (pull-request-readers).
+    { store: pullRequestStore, changed: (taskId, links) => server?.connections.forEach((connection) => connection.notify('pullRequests.changed', { taskId, links: linksFor(connection, links) })), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus, workbuddy.plugins, requirements)
 })
 await writeCoreEndpoint({ port: server.port, token, pid: process.pid, protocolVersion: PROTOCOL_VERSION, version: packageJson.version })
 mobile.seed(conversations.list(true, true, true))
@@ -1320,6 +1351,7 @@ daemon.start()
 await awake.start()
 refreshAwake()
 usage.start()
+modelProviders.startQuotaMonitoring(quotaAlerts)
 pullRequests.current?.start()
 analytics.start()
 automation.start()
@@ -1330,7 +1362,15 @@ autoArchive.start()
 worktreeAutoClean.start()
 environment.start()
 refreshAwake()
-void sessionImports.backfillProjectGroups().catch((error: unknown) => console.error('[antumi-core] grouping earlier imports failed:', error))
+// Recent projects from before worktrees stopped being offered. One Antumi laid out and has since
+// removed can no longer be traced to its repository: it is only dropped.
+void (async () => {
+  await projects.settle()
+  for (const folder of projects.recent()) {
+    if (await worktreeRoots.rootOf(folder) && !await stat(folder).then(() => true, () => false)) projects.forget(folder)
+  }
+})().catch((error: unknown) => console.error('[antumi-core] tidying recent projects failed:', error))
+void conversations.backfillProjectGroups().catch((error: unknown) => console.error('[antumi-core] grouping earlier conversations failed:', error))
 // Stages that ended before turns were kept, counted once in the background.
 void turns.catchUp().catch((error: unknown) => console.error('[antumi-core] counting earlier chat turns failed:', error))
 void analytics.catchUp((stage) => conversations.stageChatItems(stage.conversationId, stage.id), smallModels.endedSince(0))
@@ -1357,6 +1397,7 @@ async function shutdown(): Promise<void> {
   announcements.stop()
   await schedules.stop()
   await automation.close()
+  modelProviders.stopQuotaMonitoring()
   await usage.stop()
   setActiveAgentProxy(null)
   await agentProxy.close()

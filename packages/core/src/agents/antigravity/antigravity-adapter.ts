@@ -7,13 +7,14 @@ import { probeChatCatalog } from '../../chat-catalog'
 import type { AgentAdapter, AgentLaunch } from '../agent-adapter'
 import { antigravityAccounts, antigravityAccountSignedIn } from './antigravity-account'
 import { AcpDriver } from '../acp/acp-driver'
-import { antigravityAgyCliDialect, antigravityDialect, dialectForBackend } from './antigravity-dialect'
+import { antigravityAgyCliDialect, antigravityDialect, antigravityProviderDialect, dialectForBackend } from './antigravity-dialect'
 import { readAntigravityUsage } from './antigravity-usage'
 import { antigravityInstallation, antigravityServer, requireAntigravity } from './antigravity-runtime'
 import { antigravityBrowserEnv } from './antigravity-browser'
 import { AntigravityBackend, AntigravityRuntimeMode, ANTIGRAVITY_STRIPPED_ENV, activeAntigravityBackend, agyCliCommand, agyCliEnv, backendDataDir, detectAntigravityRuntime, ensureOAuthSettings, requireAgyCli, requireAgyCliInfo, setAntigravityRuntimeMode } from './antigravity-backend'
 import { syncForAntigravityBackendSwitch } from './antigravity-credentials'
 import { Rejection } from '../../rejection'
+import { antigravityProviderCommand, prepareAntigravityProvider, antigravityProviderModels, antigravityProviderOptions, matchAntigravityProviderModel } from './antigravity-provider'
 
 const CATALOG_TIMEOUT_MS = 60_000
 
@@ -29,6 +30,7 @@ const wantAgyBypass = (launch?: AgentLaunch): boolean => Boolean(
 )
 // Its sign-in goes to a file Antumi can read for usage (antigravity-usage.ts), not the keychain.
 const command = (launch?: AgentLaunch) => {
+  if (launch?.provider) return antigravityProviderCommand(launch)
   if (launch?.backend === 'agy-cli') {
     const home = launch.account?.env.GEMINI_HOME
     return { ...agyCliCommand('agy', home, false, wantAgyBypass(launch)), env: { ...launch.account?.env, ...agyCliEnv(home) }, unsetEnv: [...ANTIGRAVITY_STRIPPED_ENV] }
@@ -39,10 +41,12 @@ const command = (launch?: AgentLaunch) => {
 async function removeAntigravitySession(sessionId: string, backend: AntigravityBackend, home?: string): Promise<void> {
   if (!/^[\w-]+$/.test(sessionId)) return
   const data = backendDataDir(backend, home)
+  // Windows may hold SQLite handles briefly after process exit (same retry budget as removeScratchDir).
+  const retry = { force: true, maxRetries: 5, retryDelay: 200 }
   await Promise.all([
-    ...['.db', '.db-wal', '.db-shm', '.meta'].map((suffix) => rm(path.join(data, 'conversations', sessionId + suffix), { force: true, maxRetries: 3, retryDelay: 100 })),
-    rm(path.join(data, 'brain', sessionId), { force: true, recursive: true, maxRetries: 3, retryDelay: 100 }),
-    rm(path.join(data, 'annotations', sessionId + '.pbtxt'), { force: true, maxRetries: 3, retryDelay: 100 })
+    ...['.db', '.db-wal', '.db-shm', '.meta'].map((suffix) => rm(path.join(data, 'conversations', sessionId + suffix), retry)),
+    rm(path.join(data, 'brain', sessionId), { ...retry, recursive: true }),
+    rm(path.join(data, 'annotations', sessionId + '.pbtxt'), retry)
   ].map((removal) => removal.catch(() => {})))
 }
 
@@ -65,17 +69,21 @@ async function antigravityCatalog(cwd: string, account?: { id: string; home?: st
 
 export const antigravity: AgentAdapter = {
   kind: 'antigravity',
-  resolveBackend: () => activeAntigravityBackend(),
+  resolveBackend: (onProvider) => onProvider ? Promise.resolve('agy-cli') : activeAntigravityBackend(),
   chooseBackend: (choice) => setAntigravityRuntimeMode(AntigravityRuntimeMode.catch('auto').parse(choice)),
   // The folders its docs name (antigravity.google/docs/skills); a plugin's skills are not read here.
   globalSkillDirs: () => [path.join('.gemini', 'config', 'skills'), path.join('.gemini', 'antigravity-cli', 'skills'), path.join('.gemini', 'skills')].map((dir) => path.join(os.homedir(), dir)),
   transcripts: antigravityTranscripts(),
-  createDriver: (stageId, options) => new AcpDriver(dialectForBackend(options.backend), stageId, options),
+  createDriver: (stageId, options) => new AcpDriver(options.providerModels ? antigravityProviderDialect : dialectForBackend(options.backend), stageId, options.providerModels ? antigravityProviderOptions(options) : options),
   // Antumi's MCP servers and the user's go in session/new; extra projects ride in the first
   // prompt's note, as its session takes no additional directories.
   command,
+  providerModels: antigravityProviderModels,
+  matchProviderModel: matchAntigravityProviderModel,
   permissionModes: [...new Set([...Object.keys(antigravityAgyCliDialect.modes), ...Object.keys(antigravityDialect.modes)])],
-  permissionModesFor: (backend) => backend === 'agy-cli' ? [...Object.keys(antigravityAgyCliDialect.modes), 'bypass'] : Object.keys(antigravityDialect.modes),
+  permissionModesFor: (backend, onProvider) => onProvider
+    ? [...Object.keys(antigravityProviderDialect.modes), 'bypass']
+    : backend === 'agy-cli' ? [...Object.keys(antigravityAgyCliDialect.modes), 'bypass'] : Object.keys(antigravityDialect.modes),
   restartForModes: (backend) => backend === 'agy-cli' ? ['bypass'] : [],
   accountScopedSessions: (backend) => backend === 'agy-cli',
   fallbackMode: 'ask',
@@ -95,7 +103,8 @@ export const antigravity: AgentAdapter = {
   launch: {
     mcp: (server) => server,
     // Catalog probes are passive and must not opt in to the Windows browser.
-    prepare: async (_stage, _mcp, launch) => {
+    prepare: async (stage, _mcp, launch) => {
+      if (launch.provider) return prepareAntigravityProvider({ stage, launch, requireCli: requireAgyCliInfo })
       const backend: AntigravityBackend = launch.backend === 'agy-cli' ? 'agy-cli' : 'managed-acp'
       const home = launch.account?.env.GEMINI_HOME
       await syncForAntigravityBackendSwitch(home, backend)

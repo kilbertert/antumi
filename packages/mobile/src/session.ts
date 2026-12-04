@@ -11,7 +11,7 @@ import {
   MAX_CHAT_IMAGES,
   RPC_ERROR,
   RpcError,
-  USAGE_WINDOW_KINDS,
+  usageAccount, USAGE_WINDOW_KINDS,
   appendChatText,
   conversationAlert,
   conversationAsking,
@@ -23,6 +23,7 @@ import {
   prependChatItems,
   replaceChatStage,
   shiftChatReferences,
+  type AgentCall,
   type ChatCatalog,
   type ChatDecision,
   type ChatOption,
@@ -46,8 +47,8 @@ import { LiveListUpdates, routeNotification, samePairing, type ConversationNotic
 import { push, reset, useNavigation, type Route } from './navigation'
 import { reconcileDeliveries, type ChatDelivery } from './chat-deliveries'
 import { requestFailure as failure } from './request-failure'
-import { conversationOnScreen, forgetPush, onPushChanged, pushOwnsAlert, stopPush, syncPush } from './push'
-import { dropCache, loadComputers, loadSettings, phoneKey, readCache, saveComputers, saveSettings, writeCache, type Computer, type Settings } from './storage'
+import { quotaNotices, conversationOnScreen, forgetPush, onPushChanged, pushOwnsAlert, stopPush, syncPush } from './push'
+import { dropCache, loadComputers, loadSettings, phoneKey, readCache, saveComputers, saveSettings, writeCache, type Computer, type ConversationListSettings, type Settings, DEFAULT_CONVERSATION_LIST } from './storage'
 
 // The phone's one link to a computer at a time, and what it holds of it. After every connect it
 // reads everything again rather than catching up (docs/MOBILE.md, 断线恢复与冲突).
@@ -71,8 +72,10 @@ type State = {
   conversations: Record<string, Conversation>
   tasks: Record<string, Task>
   chats: Record<string, ChatView>
-  // Each agent's usage limits on this computer; null until it says, or when it cannot.
   providers: ModelProvider[]
+  // Undefined until the current connection supplies its default; null means no global default.
+  defaultPermissionMode: ChatPermissionMode | null | undefined
+  // Each agent's usage limits on this computer; null until it says, or when it cannot.
   usage: AgentUsage[] | null
   // What the user wrote in a chat and has not sent, by conversation, while the app runs.
   drafts: Record<string, Draft>
@@ -94,6 +97,7 @@ export const useSession = create<State>()(() => ({
   tasks: {},
   chats: {},
   providers: [],
+  defaultPermissionMode: undefined,
   usage: null,
   drafts: {},
   deliveries: {},
@@ -125,6 +129,8 @@ let taskUpdates = new LiveListUpdates<Task>()
 type TaskNotice = { target: ConversationNoticeTarget; alert: 'finished' | 'finishedAsking'; title: string }
 const taskNotices = new Map<string, TaskNotice[]>()
 let refreshId = 0
+// A refresh must leave any setting change received while its snapshot was in flight intact.
+let chatDefaultsRevision = 0
 let routeTarget: NotificationTarget | null = null
 let pushRevocation = 0
 let resolvingTarget: NotificationTarget | null = null
@@ -225,6 +231,14 @@ export function unlock(): void {
   useSession.setState({ locked: false })
 }
 
+export async function setConversationList(change: Partial<ConversationListSettings>): Promise<void> {
+  const { current, settings } = useSession.getState()
+  if (!current) return
+  const lists = settings.conversationLists ?? {}
+  await updateSettings({ conversationLists: { ...lists, [current]: { ...DEFAULT_CONVERSATION_LIST, ...lists[current], ...change } } })
+    .catch(() => say(t('settingsSaveFailed')))
+}
+
 export async function setConversationAlerts(enabled: boolean): Promise<void> {
   if (!enabled) clearConversationNotices()
   await updateSettings({ conversationAlerts: enabled }).catch(() => say(t('settingsSaveFailed')))
@@ -236,11 +250,12 @@ function clearConversationNotices(computer?: string, conversation?: string): voi
     if (remaining.length) taskNotices.set(taskId, remaining)
     else taskNotices.delete(taskId)
   }
-  if ((!computer || routeTarget?.computer === computer) && (!conversation || routeTarget?.conversation === conversation)) routeTarget = null
+  if ((computer || routeTarget?.quota === undefined) && (!computer || routeTarget?.computer === computer) && (!conversation || routeTarget?.conversation === conversation)) routeTarget = null
   androidNotices.clear(computer, conversation)
 }
 
 function noticeEnabled(target: NotificationTarget): boolean {
+  if (target.quota !== undefined) return quotaNotices.enabled()
   return (target.task !== undefined && target.pushed) || useSession.getState().settings.conversationAlerts
 }
 
@@ -250,7 +265,7 @@ export function startNotificationRouting(): () => void {
     const revocation = pushRevocation
     const target = await androidNotices.take().catch(() => null)
     const { computers } = useSession.getState()
-    if (target && (target.task === undefined || !target.pushed || revocation === pushRevocation)
+    if (target && (!("pushed" in target) || !target.pushed || revocation === pushRevocation)
       && noticeEnabled(target) && !forgetting.has(target.computer)
       && samePairing(target, computers.find((computer) => computer.key === target.computer))) routeTarget = target
     void openNotification()
@@ -287,6 +302,17 @@ async function openNotification(): Promise<void> {
   try {
     const result = await routeNotification(target, eligible, async (destination) => {
       if (!link) return false
+      if (destination.quota !== undefined) {
+        const target = destination.quota
+        if (target.startsWith('provider/')) {
+          const providers = await link.call('modelProviders.list', {})
+          if (connection === link) useSession.setState({ providers })
+          return providers.some((provider) => 'provider/' + provider.id === target && provider.newApiThreshold != null)
+        }
+        const usage = await link.call('usage.list', { windowKinds: [...USAGE_WINDOW_KINDS] })
+        if (connection === link) useSession.setState({ usage })
+        return usage.some((row) => [row.agent, usageAccount(row)].join('/') === target && row.status !== 'signed-out' && row.windows.length > 0)
+      }
       if (destination.task !== undefined) {
         const before = taskUpdates.get(destination.task)
         const list = await link.call('tasks.list', {})
@@ -301,7 +327,10 @@ async function openNotification(): Promise<void> {
     })
     if (routeTarget !== target || link !== connection || result === 'wait') return
     routeTarget = null
-    if (result === 'ready' && task) {
+    if (result === 'ready' && target.quota !== undefined) {
+      reset({ name: 'conversations' })
+      push({ name: 'quota', target: target.quota })
+    } else if (result === 'ready' && task) {
       const delivered = task
       useSession.setState((s) => ({ tasks: { ...s.tasks, [delivered.id]: delivered } }))
       reset({ name: 'tasks' })
@@ -506,7 +535,7 @@ async function connectComputer(computer: Computer, explicit: boolean): Promise<v
   handshake = abort
   if (switching || explicit) attempt = 0
   if (switching) stopBackground()
-  useSession.setState({ current: computerKey, status: 'connecting', ...(switching ? { welcome: null, conversations: {}, tasks: {}, chats: {}, providers: [], usage: null, drafts: {}, deliveries: {} } : {}) })
+  useSession.setState({ current: computerKey, status: 'connecting', defaultPermissionMode: undefined, ...(switching ? { welcome: null, conversations: {}, tasks: {}, chats: {}, providers: [], usage: null, drafts: {}, deliveries: {} } : {}) })
   if (switching || explicit) startBackgroundConnection()
   if (switching) {
     watched.clear()
@@ -540,7 +569,7 @@ function revoked(computerKey: string): void {
   stopBackground()
   dropCache(computerKey)
   forgetPush(computerKey)
-  useSession.setState({ status: 'revoked', welcome: null, conversations: {}, tasks: {}, chats: {}, providers: [], usage: null, drafts: {}, deliveries: {} })
+  useSession.setState({ status: 'revoked', welcome: null, conversations: {}, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, usage: null, drafts: {}, deliveries: {} })
   void updateComputers((computers) => computers.map((each) => each.key === computerKey ? { ...each, paused: 'revoked' } : each)).catch(() => {})
 }
 
@@ -599,6 +628,9 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
       return chat ? { chats: { ...state.chats, [conversationId]: { ...chat, items: appendChatText(chat.items, stageId, itemId, append) } } } : {}
     })
   })
+  if (welcome.features.includes('quota-alerts')) link.on('quota.alert', (alert) => {
+    if (connection === link && quotaNotices.enabled() && samePairing({ computer: computer.key, pairedAt: computer.pairedAt }, computerOf() ?? undefined)) quotaNotices.show(computer, alert)
+  })
   link.on('usage.changed', ({ usage }) => {
     if (connection !== link) return
     useSession.setState((state) => ({
@@ -608,6 +640,13 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
   link.on('modelProviders.changed', ({ providers }) => {
     if (connection === link) useSession.setState({ providers })
   })
+  if (welcome.features.includes('default-permission-mode')) {
+    link.on('mobile.chatDefaultsChanged', ({ defaultPermissionMode }) => {
+      if (connection !== link) return
+      chatDefaultsRevision++
+      useSession.setState({ defaultPermissionMode })
+    })
+  }
   link.on('tasks.reviewReady', (notice) => {
     if (connection !== link || !useSession.getState().settings.conversationAlerts) return
     const target = { computer: computer.key, pairedAt: computer.pairedAt, task: notice.taskId, pushed: false }
@@ -643,7 +682,9 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
     void updateComputers((computers) => computers.map((each) => each.key === computer.key ? { ...each, lastOnlineAt: Date.now() } : each)).catch(() => {})
     retryLater(computer.key)
   })
-  useSession.setState({ status: 'online', welcome })
+  useSession.setState({
+    status: 'online', welcome, defaultPermissionMode: welcome.features.includes('default-permission-mode') ? undefined : null
+  })
   link.startReceiving()
   scheduleProbe(link)
   void syncPush(link, computer, true, () => connection === link).catch(() => {})
@@ -703,7 +744,7 @@ export async function pushTurnedOn(): Promise<void> {
 
 export async function pushTurnedOff(): Promise<void> {
   pushRevocation++
-  if (routeTarget?.task !== undefined && routeTarget.pushed) routeTarget = null
+  if (routeTarget && 'pushed' in routeTarget && routeTarget.pushed) routeTarget = null
   await stopPush(connection)
 }
 
@@ -714,6 +755,13 @@ export async function refresh(): Promise<void> {
   const id = ++refreshId
   const merge = conversationUpdates.snapshot()
   try {
+    if (link.welcome.features.includes('default-permission-mode')) {
+      const revision = chatDefaultsRevision
+      const defaults = await call('mobile.chatDefaults', {})
+      if (defaults && connection === link && id === refreshId && revision === chatDefaultsRevision) {
+        useSession.setState({ defaultPermissionMode: defaults.defaultPermissionMode })
+      }
+    }
     if (useSession.getState().welcome?.features.includes('provider-selection-v2')) {
       const providers = await link.call('modelProviders.list', {})
       if (connection === link) useSession.setState({ providers })
@@ -750,6 +798,45 @@ async function loadChat(id: string): Promise<void> {
   const page = await link.call('conversations.watchChat', { id, limit: PAGE_LIMIT })
   if (connection !== link) return
   useSession.setState((state) => ({ chats: { ...state.chats, [id]: { items: page.items, before: page.before, truncated: page.truncated ?? false } }, deliveries: { ...state.deliveries, [id]: reconcileDeliveries(state.deliveries[id] ?? [], page.items) } }))
+}
+
+// Subscribe before the snapshot so a running member cannot revert to queued when the list arrives.
+export function watchAgentCalls(id: string, receive: (calls: AgentCall[]) => void, failed: (message: string) => void): () => void {
+  const link = connection
+  if (!link) return () => {}
+  if (!link.welcome.features.includes('mobile-agent-calls')) {
+    failed(t('delegationsUnavailable'))
+    return () => {}
+  }
+  let active = true
+  const updates = new LiveListUpdates<AgentCall>()
+  const merge = updates.snapshot()
+  let latest: AgentCall[] = []
+  const off = link.on('agentCalls.changed', ({ call }) => {
+    if (!active || connection !== link || call.parentId !== id) return
+    updates.changed(call)
+    // Before the snapshot the list would hold only the members that changed.
+    if (!updates.hasSnapshot) return
+    latest = [...latest.filter((entry) => entry.id !== call.id), call]
+    receive(latest)
+  })
+  void link.call('agentCalls.list', { id }).then((calls) => {
+    if (active && connection === link) {
+      latest = Object.values(merge(calls))
+      receive(latest)
+    }
+  }).catch((error: unknown) => {
+    if (active && connection === link) failed(failure(error))
+  })
+  return () => { active = false; off() }
+}
+
+export async function openAgentCall(delegation: AgentCall): Promise<void> {
+  const route = useNavigation.getState().stack.at(-1)
+  const child = await call('conversations.get', { id: delegation.conversationId })
+  if (!child || useNavigation.getState().stack.at(-1) !== route) return
+  useSession.setState((state) => ({ conversations: { ...state.conversations, [child.id]: child } }))
+  push({ name: 'chat', id: child.id })
 }
 
 export async function watch(id: string): Promise<void> {
@@ -800,6 +887,35 @@ function saveCacheSoon(): void {
   }, 1_000)
 }
 
+type ComposerMethod = 'mobile.draftCompletions' | 'conversations.searchFiles' | 'agentCalls.targets' | 'squadCalls.targets' | 'chatCommands.list'
+
+// Lookups are optional while typing; a disconnected phone can keep editing its draft.
+export async function composerLookup<M extends ComposerMethod>(method: M, params: RpcParams<M>): Promise<RpcResult<M> | null> {
+  const link = connection
+  if (!link || link.welcome.access !== 'operate') return null
+  const feature = method === 'mobile.draftCompletions' ? 'mobile-draft-completions' : 'mobile-mentions'
+  if (!link.welcome.features.includes(feature)) return null
+  try {
+    const result = await link.call(method, params)
+    return connection === link ? result : null
+  } catch (error) {
+    console.info('[antumi] composer lookup failed', method, failure(error))
+    return null
+  }
+}
+
+export async function searchConversations(query: string): Promise<RpcResult<'conversations.search'> | null> {
+  const link = connection
+  if (!link) return null
+  try {
+    const hits = await link.call('conversations.search', { query, includeTasks: true, includeDelegates: true })
+    return connection === link ? hits : null
+  } catch {
+    // The screen reports failures only for the query it still displays.
+    return null
+  }
+}
+
 async function call<M extends RpcMethod>(method: M, params: RpcParams<M>): Promise<RpcResult<M> | null> {
   const link = connection
   if (!link) {
@@ -840,14 +956,14 @@ export async function send(id: string, text: string, images: readonly string[] =
 
 // Keep requests ordered, including starting a stopped conversation, without holding the input.
 const outgoing = new Map<string, Promise<void>>()
-export function submitDraft(id: string): void {
+export function submitDraft(id: string, expandedText?: string): void {
   const draft = useSession.getState().drafts[id] ?? EMPTY_DRAFT
   if (!draft.text.trim() && !draft.images.length) return
   if (draft.images.length > MAX_CHAT_IMAGES) { say(t('draftImagesFull', { count: MAX_CHAT_IMAGES })); return }
   if (viewsOnly()) { say(t('viewOnly')); return }
   const origin = useSession.getState().current
-  const text = draft.text.trim()
-  const references = chatReferencesIn(draft.text, text, draft.references)
+  const text = expandedText ?? draft.text.trim()
+  const references = expandedText === undefined ? chatReferencesIn(draft.text, text, draft.references) : shiftChatReferences(draft.text, text, draft.references ?? [])
   const message: ChatDelivery = { ref: randomUUID(), text, images: [...draft.images], ...(references.length ? { references } : {}), at: Date.now(), phase: 'sending', error: null }
   const link = connection
   useSession.setState((state) => ({ deliveries: { ...state.deliveries, [id]: [...(state.deliveries[id] ?? []), message] } }))
@@ -1001,6 +1117,11 @@ export async function setOption(id: string, option: ChatOption, value: string): 
   await call('conversations.setOption', { id, option, value })
 }
 
+export async function projectFolders(path?: string) {
+  if (!connection) throw new Error(t('offline'))
+  return connection.call('mobile.projectFolders', { path })
+}
+
 export async function recentProjects(): Promise<string[]> {
   return (await call('projects.recent', {})) ?? []
 }
@@ -1045,12 +1166,15 @@ export async function isGitProject(path: string): Promise<boolean | null> {
   }
 }
 
-export async function readyAgents(): Promise<AgentKind[] | null> {
+export async function readyAgents() {
   const environment = await call('system.environment', {})
   if (!environment) return null
-  return AGENT_KINDS.filter((agent) => {
-    const readiness = agentReadiness(agent, environment, [], useSession.getState().providers)
-    return ['ready', 'unknown-auth', 'authorize-on-use'].includes(readiness.state)
+  const providers = useSession.getState().providers
+  return AGENT_KINDS.flatMap((agent) => {
+    const readiness = agentReadiness(agent, environment, [], providers)
+    if (!['ready', 'unknown-auth', 'authorize-on-use'].includes(readiness.state)) return []
+    const backend = environment.checks.find((check) => check.tool === agent)?.runtime?.active ?? null
+    return [{ agent, backend }]
   })
 }
 
@@ -1088,6 +1212,7 @@ export async function startConversation(options: {
   agent: Conversation['agent']; projectPaths: readonly string[]; worktree: boolean; text: string; images: readonly string[]
   permissionMode: ChatPermissionMode; model?: string; effort?: string; modelProvider?: string | null
 }): Promise<string | null> {
+  if (connection && useSession.getState().defaultPermissionMode === undefined) return null
   const created = await call('conversations.create', {
     agent: options.agent, projectPaths: [...options.projectPaths], deferStart: true, allowBypass: true, permissionMode: options.permissionMode,
     ...(options.modelProvider ? { modelProvider: options.modelProvider } : {}),
@@ -1190,7 +1315,7 @@ export async function pair(text: string, onCode: (code: string) => void, route: 
     void updateComputers((computers) => [computer, ...computers.filter((each) => each.key !== code.key)]).catch(() => say(t('settingsSaveFailed')))
     watched.clear()
     opened.length = 0
-    useSession.setState({ current: code.key, status: 'connecting', welcome: null, conversations: {}, tasks: {}, chats: {}, providers: [], usage: null, drafts: {}, deliveries: {} })
+    useSession.setState({ current: code.key, status: 'connecting', welcome: null, conversations: {}, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, usage: null, drafts: {}, deliveries: {} })
     startBackgroundConnection()
     if (mayConnect()) void connected(link, computer)
     else {
@@ -1235,7 +1360,7 @@ export async function forget(computerKey: string): Promise<void> {
     clearConversationNotices(computerKey)
     if (current) {
       stopBackground()
-      useSession.setState({ current: null, status: 'idle', welcome: null, conversations: {}, tasks: {}, chats: {}, providers: [], usage: null, drafts: {}, deliveries: {} })
+      useSession.setState({ current: null, status: 'idle', welcome: null, conversations: {}, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, usage: null, drafts: {}, deliveries: {} })
     }
     const saved = updateComputers((computers) => computers.filter((each) => each.key !== computerKey))
     try {

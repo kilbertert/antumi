@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { useEffect, useMemo, useState } from 'react'
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
 import { ArrowUp, Folder, GitBranch } from 'lucide-react-native'
+import { ComposerInput, expandSaved, useSavedCommands } from '../components/ComposerInput'
 import { AgentPicker, ProjectsSheet, StartOptionsGroup, modelText, useStartChoices, useStartOptions } from '../components/pickers'
 import { QuotaWarning, useNow } from '../components/quota'
 import { Chip, EmptyState, Muted, Screen, confirmTap } from '../components/ui'
@@ -15,12 +16,15 @@ import { radius, space, type, useTheme } from '../theme'
 // and how it starts follow below.
 export function NewConversationScreen() {
   const theme = useTheme()
-  const { projects, project, agents, agent, setAgent, agentsFailed, retryAgents } = useStartChoices()
+  const { projects, project, agents, agent, backend, setAgent, agentsFailed, retryAgents } = useStartChoices()
   // The primary first; until the user picks, the project the choices start on.
   const [chosen, setChosen] = useState<string[] | null>(null)
-  const picked = chosen ?? (project ? [project] : [])
+  const picked = useMemo(() => chosen ?? (project ? [project] : []), [chosen, project])
+  const saved = useSavedCommands(picked)
   const primary = picked[0] ?? null
-  const options = useStartOptions(agent)
+  const defaultPermissionMode = useSession((s) => s.defaultPermissionMode)
+  const status = useSession((s) => s.status)
+  const options = useStartOptions(agent, { defaultMode: defaultPermissionMode, backend })
   const [worktree, setWorktree] = useState(false)
   // What the computer said of each project; one it has not answered for yet counts as git, so the
   // choice does not flicker away while it is asked.
@@ -28,6 +32,7 @@ export function NewConversationScreen() {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [picking, setPicking] = useState(false)
+  const browse = useSession((s) => s.welcome?.access === 'operate' && s.welcome.features.includes('mobile-project-folders'))
   const usage = useSession((s) => s.usage)
   const now = useNow()
   const exhausted = agent && !options?.modelProvider ? exhaustedText(usage?.find((each) => each.agent === agent), modelText(options?.model), now) : null
@@ -43,13 +48,13 @@ export function NewConversationScreen() {
   }, [unasked])
   // Core lays out a worktree of every project, so each must be a git repo.
   const worktreeOffered = picked.length > 0 && picked.every((path) => git[path] !== false)
-  const ready = primary !== null && agent !== null && options !== null && text.trim() !== '' && !busy
+  const ready = status === 'online' && defaultPermissionMode !== undefined && primary !== null && agent !== null && options !== null && text.trim() !== '' && !busy
   const start = async () => {
     if (!ready || !agent || !options) return
     confirmTap()
     setBusy(true)
     const id = await startConversation({
-      agent, projectPaths: picked, worktree: worktree && worktreeOffered, text: text.trim(), images: [],
+      agent, projectPaths: picked, worktree: worktree && worktreeOffered, text: expandSaved(text, saved) ?? text.trim(), images: [],
       permissionMode: options.mode, ...options.picked
     })
     setBusy(false)
@@ -58,13 +63,13 @@ export function NewConversationScreen() {
       push({ name: 'chat', id })
     }
   }
-  if (projects?.length === 0) {
+  if (!browse && projects?.length === 0) {
     return <Screen title={t('newConversation')} onBack={() => pop()}><EmptyState icon={Folder} title={t('noRecentProjects')} /></Screen>
   }
   return (
     <Screen title={t('newConversation')} onBack={() => pop()}>
       <View style={[styles.composer, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-        <TextInput
+        <ComposerInput agent={agent} projects={picked} saved={saved} provider={options?.modelProvider} mode={options?.mode}
           style={[type.body, styles.input, { color: theme.text }]}
           placeholder={t('firstMessagePlaceholder')}
           placeholderTextColor={theme.text3}
@@ -74,7 +79,7 @@ export function NewConversationScreen() {
           autoFocus
         />
         <View style={styles.bar}>
-          <Chip icon={Folder} label={primary ? `${folderName(primary)}${picked.length > 1 ? ` +${picked.length - 1}` : ''}` : '…'} chevron onPress={() => setPicking(true)} />
+          <Chip icon={Folder} label={primary ? `${folderName(primary)}${picked.length > 1 ? ` +${picked.length - 1}` : ''}` : t('projects')} chevron onPress={() => setPicking(true)} />
           {worktreeOffered ? <Chip icon={GitBranch} label={t('newWorktree')} active={worktree} shrink={false} onPress={() => setWorktree(!worktree)} /> : null}
           <Pressable
             accessibilityRole="button"
@@ -87,12 +92,13 @@ export function NewConversationScreen() {
           </Pressable>
         </View>
       </View>
+      {status === 'online' && defaultPermissionMode === undefined ? <Muted>{t('syncingPermissionMode')}</Muted> : null}
       {worktree && worktreeOffered ? <Muted>{t(picked.length > 1 ? 'worktreesHint' : 'worktreeHint')}</Muted> : null}
       {worktree && !worktreeOffered ? <Muted>{t('worktreeNeedsGit')}</Muted> : null}
       <AgentPicker title={t('agent')} agents={agents} agent={agent} onPick={setAgent} failed={agentsFailed} onRetry={retryAgents} />
       {exhausted ? <QuotaWarning text={exhausted} /> : null}
       {agent && options ? <StartOptionsGroup agent={agent} options={options} /> : null}
-      {picking && projects ? <ProjectsSheet projects={projects} picked={picked} onChange={setChosen} onClose={() => setPicking(false)} /> : null}
+      {picking && projects ? <ProjectsSheet browse={browse} projects={projects} picked={picked} onChange={setChosen} onClose={() => setPicking(false)} /> : null}
     </Screen>
   )
 }

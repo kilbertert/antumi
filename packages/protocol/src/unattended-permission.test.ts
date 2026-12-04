@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { AGENT_KINDS } from './agent'
 import { agentDescriptor } from './agents'
 import type { ChatModel } from './chat'
-import { startModes, unattendedPermission } from './unattended-permission'
+import { needsCatalogForMode, resolveDefaultPermissionMode, startModes, unattendedPermission } from './unattended-permission'
 
 const model = (autoMode?: boolean): ChatModel => ({ id: 'm', label: 'M', description: null, efforts: [], isDefault: true, ...(autoMode === undefined ? {} : { autoMode }) })
 
@@ -28,5 +28,29 @@ describe('unattendedPermission', () => {
     for (const agent of AGENT_KINDS.filter((each) => agentDescriptor(each).capabilities.unattended)) {
       expect(unattendedPermission(agent, 'acceptEdits', startModes(agent, model(true))), agent).not.toBeNull()
     }
+  })
+})
+
+describe('resolveDefaultPermissionMode', () => {
+  it('keeps each agent\'s own default when no global default is set', () => {
+    expect(resolveDefaultPermissionMode('claude', null, startModes('claude', model()))).toEqual({ mode: 'ask', fallback: false })
+    expect(resolveDefaultPermissionMode('codex', undefined, startModes('codex', model()))).toEqual({ mode: 'acceptEdits', fallback: false })
+  })
+
+  it('applies the global default when the agent offers it, and falls back with a flag when it does not', () => {
+    expect(resolveDefaultPermissionMode('codex', 'plan', startModes('codex', model()))).toEqual({ mode: 'plan', fallback: false })
+    expect(resolveDefaultPermissionMode('codex', 'auto', startModes('codex', model()))).toEqual({ mode: 'acceptEdits', fallback: true })
+    expect(resolveDefaultPermissionMode('claude', 'auto', startModes('claude', model(true)))).toEqual({ mode: 'auto', fallback: false })
+    expect(resolveDefaultPermissionMode('claude', 'auto', startModes('claude', model(false)))).toEqual({ mode: 'ask', fallback: true })
+    expect(resolveDefaultPermissionMode('cursor', 'bypass', startModes('cursor', model()))).toEqual({ mode: 'ask', fallback: true })
+  })
+
+  it('reports when offering auto mode waits on the agent\'s model catalog', () => {
+    expect(needsCatalogForMode('claude', 'auto')).toBe(true)
+    expect(needsCatalogForMode('zcode', 'auto')).toBe(true)
+    expect(needsCatalogForMode('kimi', 'auto')).toBe(false)
+    expect(needsCatalogForMode('codex', 'auto')).toBe(false)
+    expect(needsCatalogForMode('claude', 'plan')).toBe(false)
+    expect(needsCatalogForMode('antigravity', 'auto', null, true)).toBe(false)
   })
 })

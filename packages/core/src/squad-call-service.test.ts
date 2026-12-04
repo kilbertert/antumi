@@ -154,14 +154,14 @@ describe('a chat invoking a team', () => {
     expect(squads.runs(call.taskId)[0]?.permissionMode).toBe('ask')
     expect(store.get(call.id).permissionMode).toBe('ask')
   })
-  it.each(['ask', 'acceptEdits', 'bypass'])('passes the parent %s mode to developers while keeping the leader read-only', async (permissionMode) => {
+  it.each(['ask', 'acceptEdits', 'bypass'])('passes the parent %s mode to developers and to the leader, which its brief keeps to coordinating', async (permissionMode) => {
     const parent = await chats.create('claude', [repo], true, { permissionMode })
     const call = await calls.dispatch(parent.id, squad.id, 'Implement feature', 'inherit')
     await waitFor(() => store.get(call.id).state === 'running')
     const run = squads.runs(call.taskId)[0]!
     const leader = chats.get(run.leaderConversationId!)
-    expect(leader.workspaceReadOnly).toBe(true)
-    expect(chats.allowsBypass(leader.id)).toBe(false)
+    expect(leader).toMatchObject({ workspaceReadOnly: true, readOnlyByInstruction: true, chatOptions: { permissionMode } })
+    expect(chats.allowsBypass(leader.id)).toBe(permissionMode === 'bypass')
     await squads.dispatch(leader.id, squad.members[1]!.id, 'Implement the feature', 'develop')
     daemon.emit(leader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'delegated', terminal_reason: 'completed', duration_ms: 5 })
     await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'running')
@@ -193,6 +193,41 @@ describe('a chat invoking a team', () => {
     await calls.reconcile()
     expect(squads.runs(call.taskId)[0]?.permissionMode).toBe('acceptEdits')
   })
+  it('propagates newly authorized bypass mode from the calling conversation to a running team, its leader included', async () => {
+    const parent = await chats.create('claude', [repo], true, { permissionMode: 'acceptEdits' })
+    const call = await calls.dispatch(parent.id, squad.id, 'Implement feature', 'running-bypass')
+    await waitFor(() => store.get(call.id).state === 'running')
+    expect(store.get(call.id)).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
+    expect(squads.runs(call.taskId)[0]).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
+
+    const leader = chats.get(squads.runs(call.taskId)[0]!.leaderConversationId!)
+    await chats.setOption(parent.id, 'permissionMode', 'bypass')
+    await waitFor(() => squads.runs(call.taskId)[0]?.permissionMode === 'bypass')
+    expect(store.get(call.id)).toMatchObject({ permissionMode: 'bypass', allowBypass: true })
+    expect(squads.runs(call.taskId)[0]).toMatchObject({ permissionMode: 'bypass', allowBypass: true })
+    // A leader started without leave to bypass refuses the switch while it runs, and takes the
+    // run's mode when it next goes on (resumeSquadLeader).
+    expect(chats.get(leader.id).workspaceReadOnly).toBe(true)
+    expect(chats.allowsBypass(leader.id)).toBe(true)
+
+    // Subsequent develop work dispatched on the same run starts with bypass and allowBypass: true.
+    await squads.dispatch(leader.id, squad.members[1]!.id, 'Implement the feature', 'develop')
+    daemon.emit(leader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'delegated', terminal_reason: 'completed', duration_ms: 5 })
+    await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'running')
+    const developer = chats.get(squads.runs(call.taskId)[0]!.works[0]!.conversationId!)
+    expect(developer.workspaceReadOnly).toBe(false)
+    expect(developer.chatOptions?.permissionMode).toBe('bypass')
+    expect(chats.allowsBypass(developer.id)).toBe(true)
+  })
+  it('grants a running team bypass only when the calling conversation switches to it', async () => {
+    const parent = await chats.create('claude', [repo], true, { permissionMode: 'ask' })
+    const call = await calls.dispatch(parent.id, squad.id, 'Implement feature', 'granted-not-chosen')
+    await waitFor(() => store.get(call.id).state === 'running')
+    await chats.setOption(parent.id, 'permissionMode', 'acceptEdits')
+    await waitFor(() => squads.runs(call.taskId)[0]?.permissionMode === 'acceptEdits')
+    expect(store.get(call.id)).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
+    expect(squads.runs(call.taskId)[0]?.allowBypass).toBe(false)
+  })
   it('inherits a newly selected bypass mode when a queued team starts', async () => {
     const parent = await chats.create('claude', [repo], true, { permissionMode: 'ask' })
     chats.setCapacity({ maxConcurrentAgents: 1 }, () => calls.tick())
@@ -214,7 +249,7 @@ describe('a chat invoking a team', () => {
     expect(store.get(call.id)).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
     expect(squads.runs(call.taskId)[0]).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
   })
-  it('keeps review work read-only when the parent allows everything', async () => {
+  it('runs review work in the parent\'s mode, read-only by its instructions', async () => {
     const parent = await chats.create('claude', [repo], true, { permissionMode: 'bypass' })
     const call = await calls.dispatch(parent.id, squad.id, 'Review feature', 'review-bypass')
     await waitFor(() => store.get(call.id).state === 'running')
@@ -224,9 +259,11 @@ describe('a chat invoking a team', () => {
     daemon.emit(leader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'delegated', terminal_reason: 'completed', duration_ms: 5 })
     await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'running')
     const reviewer = chats.get(squads.runs(call.taskId)[0]!.works[0]!.conversationId!)
-    expect(reviewer.workspaceReadOnly).toBe(true)
-    expect(reviewer.chatOptions?.permissionMode).toBe('ask')
-    expect(daemon.spawns.at(-1)?.args).not.toContain('--allow-dangerously-skip-permissions')
+    expect(reviewer).toMatchObject({ workspaceReadOnly: true, readOnlyByInstruction: true })
+    expect(reviewer.chatOptions?.permissionMode).toBe('bypass')
+    expect(daemon.spawns.at(-1)?.args).toContain('--allow-dangerously-skip-permissions')
+    expect(daemon.spawns.at(-1)?.args).not.toContain('--disallowedTools')
+    expect(leader).toMatchObject({ workspaceReadOnly: true, readOnlyByInstruction: true, chatOptions: { permissionMode: 'bypass' } })
   })
   it('rejects untracked edits without leaving a task or a call', async () => {
     writeFileSync(path.join(repo, 'draft.txt'), 'uncommitted')

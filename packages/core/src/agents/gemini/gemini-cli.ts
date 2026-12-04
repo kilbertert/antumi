@@ -7,10 +7,11 @@ import { promisify } from 'node:util'
 import { gte, valid } from 'semver'
 import { z } from 'zod'
 import type { AgentCliInstallation, ChatCatalog } from '@antumi/protocol'
-import { launchFile } from '@antumi/protocol/node'
+import { launchFile, runLoginShell } from '@antumi/protocol/node'
 import { findOnPath } from '../../environment-check'
 import { probeChatCatalog } from '../../chat-catalog'
 import { Rejection } from '../../rejection'
+import { checkCliVersion } from '../cli-version-check'
 import { parseJson } from '../../usage-source'
 import type { AgentDetection } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
@@ -18,6 +19,7 @@ import { geminiDialect } from './gemini-dialect'
 
 const execute = promisify(execFile)
 const Settings = z.looseObject({ security: z.looseObject({ auth: z.looseObject({ selectedType: z.string().optional() }).optional() }).optional() })
+const PRINT_API_KEY = "printf '\\0'; /usr/bin/printenv GEMINI_API_KEY; printf '\\0'"
 
 export function geminiHome(env = process.env, home = os.homedir()): string {
   return path.join(env.GEMINI_CLI_HOME || home, '.gemini')
@@ -28,12 +30,26 @@ export async function geminiAuthType(env = process.env, home = os.homedir()): Pr
   return settings?.security?.auth?.selectedType ?? null
 }
 
-export async function geminiSignedIn(): Promise<boolean> {
+export async function geminiAuthEnv(platform = process.platform): Promise<Record<string, string> | null> {
   const auth = await geminiAuthType()
-  if (auth === 'oauth-personal') return access(path.join(geminiHome(), 'oauth_creds.json')).then(() => true, () => false)
+  if (auth === 'oauth-personal') return access(path.join(geminiHome(), 'oauth_creds.json')).then(() => ({}), () => null)
   // Vertex can use ADC outside the CLI folder; only the SDK can validate those credentials.
-  if (auth === 'vertex-ai') return true
-  return Boolean(process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim())
+  if (auth === 'vertex-ai') return {}
+
+  let key = process.env.GEMINI_API_KEY
+  // Finder launches without the exports in ~/.zshrc. Keep the result scoped to Gemini.
+  if (!key?.trim() && auth === 'gemini-api-key' && platform === 'darwin') {
+    const output = await runLoginShell(process.env.SHELL || '/bin/zsh', ['-i', '-l', '-c', PRINT_API_KEY], os.homedir())
+    const fields = output.split('\0', 3)
+    key = fields.length === 3 ? fields[1]?.replace(/\n$/, '') : undefined
+  }
+  if (key?.trim()) return { GEMINI_API_KEY: key }
+  const googleKey = process.env.GOOGLE_API_KEY
+  return googleKey?.trim() ? { GOOGLE_API_KEY: googleKey } : null
+}
+
+export async function geminiSignedIn(): Promise<boolean> {
+  return await geminiAuthEnv() !== null
 }
 
 export function geminiCompatible(version: string | null): boolean {
@@ -56,20 +72,22 @@ export async function detectGemini(pathEnv: string, platform: NodeJS.Platform): 
   const command = await findOnPath('gemini', pathEnv, platform)
   if (!command) return { status: 'missing', version: null, path: null, signedIn: null }
   const version = await geminiVersion(command)
-  return { status: geminiCompatible(version) ? 'ok' : 'unknown', version, path: command, signedIn: await geminiSignedIn(),
+  return { status: geminiCompatible(version) ? 'ok' : 'unknown', version, path: command, signedIn: await geminiAuthEnv(platform) !== null,
     ...(!geminiCompatible(version) ? { problem: version === null ? 'probe-failed' as const : 'incompatible-version' as const } : {}) }
 }
 
 export async function requireGemini(): Promise<string> {
   const command = await findOnPath('gemini', process.env.PATH ?? '', process.platform)
   if (!command) throw new Rejection('gemini-cli-missing', '未找到 Gemini CLI，请安装后重新检测')
-  if (!geminiCompatible(await geminiVersion(command))) throw new Rejection('gemini-upgrade-required', '请升级到 Gemini CLI 0.66.0 以上版本')
+  const version = await geminiVersion(command)
+  checkCliVersion(command, version, geminiCompatible(version), new Rejection('gemini-upgrade-required', '请升级到 Gemini CLI 0.66.0 以上版本'))
   return command
 }
 
 export async function geminiCatalog(cwd: string): Promise<ChatCatalog | null> {
-  if (!await geminiSignedIn()) return null
-  return probeChatCatalog(new AcpDriver(geminiDialect, 'catalog', { cwd, extraDirs: [], resume: null }), { command: await requireGemini(), args: ['--acp', '--skip-trust'] }, cwd, undefined, 'gemini')
+  const env = await geminiAuthEnv()
+  if (!env) return null
+  return probeChatCatalog(new AcpDriver(geminiDialect, 'catalog', { cwd, extraDirs: [], resume: null }), { command: await requireGemini(), args: ['--acp', '--skip-trust'], env }, cwd, undefined, 'gemini')
 }
 
 export function geminiInstallation(platform: NodeJS.Platform): AgentCliInstallation {

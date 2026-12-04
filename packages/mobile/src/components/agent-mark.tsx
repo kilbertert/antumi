@@ -24,6 +24,8 @@ const MARKS: Record<AgentKind, Mark> = {
   cursor: { xml: AGENT_BRAND_ARTWORK.cursor },
   omp: { viewBox: '10 -5 100 100', paths: [{ d: 'M10 8h100v12H10zM25 20h12v62H25zM75 20h12v35h4v16H71V55h4zM76 59v8h3v-8zm6 0v8h3v-8z', evenOdd: true }] },
   hermes: { viewBox: '0 0 24 24', paths: [{ d: 'M4 3h4v6h8V3h4v18h-4v-6H8v6H4z' }] },
+  mcode: { viewBox: '0 0 16 16', paths: [{ d: 'M2 3h3l3 5 3-5h3v10h-2V6.5l-4 6-4-6V13H2V3Z' }] },
+  workbuddy: { xml: AGENT_BRAND_ARTWORK.workbuddy },
 }
 
 export function AgentMark({ agent, size, color }: { agent: AgentKind; size: number; color: string }) {

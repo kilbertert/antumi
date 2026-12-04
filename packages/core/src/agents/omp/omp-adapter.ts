@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { RESERVED_MCP_SERVER_NAME } from '@antumi/protocol'
 import { Rejection } from '../../rejection'
 import { launchDir, launchRoot, privateDir, writePrivateFile } from '../../stage-launch'
 import type { AgentAdapter } from '../agent-adapter'
@@ -6,7 +7,7 @@ import { AcpDriver } from '../acp/acp-driver'
 import { mcpReadyWithin } from '../mcp-ready-file'
 import { detectOmp, ompCatalog, ompInstallation, requireOmp } from './omp-cli'
 import { OMP_CONFIG_OVERLAY, ompCommand, ompExtensionConfig, ompSystemNote } from './omp-command'
-import { ompDialect } from './omp-dialect'
+import { ompDialect, ompMcpToolName } from './omp-dialect'
 import { OMP_CONFIG_ENV, ompReadyFile, writeOmpExtension } from './omp-extension'
 import { ompAgentDir } from './omp-mcp'
 import { OMP_MODES } from './omp-modes'
@@ -33,6 +34,7 @@ export const omp: AgentAdapter = {
   startTimeoutMs: 60_000,
   // omp asks nothing, Antumi's terminal tools included, so Antumi asks in the chat.
   mcpApproval: 'antumi',
+  mcpToolName: (tool) => ompMcpToolName(RESERVED_MCP_SERVER_NAME, tool),
   catalog: ompCatalog,
   detect: detectOmp,
   installation: ompInstallation,

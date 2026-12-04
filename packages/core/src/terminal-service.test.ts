@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Terminal } from '@antumi/protocol'
+import { AgentProxySettings, type Terminal } from '@antumi/protocol'
+import { AgentProxyService, setActiveAgentProxy } from './agent-proxy'
 import type { DaemonMethod, DaemonParams, DaemonResult } from '@antumi/protocol/node'
 import type { SessionHost } from './daemon-client'
 import { TaskStore } from './task-store'
@@ -28,13 +29,14 @@ function fakeDaemon(): SessionHost & { features: string[]; spawns: DaemonParams<
     },
     write: () => ({ ok: true }),
     resize: () => ({ ok: true }),
+    requestSessionExit: () => { throw new Error('unused') },
     kill: ({ sessionId }) => {
       killed.push(sessionId)
       return { ok: true }
     },
     attach: ({ sessionId }) => ({ sessionId, buffer: buffers.get(sessionId) ?? '', bufferStart: 0, endOffset: 0, exited: exited.has(sessionId), exitCode: exited.get(sessionId) ?? null }),
     list: () => ({ sessions: [] }),
-    spawnPipe: () => { throw new Error('unused') },
+    spawnPipe: () => ({ sessionId: 'pipe-login' }),
     spawnPipeClean: () => { throw new Error('unused') },
     release: ({ sessionId }) => {
       released.push(sessionId)
@@ -71,6 +73,14 @@ describe('TerminalService', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
+  it('keeps a noninteractive login in the terminal panel without allocating a PTY', async () => {
+    const tab = await service.signIn({ command: 'test-helper', args: [], io: 'pipe' }, {}, 'Sign in')
+    expect(tab.sessionId).toBe('pipe-login')
+    const done = service.waitForExit(tab.id)
+    service.handleExit(tab.sessionId, 1)
+    expect(await done).toBe(1)
+    expect(service.list()).toContainEqual(expect.objectContaining({ id: tab.id, exited: true, exitCode: 1 }))
+  })
   it('requires unset-env support before signing in with environment isolation', async () => {
     const argv = { command: 'agy', args: ['login'] }
     const terminal = await service.signIn(argv, {}, 'Antigravity login', 'antigravity', root, ['GOOGLE_API_KEY'])
@@ -99,6 +109,47 @@ describe('TerminalService', () => {
     expect((await service.open(path.join(root, 'missing'))).cwd).toBe(os.homedir())
     expect((await service.open('relative/dir')).cwd).toBe(os.homedir())
     expect(emitted.at(-1)).toHaveLength(3)
+  })
+
+  it('passes the host proxy to new interactive shells and keeps OAuth callbacks local', async () => {
+    const proxy = new AgentProxyService(AgentProxySettings.parse({ mode: 'system', agents: { antigravity: 'noProxy' } }), {
+      platform: 'win32', env: {}, run: async () => '    ProxyEnable    REG_DWORD    0x1\n    ProxyServer    REG_SZ    127.0.0.1:7897'
+    })
+    setActiveAgentProxy(proxy)
+    try {
+      await service.open(root)
+      expect(daemon.spawns[0]?.env).toMatchObject({ HTTPS_PROXY: 'http://127.0.0.1:7897', NO_PROXY: 'localhost,127.0.0.1,::1' })
+      expect(daemon.spawns[0]?.unsetEnv).toContain('ALL_PROXY')
+      daemon.features.splice(daemon.features.indexOf('unset-env'), 1)
+      await service.open(root)
+      expect(daemon.spawns[1]?.unsetEnv).toBeUndefined()
+      expect(daemon.spawns[1]?.env).toMatchObject({ HTTPS_PROXY: 'http://127.0.0.1:7897', ALL_PROXY: '' })
+
+      await proxy.updateSettings(AgentProxySettings.parse({ mode: 'none' }))
+      await service.open(root)
+      expect(daemon.spawns[2]?.env).not.toHaveProperty('HTTPS_PROXY')
+    } finally {
+      setActiveAgentProxy(null)
+      await proxy.close()
+    }
+  })
+
+  it.each(['win32', 'linux'] as const)('keeps inherited proxy exclusions when injecting a manual proxy on %s', async (platform) => {
+    const proxy = new AgentProxyService(AgentProxySettings.parse({ mode: 'manual', manual: { url: 'http://127.0.0.1:7897', noProxy: '.manual.test' } }), {
+      platform,
+      env: platform === 'win32' ? { No_Proxy: '.intranet.test' } : { no_proxy: '.intranet.test' },
+      run: async () => ''
+    })
+    setActiveAgentProxy(proxy)
+    try {
+      await service.open(root)
+      const bypass = 'localhost,127.0.0.1,::1,.intranet.test,.manual.test'
+      expect(daemon.spawns[0]?.env).toMatchObject({ HTTPS_PROXY: 'http://127.0.0.1:7897', NO_PROXY: bypass })
+      if (platform !== 'win32') expect(daemon.spawns[0]?.env).toHaveProperty('no_proxy', bypass)
+    } finally {
+      setActiveAgentProxy(null)
+      await proxy.close()
+    }
   })
 
   it('says the terminal takes colour, and asks for a prompt in colour only when the client does', async () => {

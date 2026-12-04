@@ -6,6 +6,7 @@ import { CredentialStore } from './credential-store'
 import { McpHttpSession } from './mcp-http'
 import { ReadOnlyToolFilter } from './mcp-read-only-filter'
 import { McpServerStore, type ResolvedMcpServer } from './mcp-servers'
+import { GEMINI_RELAY_ENV } from './agents/antigravity/gemini-relay'
 import { PROVIDER_KEY_ENV, PROVIDER_MARK_ENV } from './provider-launch'
 
 // What an agent starts in place of one of the user's MCP servers (mcp-main --run): it reads the
@@ -48,8 +49,10 @@ function agentMessage(line: string): Record<string, unknown> | null {
 export function serverEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const { ELECTRON_RUN_AS_NODE: _ours, ...rest } = env
   if (!rest[PROVIDER_MARK_ENV]) return rest
+  for (const name of Object.values(GEMINI_RELAY_ENV)) delete rest[name]
   const {
     [PROVIDER_KEY_ENV]: _key, [PROVIDER_MARK_ENV]: _mark, ANTHROPIC_AUTH_TOKEN: _token, ANTHROPIC_API_KEY: _apiKey,
+    GEMINI_API_KEY: _geminiKey, GOOGLE_GEMINI_BASE_URL: _geminiUrl,
     ZCODE_DATA_BASE_DIR: _data, ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: _providers, ZCODE_CLI_CREDENTIALS_FILE: _credentials,
     ...clean
   } = rest

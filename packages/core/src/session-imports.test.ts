@@ -169,14 +169,15 @@ describe('SessionImports', () => {
     const [worktree] = addWorktrees('ww-legacy')
     const cwd = realpathSync(worktree!)
     const created = await service.create('claude', [cwd], undefined, { deferStart: true })
+    store.setProjectGroup(created.id, null)
     const original = service.importStage(created.id, 'claude', SESSION, transcripts.get(SESSION)!)
     store.recordSessionImport({ agent: 'claude', sessionId: SESSION, conversationId: original.id, importedThrough: 101, sourceModifiedAt: 1_000 })
     const stages = service.stages(original.id)
     summaries = []
     events.length = 0
 
-    await imports.backfillProjectGroups()
-    await imports.backfillProjectGroups()
+    await service.backfillProjectGroups()
+    await service.backfillProjectGroups()
 
     const projectGroupPath = realpathSync(project)
     expect(service.get(original.id)).toEqual({ ...original, projectGroupPath })

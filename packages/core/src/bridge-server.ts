@@ -85,11 +85,18 @@ export class BridgeServer {
 
   private upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
     const from = request.socket.remoteAddress ?? ''
-    const refuse = (status: number) => {
-      socket.end(`HTTP/1.1 ${status} ${status === 404 ? 'Not Found' : 'Too Many Requests'}\r\nConnection: close\r\n\r\n`)
+    const refuse = (status: 400 | 404 | 429) => {
+      const reason = status === 400 ? 'Bad Request' : status === 404 ? 'Not Found' : 'Too Many Requests'
+      socket.end(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\n\r\n`)
     }
     if (this.limited(from)) return refuse(429)
-    const [version, kind, id, stream] = new URL(request.url ?? '/', 'http://bridge').pathname.split('/').filter(Boolean)
+    let pathname: string
+    try {
+      pathname = new URL(request.url ?? '/', 'http://bridge').pathname
+    } catch {
+      return refuse(400)
+    }
+    const [version, kind, id, stream] = pathname.split('/').filter(Boolean)
     if (version !== 'v1' || !isBridgeId(id)) return refuse(404)
     const accept = (then: (socket: WebSocket) => void) => this.sockets.handleUpgrade(request, socket, head, (ws) => {
       this.alive.add(ws)

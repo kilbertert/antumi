@@ -1,10 +1,9 @@
-import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
 import { AGENT_KINDS, agentDescriptor } from '@antumi/protocol'
+import { runLoginShell } from '@antumi/protocol/node'
 
 const PATH_MARK = '__ANTUMI_PATH__'
-const SHELL_TIMEOUT_MS = 3000
 const PRINT_PATH = `printf '${PATH_MARK}%s${PATH_MARK}' "$PATH"`
 
 // What a shell printed to stdout, by the deadline at the latest.
@@ -20,7 +19,7 @@ export function markedPath(stdout: string): string | null {
 // user's shell live there, so ask the login shell once and pass the result down. Interactive,
 // because nvm, bun and the like add themselves in ~/.zshrc or ~/.bashrc, which only such a shell
 // reads; a login shell alone when that one fails or hangs.
-export async function loginShellPath(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, run: ShellRun = runShell, home = homedir()): Promise<string> {
+export async function loginShellPath(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, run: ShellRun = runLoginShell, home = homedir()): Promise<string> {
   if (platform === 'win32') {
     const parts = (env.PATH ?? '').split(';').filter(Boolean)
     const local = env.LOCALAPPDATA
@@ -38,25 +37,4 @@ export async function loginShellPath(platform: NodeJS.Platform = process.platfor
     if (!parts.includes(dir)) parts.push(dir)
   }
   return parts.join(':')
-}
-
-// In a session of its own, so an interactive shell cannot take over the terminal the app was
-// started from. The deadline does not wait for the pipe to close: something an rc file started
-// in the background may hold it open long after the shell is gone.
-function runShell(shell: string, args: string[]): Promise<string> {
-  return new Promise((resolve) => {
-    let stdout = ''
-    const child = spawn(shell, args, { stdio: ['ignore', 'pipe', 'ignore'], detached: true })
-    const timer = setTimeout(() => {
-      try {
-        if (child.pid) process.kill(-child.pid, 'SIGKILL')
-      } catch {
-        // Already gone.
-      }
-      resolve(stdout)
-    }, SHELL_TIMEOUT_MS)
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk })
-    child.on('error', () => { clearTimeout(timer); resolve(stdout) })
-    child.on('close', () => { clearTimeout(timer); resolve(stdout) })
-  })
 }

@@ -188,6 +188,7 @@ describe('backend location on a server', () => {
       [{ kind: 'ssh-host-key', detail: 'Host key verification failed.' }, ['还没有确认过「dev@box」的主机密钥', '<code>ssh dev@box</code>', 'Host key verification failed.']],
       [{ kind: 'ssh-auth', detail: 'Permission denied (publickey).' }, ['登录「dev@box」要输入密码或口令。', 'ssh-add', 'Permission denied (publickey).']],
       [{ kind: 'ssh-unreachable', detail: 'Could not resolve hostname box' }, ['连不上「dev@box」。', 'Could not resolve hostname box']],
+      [{ kind: 'ssh-shared-storage', filesystem: 'lustre' }, ['共享文件系统（lustre）', '<code>~/.antumi</code>', '本地持久磁盘']],
       [{ kind: 'os', os: 'Darwin' }, ['「dev@box」运行的是 Darwin，后端只能运行在 Linux 上。']],
       [{ kind: 'arch', arch: 'riscv64' }, ['「dev@box」是 riscv64，后端只有 x86_64 和 aarch64 的。']],
       [{ kind: 'linger' }, ['ssh 断开时结束你的所有进程', '<code>sudo loginctl enable-linger $USER</code>']],

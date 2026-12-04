@@ -73,3 +73,26 @@ export function newlyWaiting(prev: Snapshot['conversations'], next: Snapshot['co
     return was?.requestId !== is?.requestId || (is?.open ?? 0) > (was?.open ?? 0)
   })
 }
+
+export function followPopupComposition(report: (composing: boolean) => void, target: EventTarget = window): () => void {
+  let composing = false
+  const start = () => {
+    if (composing) return
+    composing = true
+    report(true)
+  }
+  const end = () => {
+    if (!composing) return
+    composing = false
+    report(false)
+  }
+  target.addEventListener('compositionstart', start)
+  target.addEventListener('compositionend', end)
+  target.addEventListener('blur', end, true)
+  return () => {
+    target.removeEventListener('compositionstart', start)
+    target.removeEventListener('compositionend', end)
+    target.removeEventListener('blur', end, true)
+    end()
+  }
+}

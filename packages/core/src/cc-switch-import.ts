@@ -149,6 +149,8 @@ function sameConnection(provider: ModelProvider, input: ModelProviderInput): boo
     provider.anthropic?.auth === input.anthropic?.auth &&
     bareUrl(provider.openai?.responsesUrl ?? '') === bareUrl(input.openai?.responsesUrl ?? '') &&
     bareUrl(provider.openai?.chatUrl ?? '') === bareUrl(input.openai?.chatUrl ?? '') &&
+    bareUrl(provider.gemini?.baseUrl ?? '') === bareUrl(input.gemini?.baseUrl ?? '') &&
+    (provider.gemini?.auth ?? 'api_key') === (input.gemini?.auth ?? 'api_key') &&
     headers(provider.headers) === headers(input.headers)
 }
 

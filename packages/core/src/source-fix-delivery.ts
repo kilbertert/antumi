@@ -18,7 +18,8 @@ type Deps = {
 
 // An automatic task's work, out where whoever checks it can see it: each repo's branch pushed to
 // the pull request it has (a reworked task's new commits go where its first ones did, or to a new
-// one where that was merged or closed since), or one opened for it; with no GitHub, the commits stay on the task's branch, named for the summary.
+// one where that was merged or closed since), or one opened for it (a merge request on GitLab);
+// on no host Antumi can open one on, the commits stay on the task's branch, named for the summary.
 export async function deliverSourceFix(task: Task, { prs, body, verify, since }: Deps): Promise<Delivery> {
   const checks = await prs.check(task.id)
   await verify()
@@ -35,7 +36,7 @@ export async function deliverSourceFix(task: Task, { prs, body, verify, since }:
       continue
     }
     if (check.blocker === 'no-commits') continue
-    // No pull request where it is not on GitHub: the commits stay on the task's branch for the user.
+    // No pull request where it is on neither GitHub nor a GitLab: the commits stay on the task's branch for the user.
     if (check.blocker === 'not-github') {
       const repo = task.repos.find((each) => each.path === check.repoPath)
       const count = repo?.worktreePath && repo.start?.commit ? await since(repo) : null

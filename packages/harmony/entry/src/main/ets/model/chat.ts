@@ -1,3 +1,4 @@
+import type { AgentCommand } from './mentions'
 import { flagOf, numberOf, numberOrNull, recordOrNull, recordsOf, textOf, textOrNull, textsOf } from '../link/json'
 import type { JsonRecord, JsonValue } from '../link/json'
 import { say } from './words'
@@ -71,6 +72,7 @@ export interface QuestionEntry {
   header: string
   question: string
   multiSelect: boolean
+  freeTextField: string | null
   options: QuestionOption[]
 }
 
@@ -129,15 +131,6 @@ export interface Queued {
   text: string
   held: boolean
   images: number
-}
-
-// A slash command the agent offers in its chat, or one of its skills.
-export interface AgentCommand {
-  name: string
-  description: string
-  // What it takes after its name, or null when it takes nothing.
-  argumentHint: string | null
-  skill: boolean
 }
 
 export interface StageState {
@@ -306,6 +299,7 @@ function questionOf(record: JsonRecord): Question | null {
       header: textOf(entry['header'], ''),
       question: textOf(entry['question'], ''),
       multiSelect: flagOf(entry['multiSelect']),
+      freeTextField: textOrNull(entry['freeTextField']),
       options: options
     })
   }
@@ -356,12 +350,12 @@ function modelsOf(value: JsonValue | undefined): ChatModel[] {
   return out
 }
 
-function commandsOf(value: JsonValue | undefined): AgentCommand[] {
+export function commandsOf(value: JsonValue | undefined): AgentCommand[] {
   const out: AgentCommand[] = []
   for (const command of recordsOf(value)) {
     const name = textOrNull(command['name'])
     if (name === null) continue
-    out.push({ name: name, description: textOf(command['description'], ''), argumentHint: textOrNull(command['argumentHint']), skill: command['kind'] === 'skill' })
+    out.push({ name: name, description: textOf(command['description'], ''), argumentHint: textOrNull(command['argumentHint']), skill: command['kind'] === 'skill', inline: flagOf(command['inline']) })
   }
   return out
 }
@@ -397,7 +391,7 @@ function cachedStateOf(record: JsonRecord): StageState {
   for (const command of recordsOf(record['commands'])) {
     const name = textOrNull(command['name'])
     if (name === null) continue
-    commands.push({ name: name, description: textOf(command['description'], ''), argumentHint: textOrNull(command['argumentHint']), skill: flagOf(command['skill']) })
+    commands.push({ name: name, description: textOf(command['description'], ''), argumentHint: textOrNull(command['argumentHint']), skill: flagOf(command['skill']), inline: flagOf(command['inline']) })
   }
   return {
     permissionMode: textOrNull(record['permissionMode']),

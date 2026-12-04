@@ -21,7 +21,7 @@ import { MarkdownThemePicker } from './MarkdownThemePicker'
 import { MarkdownThemePreview } from './MarkdownThemePreview'
 import { resolveMarkdownTheme, type MarkdownThemePack } from '../markdown-theme-packs'
 import { MarkdownThemeLibrary } from './MarkdownThemeLibrary'
-import { ArrowUpIcon, BookIcon, CheckIcon, ChatIcon, ImageIcon, TrashIcon, ContrastIcon, DocumentIcon, GlobeIcon, RobotIcon, RotateLeftIcon, TerminalIcon } from './icons'
+import { ArrowUpIcon, BookIcon, CheckIcon, ChatIcon, ImageIcon, TrashIcon, ContrastIcon, DocumentIcon, RobotIcon, RotateLeftIcon, TerminalIcon } from './icons'
 
 function WallpaperUploadRow() {
   const wallpaper = usePreferences((s) => s.wallpaper)
@@ -138,7 +138,7 @@ function AppearancePreview({ section, comparing, onCompare, draft }: { section: 
   return (
     <aside className="appearance-preview" aria-label={t('SettingsPage.livePreview')}>
       <div className="appearance-preview-heading"><h3>{t('SettingsPage.livePreview')}</h3><span>{section === 'markdown' ? resolveMarkdownTheme(markdownSelection, markdownPacks).name : backdrop.kind === 'none' ? PALETTE_LABEL[palette].name : `${PALETTE_LABEL[palette].name} · ${backdrop.kind === 'preset' ? BACKDROP_LABEL[backdrop.preset] : t('Backdrop.modeImage')}`}</span></div>
-      {section !== 'language' && <button type="button" className="button appearance-compare" disabled={!comparing && !(section === 'markdown' && draft) && changedAppearancePreferences(current, DEFAULT_PREFERENCES, section).length === 0} aria-pressed={comparing} onClick={onCompare}>{comparing ? t('SettingsPage.showCurrent') : t('SettingsPage.compareDefaults')}</button>}
+      <button type="button" className="button appearance-compare" disabled={!comparing && !(section === 'markdown' && draft) && changedAppearancePreferences(current, DEFAULT_PREFERENCES, section).length === 0} aria-pressed={comparing} onClick={onCompare}>{comparing ? t('SettingsPage.showCurrent') : t('SettingsPage.compareDefaults')}</button>
       <div className="appearance-preview-window" data-palette={palette} data-backdrop={backdrop.kind === 'none' ? undefined : backdrop.kind === 'preset' ? backdrop.preset : 'custom'} data-backdrop-scope={backdrop.kind === 'none' ? undefined : backdrop.scope} data-section={section} data-comparing={comparing || undefined} style={{ colorScheme: scheme, ...{ '--md-color-scheme': scheme }, ...backdropCssVariables(preview, canManageWallpaper()) }}>
         <div className="appearance-preview-toolbar"><ChatIcon /><span>Antumi</span><span className="appearance-preview-sample">{t('SettingsPage.sample')}</span></div>
         {section === 'markdown' ? <MarkdownThemePreview theme={markdownSelection} packs={markdownPacks} reading={preview} /> : <>
@@ -182,7 +182,7 @@ export function AppearanceSettings() {
   }
   const {
     backdropMode, backdropScope, backdropOpacity, backdropBlur, backdropSurfaceOpacity, backdropGlassBlur, backdropFit,
-    language, terminalFontSize, terminalLineHeight, colorPrompt, chatFontSize, chatLineHeight, chatParagraphSpacing, chatWidth, foldTurns
+    terminalFontSize, terminalLineHeight, colorPrompt, chatFontSize, chatLineHeight, chatParagraphSpacing, chatWidth, foldTurns
   } = current
   const colorPromptSupported = useCore((s) => s.rpc?.features.includes('terminal-color-prompt') ?? false)
   return (
@@ -193,8 +193,7 @@ export function AppearanceSettings() {
           { value: 'colors', label: t('SettingsPage.theme') },
           { value: 'chat', label: t('MarkdownTheme.reading') },
           { value: 'markdown', label: 'Markdown' },
-          { value: 'terminal', label: t('SettingsPage.terminal') },
-          { value: 'language', label: t('SettingsPage.language') }
+          { value: 'terminal', label: t('SettingsPage.terminal') }
         ]} />
       </div>
       <div className="appearance-layout">
@@ -368,13 +367,6 @@ export function AppearanceSettings() {
               control={(labelId) => <Toggle labelId={labelId} checked={colorPrompt} onChange={(next) => setPreference('colorPrompt', next)} />}
             />
           )}
-        </SettingsGroup>
-        </div>
-        <div hidden={section !== 'language'}>
-        <SettingsGroup title={t('language.interfaceLanguage')} icon={<GlobeIcon />}>
-          <SettingsRow label={t('language.interfaceLanguage')} description={t('language.description')}
-            control={(labelId) => <Segmented labelId={labelId} value={language} onChange={(value) => setPreference('language', value)}
-              options={[{ value: 'system', label: t('SettingsPage.system') }, { value: 'zh-CN', label: '简体中文' }, { value: 'en', label: 'English' }]} />} />
         </SettingsGroup>
         </div>
         <footer className="appearance-group-footer">

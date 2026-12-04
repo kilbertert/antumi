@@ -58,6 +58,16 @@ describe('diffRows', () => {
   it('knows a row by its side, number and text, and a header row not at all', () => {
     expect(rows.map(diffRowId).slice(4, 8)).toEqual([null, 'n10:   const a = 1', 'o11:-  const limit = 30', 'o12:--- a removed comment'])
   })
+
+  it('treats --- and +++ inside bare @@ hunks as deletions and additions without inventing line numbers', () => {
+    const bare = diffRows('@@\n keep\n--- removed sql comment\n+++added')
+    expect(bare.map((row) => [row.kind, row.hunk, row.oldLine, row.newLine])).toEqual([
+      ['diff-hunk', null, null, null],
+      ['diff-context', null, null, null],
+      ['diff-del', null, null, null],
+      ['diff-add', null, null, null]
+    ])
+  })
 })
 
 describe('diffQuoteText', () => {

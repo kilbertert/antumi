@@ -16,7 +16,12 @@ export const codebuddy: AgentAdapter = {
   // Its ACP takes no additional directories in session/new, so the other folders go on its command line.
   command: (launch) => ({
     command: 'codebuddy',
-    args: ['--acp', ...[...new Set([...launch.extraProjects, ...(launch.references ?? []), ...(launch.knowledgeBase ? [launch.knowledgeBase.path] : [])])].flatMap((dir) => ['--add-dir', dir])],
+    args: [
+      '--acp',
+      ...[...new Set([...launch.extraProjects, ...(launch.references ?? []), ...(launch.knowledgeBase ? [launch.knowledgeBase.path] : [])])].flatMap((dir) => ['--add-dir', dir]),
+      // Antumi's skills bundle, laid out as a Claude Code plugin, which the CLI loads from a folder.
+      ...(launch.skills ? ['--plugin-dir', launch.skills.dir] : [])
+    ],
     ...(launch.account ? { env: launch.account.env } : {})
   }),
   permissionModes: Object.keys(codebuddyDialect.modes),

@@ -1,6 +1,8 @@
 import { teamToolsOverCore } from './mcp-team-tools'
 import { agentToolsOverCore } from './mcp-agent-tools'
 import { bookmarkToolsOverCore } from './mcp-bookmark-tools'
+import { imageToolsOverCore } from './mcp-image-tools'
+import { videoToolsOverCore } from './mcp-video-tools'
 import { squadToolsOverCore, type SquadTools } from './mcp-squad-tools'
 import { todoToolsOverCore } from './mcp-todo-tools'
 import { conversationMemory, memoryToolsOverCore } from './mcp-memory-tools'
@@ -12,7 +14,7 @@ import readline from 'node:readline'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, isAbsolute } from 'node:path'
 import { z } from 'zod'
-import { connectRpc, coreUrl, canDelegate, imageMarker, isPreviewImage, PREVIEW_EXTENSIONS, PREVIEW_FILES_MAX, PREVIEW_LAYOUTS, previewLayout, PreviewInput, SHOW_PREVIEW_TOOL, type ChatImage, type Conversation, type PreviewLayout, type RpcConnection } from '@antumi/protocol'
+import { AgentKind, agentDescriptor, connectRpc, coreUrl, canDelegate, imageMarker, isPreviewImage, PREVIEW_EXTENSIONS, PREVIEW_FILES_MAX, PREVIEW_LAYOUTS, previewLayout, PreviewInput, SHOW_PREVIEW_TOOL, type ChatImage, type Conversation, type PreviewLayout, type RpcConnection } from '@antumi/protocol'
 import { readCoreEndpoint, antumiPaths } from '@antumi/protocol/node'
 import { AttachmentStore } from './attachment-store'
 import { BROWSER_ARGUMENTS, BROWSER_TOOL_SPECS, browserToolsOverCore, type BrowserTools, type ToolOutcome } from './mcp-browser-tools'
@@ -89,6 +91,10 @@ export type McpTools = {
   browser?: BrowserTools
   // The user's bookmarks, there with the browser.
   bookmarks?: ReturnType<typeof bookmarkToolsOverCore>
+  // Drawing with the WorkBuddy account the conversation runs as; there only for a WorkBuddy conversation. It spends that account's credits, so a read-only conversation has none.
+  images?: ReturnType<typeof imageToolsOverCore>
+  // Filming with that account; likewise only for a WorkBuddy conversation that may act.
+  videos?: ReturnType<typeof videoToolsOverCore>
   // Terminals of the conversation's own in the app's panel, there likewise.
   terminal?: TerminalTools
   // The user's conversations, tasks and group chats, read-only; there unless turned off.
@@ -136,7 +142,7 @@ const describe = (error: unknown) => (error instanceof Error ? error.message : S
 // arguments are the model's to fix, so they come back as a tool error it can read.
 type ToolEntry = { spec: object & { name: string }; run(args: Record<string, unknown>): Promise<McpResult> }
 
-function toolTable({ preview, previewDirectory, browser, bookmarks, terminal, history, squad, agents, teams, management, todo, memory, pullRequests, source, planOnly }: McpTools): ToolEntry[] {
+function toolTable({ preview, previewDirectory, browser, bookmarks, images, videos, terminal, history, squad, agents, teams, management, todo, memory, pullRequests, source, planOnly }: McpTools): ToolEntry[] {
   const entries: ToolEntry[] = [
     {
       spec: previewDirectory ? {
@@ -185,6 +191,8 @@ function toolTable({ preview, previewDirectory, browser, bookmarks, terminal, hi
     }
   }
   if (bookmarks) entries.push(...bookmarks)
+  if (images && !planOnly) entries.push(...images)
+  if (videos && !planOnly) entries.push(...videos)
   if (terminal) {
     for (const { kind, ...spec } of TERMINAL_TOOL_SPECS) {
       if (planOnly && !spec.annotations.readOnlyHint) continue
@@ -328,6 +336,22 @@ export function conversationToolLimits(conversation: Pick<Conversation, 'workspa
 // A server started for a conversation has the browser tools, acting for that conversation alone;
 // one without has the preview tool alone. `history` adds the tools that read the user's history.
 // Each call connects anew, so a core restart between calls is harmless.
+// Whether a conversation is given the drawing tool: only one of the WorkBuddy agent, on a core that has it, so no other agent spends a
+// WorkBuddy account's credits.
+export function drawsWithWorkbuddy(scope: { agent: string; features: readonly string[] } | null): boolean {
+  return scope !== null && makes(scope.agent, 'image') && scope.features.includes('workbuddy-images')
+}
+// Whether an agent's descriptor says its conversations make this with their account.
+function makes(name: string, kind: 'image' | 'video'): boolean {
+  const agent = AgentKind.safeParse(name)
+  return agent.success && (agentDescriptor(agent.data).accountMedia ?? []).includes(kind)
+}
+
+// Likewise for filming, on a core that has it.
+export function filmsWithWorkbuddy(scope: { agent: string; features: readonly string[] } | null): boolean {
+  return scope !== null && makes(scope.agent, 'video') && scope.features.includes('workbuddy-video')
+}
+
 export async function serveMcp(home: string | undefined, conversationId?: string, planOnly = false, initialized?: () => Promise<void>, history = false, todos = true, listed?: () => Promise<void>): Promise<void> {
   const withCore = async <T>(work: (rpc: RpcConnection) => Promise<T>): Promise<T> => {
     const endpoint = await readCoreEndpoint(home)
@@ -352,7 +376,7 @@ export async function serveMcp(home: string | undefined, conversationId?: string
     // A task from a chat platform has no issue, but its summary goes back to the thread it came from.
     const chat = view?.supported !== true && view?.reportable === true
     const writeback = (view?.supported === true && (view.comments || rpc.features.includes('source-auto-fix'))) || chat || (!!conversation.autoInvestigationId && rpc.features.includes('source-auto-fix'))
-    return { ...conversationToolLimits(conversation), run, features: rpc.features, writeback, audience: chat ? 'chat' as const : 'issue' as const, hubTasks: !!conversation.autoInvestigationId && !conversation.taskId && rpc.features.includes('source-hub-tasks'), delegate: rpc.features.includes('agent-profiles') && canDelegate(conversation, Boolean(run)), memory: await conversationMemory(rpc, conversationId) }
+    return { ...conversationToolLimits(conversation), agent: conversation.agent, run, features: rpc.features, writeback, audience: chat ? 'chat' as const : 'issue' as const, hubTasks: !!conversation.autoInvestigationId && !conversation.taskId && rpc.features.includes('source-hub-tasks'), delegate: rpc.features.includes('agent-profiles') && canDelegate(conversation, Boolean(run)), memory: await conversationMemory(rpc, conversationId) }
   }) : null
   const attachments = new AttachmentStore(antumiPaths(home).attachments)
   const previewDirectory = conversationId && scope?.features.includes('scoped-agent-previews')
@@ -373,6 +397,8 @@ export async function serveMcp(home: string | undefined, conversationId?: string
     ...(conversationId ? {
       browser: browserToolsOverCore(withCore, conversationId, attachments),
       bookmarks: bookmarkToolsOverCore(withCore),
+      ...(drawsWithWorkbuddy(scope) ? { images: imageToolsOverCore(withCore, conversationId, attachments) } : {}),
+      ...(filmsWithWorkbuddy(scope) ? { videos: videoToolsOverCore(withCore, conversationId) } : {}),
       terminal: terminalToolsOverCore(withCore, conversationId),
       ...(todos && scope?.todos !== false ? { todo: todoToolsOverCore(withCore, conversationId) } : {}),
       ...(scope?.memory ? { memory: memoryToolsOverCore(withCore, conversationId) } : {}),

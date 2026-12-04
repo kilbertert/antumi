@@ -213,6 +213,10 @@
       "value": "提交回答"
     },
     {
+      "name": "write_own_answer",
+      "value": "填写自己的回答"
+    },
+    {
       "name": "queued_messages",
       "value": "排队中 · %d 条，回合结束后依次发送"
     },
@@ -810,6 +814,38 @@
     },
     {
       "name": "mode_codebuddy_bypass",
+      "value": "全部放行"
+    },
+    {
+      "name": "mode_mcode_ask",
+      "value": "询问"
+    },
+    {
+      "name": "mode_mcode_auto",
+      "value": "自动"
+    },
+    {
+      "name": "mode_mcode_bypass",
+      "value": "全部放行"
+    },
+    {
+      "name": "mode_workbuddy_ask",
+      "value": "每次询问"
+    },
+    {
+      "name": "mode_workbuddy_acceptedits",
+      "value": "自动接受编辑"
+    },
+    {
+      "name": "mode_workbuddy_plan",
+      "value": "规划"
+    },
+    {
+      "name": "mode_workbuddy_auto",
+      "value": "自动审查"
+    },
+    {
+      "name": "mode_workbuddy_bypass",
       "value": "全部放行"
     },
     {

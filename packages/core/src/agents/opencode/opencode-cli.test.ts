@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { detectOpenCode, opencodeApi, opencodeCatalog, opencodeCompatible, parseOpenCodeModels } from './opencode-cli'
+import { detectOpenCode, opencodeApi, opencodeCatalog, opencodeCompatible, parseOpenCodeModels, requireOpenCode } from './opencode-cli'
 
 let root: string
 const executable = (body: string) => writeFileSync(path.join(root, 'opencode'), `#!${process.execPath}\n${body}`, { mode: 0o755 })
@@ -26,6 +26,21 @@ describe('OpenCode CLI', () => {
     expect(await detectOpenCode(root, process.platform)).toMatchObject({ status: 'unknown', problem: 'probe-failed' })
     executable("console.log('2.1.1')")
     expect(await detectOpenCode(root, process.platform)).toMatchObject({ status: 'ok', version: '2.1.1' })
+  })
+
+  it.skipIf(process.platform === 'win32')('closes stdin and distinguishes a failed probe from an old OpenCode at launch', async () => {
+    const pathEnv = process.env.PATH
+    process.env.PATH = root
+    try {
+      executable("process.stdin.on('end', () => console.log('2.1.1')); process.stdin.resume()")
+      await expect(requireOpenCode()).resolves.toBe(path.join(root, 'opencode'))
+      executable("console.log('1.18.31')")
+      await expect(requireOpenCode()).rejects.toMatchObject({ reason: 'opencode-upgrade-required' })
+      executable('process.exit(1)')
+      await expect(requireOpenCode()).rejects.toMatchObject({ reason: 'cli-version-unreadable' })
+    } finally {
+      process.env.PATH = pathEnv
+    }
   })
 
   it('reads the enabled models from its API as its session names them, with their effort levels', () => {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { realpath, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { AGENT_KINDS, type AgentKind, type Conversation, type ExternalSession, type ExternalSessionRef } from '@antumi/protocol'
@@ -8,13 +8,12 @@ import type { AttachmentStore } from './attachment-store'
 import { adapterOf } from './agents'
 import type { ConversationService } from './conversation-service'
 import type { ConversationStore, ImportedItem, SessionImport } from './conversation-store'
-import { mainCheckout } from './git-workspaces'
+import { projectGroupPath, projectGroupPaths } from './git-workspaces'
 import { Rejection } from './rejection'
 
 const MAX_LISTED = 500
 const RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000
 const SETTLE_MS = 2_000
-const PROJECT_LOOKUPS = 8
 export type TranscriptOrigin = { agent: AgentKind; transcripts: TranscriptSource }
 type Found = TranscriptSummary & { agent: AgentKind }
 const nativeId = (summary: TranscriptSummary) => summary.nativeSessionId === undefined ? summary.sessionId : summary.nativeSessionId
@@ -40,31 +39,12 @@ async function isDirectory(dir: string): Promise<boolean> {
   return path.isAbsolute(dir) && ((await stat(dir).catch(() => null))?.isDirectory() ?? false)
 }
 
-async function projectGroupPath(cwd: string): Promise<string | undefined> {
-  if (!path.isAbsolute(cwd)) return undefined
-  try {
-    const project = await mainCheckout(cwd)
-    return project ? await realpath(project) : undefined
-  } catch {
-    return undefined
-  }
-}
-
-async function projectGroups(cwds: Iterable<string>): Promise<Map<string, string | undefined>> {
-  const folders = [...new Set(cwds)]
-  const groups = new Map<string, string | undefined>()
-  for (let offset = 0; offset < folders.length; offset += PROJECT_LOOKUPS) {
-    await Promise.all(folders.slice(offset, offset + PROJECT_LOOKUPS).map(async (cwd) => groups.set(cwd, await projectGroupPath(cwd))))
-  }
-  return groups
-}
-
 export class SessionImports {
   private queue: Promise<unknown> = Promise.resolve()
   private warnings: Array<{ agent: AgentKind; message: string }> = []
   constructor(
     private readonly store: ConversationStore,
-    private readonly conversations: Pick<ConversationService, 'create' | 'get' | 'importStage' | 'stageChatItems' | 'setImportedProjectGroup'>,
+    private readonly conversations: Pick<ConversationService, 'create' | 'get' | 'importStage' | 'stageChatItems'>,
     private readonly antumiHome: string,
     private readonly origins: readonly TranscriptOrigin[] = transcriptOrigins(),
     private readonly scratch: readonly string[] = [os.tmpdir(), '/tmp', '/private/tmp'],
@@ -73,15 +53,6 @@ export class SessionImports {
   ) {}
 
   diagnostics(): Array<{ agent: AgentKind; message: string }> { return [...this.warnings] }
-
-  async backfillProjectGroups(): Promise<void> {
-    const records = this.store.ungroupedSessionImports()
-    const groups = await projectGroups(records.map(({ cwd }) => cwd))
-    for (const { id, cwd } of records) {
-      const project = groups.get(cwd)
-      if (project) this.conversations.setImportedProjectGroup(id, cwd, project)
-    }
-  }
 
   list(): Promise<ExternalSession[]> { return this.serialize(() => this.listNow()) }
 
@@ -102,7 +73,7 @@ export class SessionImports {
       const knownProject = record && knownGroups.get(record.conversationId)
       return { summary, record, knownProject }
     })
-    const groups = await projectGroups(listed.filter(({ knownProject }) => !knownProject).map(({ summary }) => summary.cwd))
+    const groups = await projectGroupPaths(listed.filter(({ knownProject }) => !knownProject).map(({ summary }) => summary.cwd))
     return Promise.all(listed.map(async ({ summary, record, knownProject }): Promise<ExternalSession> => {
       const project = knownProject ?? groups.get(summary.cwd)
       return {

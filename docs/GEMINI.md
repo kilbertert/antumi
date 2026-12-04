@@ -6,6 +6,7 @@ Antumi 通过官方 `gemini --acp` 接入 Gemini CLI。支持聊天、任务、�
 
 - `@google/gemini-cli` 0.66.0 或更新版本，以及 PATH 上的 Node.js 20 或更新版本。设置 → 外部智能体 可以安装官方 npm 包。
 - 在终端运行 `gemini` 完成 Google 登录，或设置 `GEMINI_API_KEY`。Vertex 使用 Gemini 自己的认证设置和 Google 凭据。Antumi 不代办登录，未登录时不启动目录探测或浏览器认证。
+- macOS 上选择 Gemini API Key 认证后，Antumi 优先使用后端环境中的 `GEMINI_API_KEY`，也能读取登录 Shell 导出的同名变量（例如 `.zshrc` 中的 `export`）。从 Shell 读取的 Key 只传给 Gemini CLI。
 - 用户配置与凭据默认在 `~/.gemini`；设置 `GEMINI_CLI_HOME` 后读取该目录下的 `.gemini`，与官方 CLI 保持一致。
 
 ## 权限和计划

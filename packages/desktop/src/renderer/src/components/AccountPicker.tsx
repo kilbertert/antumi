@@ -8,6 +8,8 @@ import { ChatPicker, type PickerSize } from './ChatPicker'
 export function accountDetail(account: AgentAccount): string | null {
   if (!account.edition) return account.label ? account.email : null
   const edition = agentDescriptor(account.agent, getLocale()).accountKeys?.editions.find((each) => each.id === account.edition)?.label ?? account.edition
+  // An account signed in in the browser (or not yet signed in, where the agent has that sign-in) holds no key: its site alone.
+  if (agentDescriptor(account.agent).accountCredits && (account.creditsFrom === 'browser' || !account.signedIn)) return edition
   return t('AgentAccounts.keyAccount', { value1: edition })
 }
 

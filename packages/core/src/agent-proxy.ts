@@ -39,7 +39,7 @@ export function buildProxyEnvVars(proxy: Proxy, platform: NodeJS.Platform): Reco
   if (platform !== 'win32') for (const [key, value] of Object.entries(env)) env[key.toLowerCase()] = value
   return env
 }
-export function resolveAgentProxy(settings: AgentProxySettings = DEFAULT_AGENT_PROXY_SETTINGS, agent: AgentKind, context: { env: NodeJS.ProcessEnv; osProxy: ProxySettings; platform: NodeJS.Platform }) {
+export function resolveAgentProxy(settings: AgentProxySettings = DEFAULT_AGENT_PROXY_SETTINGS, agent: AgentKind | null, context: { env: NodeJS.ProcessEnv; osProxy: ProxySettings; platform: NodeJS.Platform }) {
   const inherited = readExplicitEnvProxy(context.env, context.platform)
   const global = globalProxy(settings, context.osProxy)
   const policy = agentProxyPolicy(settings, agent)
@@ -57,7 +57,7 @@ export function resolveAgentProxy(settings: AgentProxySettings = DEFAULT_AGENT_P
     if (policy === 'useProxy' || available(global)) unsetEnv = [...PROXY_UNSET_KEYS]
     if (available(global)) {
       mode = 'inject'
-      proxy = global
+      proxy = agent === null ? { ...global, bypass: [...inherited.bypass, ...global.bypass] } : global
       env = buildProxyEnvVars(proxy, context.platform)
     }
     else if (policy === 'useProxy') warning = 'global-proxy-unavailable'
@@ -137,7 +137,7 @@ export class AgentProxyService {
     if (this.settings.mode !== 'system' || (this.checkedAt && Date.now() - this.checkedAt < maxAgeMs)) return
     await this.refresh()
   }
-  applyToLaunch(agent: AgentKind, baseEnv: Record<string, string> = {}, baseUnsetEnv: readonly string[] = [], clean = false, inheritedEnv: NodeJS.ProcessEnv = this.env) {
+  applyToLaunch(agent: AgentKind | null, baseEnv: Record<string, string> = {}, baseUnsetEnv: readonly string[] = [], clean = false, inheritedEnv: NodeJS.ProcessEnv = this.env) {
     const resolved = resolveAgentProxy(this.settings, agent, { env: inheritedEnv, osProxy: this.os, platform: this.platform })
     // A proxy the launch itself names (an account's or provider's env) is as explicit as the user's own.
     const given = agentProxyPolicy(this.settings, agent) === 'followGlobal' ? readExplicitEnvProxy(baseEnv, this.platform) : null
@@ -231,7 +231,7 @@ export function getActiveAgentProxy(): AgentProxyService | null { return active 
 export async function refreshActiveAgentProxy(maxAgeMs = 3_000): Promise<void> {
   await active?.ensureFresh(maxAgeMs)
 }
-export function applyActiveAgentProxy(agent: AgentKind, env: Record<string, string> = {}, unsetEnv: readonly string[] = [], clean = false) { return active?.applyToLaunch(agent, env, unsetEnv, clean) ?? { env, unsetEnv: [...unsetEnv] } }
+export function applyActiveAgentProxy(agent: AgentKind | null, env: Record<string, string> = {}, unsetEnv: readonly string[] = [], clean = false) { return active?.applyToLaunch(agent, env, unsetEnv, clean) ?? { env, unsetEnv: [...unsetEnv] } }
 export function buildActiveAgentChildEnv(agent: AgentKind, env: NodeJS.ProcessEnv = {}, unsetEnv: readonly string[] = [], inheritedEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const defined: Record<string, string> = {}
   for (const [key, value] of Object.entries(env)) if (value !== undefined) defined[key] = value

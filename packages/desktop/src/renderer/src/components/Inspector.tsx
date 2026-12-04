@@ -1,6 +1,6 @@
 import { localized, t, tr } from '../i18n'
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { RpcError, type ChangedFile, type Commit, type FileDiff } from '@antumi/protocol'
+import { RpcError, type ChangedFile, type Commit, type FileDiff, type FolderChanges, type RepoChanges, type RpcConnection } from '@antumi/protocol'
 import { revealChatEdit, useCore } from '../core-store'
 import type { ChatEdit } from '../inspector-file'
 import { changedFileTree, type ChangedFileNode } from '../changed-file-tree'
@@ -35,6 +35,44 @@ export function useFocusCount(): number {
   return count
 }
 
+const REFRESH_SETTLE_MS = 250
+
+// Same-tick callers (ChangesChip and an open inspector reacting to the same update or focus
+// event) share one RPC; clearing on the next microtask ensures later edits always read fresh state.
+type TaskChangesClient = { call(method: 'tasks.changes', params: { id: string }): Promise<RepoChanges[]> }
+type FolderChangesClient = { call(method: 'conversations.changes', params: { id: string }): Promise<FolderChanges[]> }
+const batchedTasks = new WeakMap<object, Map<string, Promise<RepoChanges[]>>>()
+const batchedFolders = new WeakMap<object, Map<string, Promise<FolderChanges[]>>>()
+
+function batchChanges<T>(
+  store: WeakMap<object, Map<string, Promise<T>>>,
+  rpc: object,
+  id: string,
+  load: () => Promise<T>
+): Promise<T> {
+  let pending = store.get(rpc)
+  if (!pending) {
+    pending = new Map()
+    store.set(rpc, pending)
+  }
+  const existing = pending.get(id)
+  if (existing) return existing
+  const promise = load()
+  pending.set(id, promise)
+  queueMicrotask(() => {
+    if (pending.get(id) === promise) pending.delete(id)
+  })
+  return promise
+}
+
+export function fetchTaskChanges(rpc: TaskChangesClient, id: string): Promise<RepoChanges[]> {
+  return batchChanges(batchedTasks, rpc, id, () => rpc.call('tasks.changes', { id }))
+}
+
+export function fetchFolderChanges(rpc: FolderChangesClient, id: string): Promise<FolderChanges[]> {
+  return batchChanges(batchedFolders, rpc, id, () => rpc.call('conversations.changes', { id }))
+}
+
 // The files a task's worktrees or a conversation's projects have changed, whichever the target is;
 // read again as updatedAt and refresh move, and when the window regains focus.
 export function useChangedFiles(target: BranchTarget | null, updatedAt: number, refresh: number): ChangedFile[] | null {
@@ -43,17 +81,29 @@ export function useChangedFiles(target: BranchTarget | null, updatedAt: number, 
   const focusCount = useFocusCount()
   const key = target ? `${target.kind}:${target.id}` : null
   const [files, setFiles] = useState<{ key: string; files: ChangedFile[] } | null>(null)
+  const last = useRef<{ rpc: RpcConnection | null; key: string | null; updatedAt: number; focusCount: number; gitRevision: number } | null>(null)
   useEffect(() => {
     if (!rpc || !target || !key) return
+    const prev = last.current
+    const refreshOnly = prev !== null && prev.rpc === rpc && prev.key === key && prev.updatedAt === updatedAt && prev.focusCount === focusCount && prev.gitRevision === gitRevision
+    last.current = { rpc, key, updatedAt, focusCount, gitRevision }
     let current = true
-    const read = target.kind === 'task'
-      ? rpc.call('tasks.changes', { id: target.id }).then((repos) => repos.flatMap((repo) => repo.files))
-      : rpc.call('conversations.changes', { id: target.id }).then((folders) => folders.flatMap((folder) => folder.files))
-    void read.catch(() => []).then((found) => {
-      if (current) setFiles({ key, files: found })
-    })
+    const run = () => {
+      const read = target.kind === 'task'
+        ? fetchTaskChanges(rpc, target.id).then((repos) => repos.flatMap((repo) => repo.files))
+        : fetchFolderChanges(rpc, target.id).then((folders) => folders.flatMap((folder) => folder.files))
+      void read.catch(() => []).then((found) => {
+        if (current) setFiles({ key, files: found })
+      })
+    }
+    if (!refreshOnly) {
+      run()
+      return () => { current = false }
+    }
+    const timer = setTimeout(run, REFRESH_SETTLE_MS)
     return () => {
       current = false
+      clearTimeout(timer)
     }
   }, [rpc, key, updatedAt, focusCount, refresh, gitRevision])
   return files?.key === key ? files.files : null
@@ -65,8 +115,10 @@ const TAB_LABEL: Record<InspectorTab, string> = localized(() => ({ changes: t('I
 const TAB_ICON: Record<InspectorTab, () => ReactNode> = { changes: FileChangesIcon, branch: BranchIcon, pullRequest: MergeIcon, source: InboxIcon, plan: DocumentIcon, todos: CheckIcon, wire: CodeIcon, squad: SquadIcon, helper: SparkIcon, delegation: HandoffIcon }
 export const GIT_TABS: readonly InspectorTab[] = ['changes', 'branch']
 
-export function InspectorPanel({ label, ratio, onRatioChange, tabs = GIT_TABS, tab, onTab, fileCount, todoCount = 0, sourceCount = 0, sourceUnread = 0, helperAwaiting = false, onRefresh, onClose, maximized = false, owner, children }: {
+export function InspectorPanel({ label, pullRequestsOnGitLab = false, ratio, onRatioChange, tabs = GIT_TABS, tab, onTab, fileCount, todoCount = 0, sourceCount = 0, sourceUnread = 0, helperAwaiting = false, onRefresh, onClose, maximized = false, owner, children }: {
   maximized?: boolean
+  // The task's pull requests are GitLab's, so the tab says MR.
+  pullRequestsOnGitLab?: boolean
   // Above the tabs, whose it is where that is not plain: a split's column.
   owner?: ReactNode
   label: string
@@ -99,10 +151,11 @@ export function InspectorPanel({ label, ratio, onRatioChange, tabs = GIT_TABS, t
           <div className="inspector-tabs" role="tablist" aria-label={t('ConversationView.inspector')}>
             {tabs.map((each) => {
               const Icon = TAB_ICON[each]
+              const tabLabel = each === 'pullRequest' && pullRequestsOnGitLab ? t('PullRequest.tabMr') : TAB_LABEL[each]
               return (
-                <button key={each} type="button" role="tab" aria-label={TAB_LABEL[each]} data-tooltip={TAB_LABEL[each]} aria-selected={tab === each} onClick={() => onTab(each)}>
+                <button key={each} type="button" role="tab" aria-label={tabLabel} data-tooltip={tabLabel} aria-selected={tab === each} onClick={() => onTab(each)}>
                   <Icon />
-                  <span className="inspector-tab-label">{TAB_LABEL[each]}</span>
+                  <span className="inspector-tab-label">{tabLabel}</span>
                   {each === 'helper' && helperAwaiting && <span className="helper-attention-dot" role="img" aria-label={t('ConversationView.helperNeedsYourResponse')} />}{each === 'changes' && fileCount > 0 && <span className="count">{fileCount}</span>}
                   {each === 'todos' && todoCount > 0 && <span className="count">{todoCount}</span>}
                   {each === 'source' && sourceCount > 0 && <span className="count">{sourceCount}</span>}

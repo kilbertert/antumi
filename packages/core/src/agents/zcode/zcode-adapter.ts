@@ -2,7 +2,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AgentAdapter } from '../agent-adapter'
 import { ZCodeAppServer } from './zcode-app-server'
-import { zcodeCatalog, zcodeInstallation, zcodeSignedIn } from './zcode-cli'
+import { detectZCode, findZCode, zcodeCatalog, zcodeInstallation, zcodeSignedIn } from './zcode-cli'
 import { zcodeCommand } from './zcode-command'
 import { ZCODE_MODES } from './zcode-modes'
 import { zcodeTranscripts } from './zcode-transcripts'
@@ -28,6 +28,8 @@ export const zcode: AgentAdapter = {
   // It asks before any MCP tool runs, Antumi's among them; the driver lets the read-only ones through.
   mcpApproval: 'agent',
   catalog: zcodeCatalog,
+  // The desktop app puts no zcode on PATH; its own runtime is found inside it.
+  detect: detectZCode,
   transcripts: zcodeTranscripts(),
   signedIn: (home) => zcodeSignedIn(home),
   // The GLM Coding Plan's quota, where ZCode runs on a plan key.
@@ -35,10 +37,16 @@ export const zcode: AgentAdapter = {
   installation: zcodeInstallation,
   discovery: { commands: ['zcode'], applications: { darwin: ['ZCode.app'] } },
   providerModels: zcodeProviderModels,
-  // On a model provider, its own data folder with that provider's file (zcode-provider.ts).
+  // Run by whatever findZCode found and, on a model provider, with its own data folder holding that
+  // provider's file (zcode-provider.ts).
   launch: {
     mcp: (server) => server,
-    prepare: async (stage, _mcp, launch) => (launch.provider ? zcodeProviderLaunch(stage, launch.provider) : {}),
+    prepare: async (stage, _mcp, launch) => {
+      // Found nowhere, the plain zcode is left to fail to start as it always did.
+      const runtime = await findZCode(process.env.PATH ?? '', process.platform)
+      const provider = launch.provider ? await zcodeProviderLaunch(stage, launch.provider) : null
+      return { ...(runtime ? { command: runtime.command, leadingArgs: runtime.leadingArgs } : {}), env: { ...runtime?.env, ...provider?.env } }
+    },
     ready: async () => {}
   }
 }

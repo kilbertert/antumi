@@ -4,8 +4,8 @@ import { keepProbe, probeProvider, useProviderProbes } from '../provider-probes'
 import { getLocale, t } from '../i18n'
 import { useLayoutEffect, useId, useRef, useState, type FormEvent } from 'react'
 import {
-  AGENT_KINDS, MODEL_PROVIDER_PRESETS, MODEL_PROVIDER_PRESET_IDS, agentDescriptor, providerUrlProblem, providerWireFor, sameModels,
-  type AgentKind, type ModelProvider, type ModelProviderInput, type ModelProviderModels, type ProviderSmallJobs, type ModelProviderPreset, type ModelProviderPresetId, type ModelProviderProbe, type ProviderModel, type ProviderWire
+  AGENT_KINDS, MODEL_PROVIDER_PRESETS, MODEL_PROVIDER_PRESET_IDS, agentDescriptor, newApiQuotaText, newApiUsageUrl, providerUrlProblem, providerWireFor, sameModels,
+  type AgentKind, type GeminiAuth, type GeminiProxy, type ModelProvider, type ModelProviderInput, type ModelProviderModels, type ProviderSmallJobs, type ModelProviderPreset, type ModelProviderPresetId, type ModelProviderProbe, type ProviderModel, type ProviderWire
 } from '@antumi/protocol'
 import { perform, setSettingsOpen, useAccountsSupported, useCore } from '../core-store'
 import { agentLabel } from '../labels'
@@ -25,6 +25,7 @@ type Draft = {
   template: ProviderTemplate | null
   apiKey: string
   hasKey: boolean
+  quotaThreshold: string | null
   // The models, one a row of the table.
   rows: readonly ModelRow[]
   // Extra request headers, one `Name: value` a line, and where small jobs go.
@@ -37,7 +38,16 @@ type Draft = {
   anthropicAuth: 'auth_token' | 'api_key'
   chatUrl: string
   responsesUrl: string
+  geminiUrl: string
+  geminiAuth: GeminiAuth
+  geminiProxy: GeminiProxy
 }
+
+// Built-in Gemini model IDs accepted by local agy ACP under gemini-api-key authentication.
+const AGY_BUILTIN_GEMINI_MODELS = new Set([
+  'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-argon',
+  'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.1-pro'
+])
 
 // A custom provider for a gateway on this machine, addresses at its default port: not a preset, whose
 // addresses are fixed, as the user may have moved the port.
@@ -52,8 +62,8 @@ const MODEL_LIMIT = 100
 const presetName = (id: ModelProviderPresetId) => (getLocale() === 'en' ? MODEL_PROVIDER_PRESETS[id].translations.en.name : MODEL_PROVIDER_PRESETS[id].name)
 const presetNotes = (id: ModelProviderPresetId) => MODEL_PROVIDER_PRESETS[id].notes.map((note) => (getLocale() === 'en' ? note.en : note.zh))
 
-function draftOfPreset(preset: ModelProviderPreset): Draft {
-  const blank = { id: null, template: null, apiKey: '', hasKey: false, anthropicUrl: '', anthropicAuth: 'auth_token' as const, chatUrl: '', responsesUrl: '', headers: '', smallJobs: 'provider' as const }
+export function draftOfPreset(preset: ModelProviderPreset): Draft {
+  const blank = { id: null, template: null, apiKey: '', hasKey: false, quotaThreshold: null, anthropicUrl: '', anthropicAuth: 'auth_token' as const, chatUrl: '', responsesUrl: '', geminiUrl: '', geminiAuth: 'api_key' as const, geminiProxy: 'follow' as const, headers: '', smallJobs: 'provider' as const }
   if (preset === 'custom') return { ...blank, name: '', preset, rows: [blankRow()], defaultModel: '', smallModel: '', agents: [] }
   const entry = MODEL_PROVIDER_PRESETS[preset]
   return {
@@ -62,38 +72,46 @@ function draftOfPreset(preset: ModelProviderPreset): Draft {
   }
 }
 
-// CLIProxyAPI serves all three wires under one port and takes its key in either header; the models
-// are whatever accounts it holds, so they come from its list.
+// CLIProxyAPI serves Anthropic, OpenAI and Gemini wires under one local port; models come from its list.
 function draftOfTemplate(template: ProviderTemplate): Draft {
   const draft: Draft = {
     // Its accounts are subscriptions: nothing goes to them but what an agent sends itself.
     ...draftOfPreset('custom'), name: 'CLIProxyAPI', template, smallJobs: 'off',
-    anthropicUrl: CLIPROXYAPI_URL, responsesUrl: `${CLIPROXYAPI_URL}/v1`, chatUrl: `${CLIPROXYAPI_URL}/v1`
+    anthropicUrl: CLIPROXYAPI_URL, responsesUrl: `${CLIPROXYAPI_URL}/v1`, chatUrl: `${CLIPROXYAPI_URL}/v1`,
+    geminiUrl: CLIPROXYAPI_URL, geminiProxy: 'direct'
   }
   const endpoints = endpointsOf(draft)
-  return { ...draft, agents: (['claude', 'codex', 'opencode'] as const).filter((agent) => providerWireFor(endpoints, agent)) }
+  return { ...draft, agents: (['claude', 'codex', 'opencode', 'antigravity'] as const).filter((agent) => providerWireFor(endpoints, agent)) }
 }
 
 const draftOfChoice = (choice: Choice): Draft => (choice === 'cliproxyapi' ? draftOfTemplate(choice) : draftOfPreset(choice))
 
-function draftOf(provider: ModelProvider): Draft {
+export function draftOf(provider: ModelProvider): Draft {
   return {
     id: provider.id, template: null, name: provider.name, preset: provider.preset, apiKey: '', hasKey: provider.hasKey, headers: formatProviderHeaders(provider.headers ?? {}), smallJobs: provider.smallJobs ?? 'provider',
+    quotaThreshold: provider.newApiThreshold == null ? null : String(provider.newApiThreshold),
     rows: provider.models.map(rowOf),
     defaultModel: provider.defaultModel, smallModel: provider.smallModel, agents: [...provider.agents],
     anthropicUrl: provider.anthropic?.baseUrl ?? '', anthropicAuth: provider.anthropic?.auth ?? 'auth_token',
-    chatUrl: provider.openai?.chatUrl ?? '', responsesUrl: provider.openai?.responsesUrl ?? ''
+    chatUrl: provider.openai?.chatUrl ?? '', responsesUrl: provider.openai?.responsesUrl ?? '',
+    geminiUrl: provider.gemini?.baseUrl ?? '', geminiAuth: provider.gemini?.auth ?? 'api_key', geminiProxy: provider.gemini?.proxy ?? 'follow'
   }
 }
 
 // A preset's endpoints come from its table; a custom provider's from what was typed.
-function endpointsOf(draft: Draft): Pick<ModelProvider, 'anthropic' | 'openai'> {
-  if (draft.preset !== 'custom') return { anthropic: MODEL_PROVIDER_PRESETS[draft.preset].anthropic, openai: MODEL_PROVIDER_PRESETS[draft.preset].openai }
+function endpointsOf(draft: Draft, canGemini = true): Pick<ModelProvider, 'anthropic' | 'openai' | 'gemini'> {
+  if (draft.preset !== 'custom') return { anthropic: MODEL_PROVIDER_PRESETS[draft.preset].anthropic, openai: MODEL_PROVIDER_PRESETS[draft.preset].openai, gemini: null }
   const chatUrl = draft.chatUrl.trim() || null
   const responsesUrl = draft.responsesUrl.trim() || null
+  const geminiUrl = draft.geminiUrl.trim()
   return {
     anthropic: draft.anthropicUrl.trim() ? { baseUrl: draft.anthropicUrl.trim(), auth: draft.anthropicAuth, env: {} } : null,
-    openai: chatUrl || responsesUrl ? { chatUrl, responsesUrl } : null
+    openai: chatUrl || responsesUrl ? { chatUrl, responsesUrl } : null,
+    gemini: canGemini && geminiUrl ? {
+      baseUrl: geminiUrl,
+      ...(draft.geminiAuth !== 'api_key' ? { auth: draft.geminiAuth } : {}),
+      ...(draft.geminiProxy !== 'follow' ? { proxy: draft.geminiProxy } : {})
+    } : null
   }
 }
 
@@ -107,25 +125,27 @@ function withRows(draft: Draft, rows: readonly ModelRow[]): Draft {
 }
 
 // An older core keeps neither headers nor where small jobs go: they are sent only to one that does.
-function inputOf(draft: Draft, extras: boolean, images: boolean): ModelProviderInput {
-  const endpoints = endpointsOf(draft)
+function inputOf(draft: Draft, extras: boolean, images: boolean, canGemini: boolean, canQuota: boolean): ModelProviderInput {
+  const endpoints = endpointsOf(draft, canGemini)
+  const { gemini: _gemini, ...baseEndpoints } = endpoints
   return {
+    ...(canQuota && { newApiThreshold: draft.quotaThreshold === null ? null : Number(draft.quotaThreshold) }),
     ...(extras ? { headers: parseProviderHeaders(draft.headers).headers, smallJobs: draft.smallJobs } : {}),
-    id: draft.id, name: draft.name.trim(), preset: draft.preset, ...(draft.preset === 'custom' ? endpoints : {}),
+    id: draft.id, name: draft.name.trim(), preset: draft.preset, ...(draft.preset === 'custom' ? (canGemini ? endpoints : baseEndpoints) : {}),
     models: modelsOf(draft, images), defaultModel: draft.defaultModel, smallModel: draft.smallModel,
     agents: draft.agents.filter((agent) => providerWireFor(endpoints, agent)), apiKey: draft.apiKey.trim() || null
   }
 }
 
 // Where a key would go: a kept key goes only where it was saved to go (model-providers.ts in core).
-function addressesOf(draft: Draft): string {
-  const { anthropic, openai } = endpointsOf(draft)
-  return JSON.stringify([anthropic?.baseUrl ?? null, openai?.chatUrl ?? null, openai?.responsesUrl ?? null])
+function addressesOf(draft: Draft, canGemini = true): string {
+  const { anthropic, openai, gemini } = endpointsOf(draft, canGemini)
+  return JSON.stringify([anthropic?.baseUrl ?? null, openai?.chatUrl ?? null, openai?.responsesUrl ?? null, gemini?.baseUrl ?? null])
 }
 
-function urlProblems(draft: Draft): string[] {
+function urlProblems(draft: Draft, canGemini = true): string[] {
   if (draft.preset !== 'custom') return []
-  return [draft.anthropicUrl, draft.chatUrl, draft.responsesUrl].map((url) => url.trim()).filter((url) => url && providerUrlProblem(url) !== null)
+  return [draft.anthropicUrl, draft.chatUrl, draft.responsesUrl, ...(canGemini ? [draft.geminiUrl] : [])].map((url) => url.trim()).filter((url) => url && providerUrlProblem(url) !== null)
 }
 
 function PresetGrid({ value, onPick }: { value: Choice; onPick: (choice: Choice) => void }) {
@@ -219,13 +239,13 @@ function ModelListing({ listing, current, onChange, onTake }: { listing: Listing
 const SMALL_JOBS = ['provider', 'account', 'off'] as const satisfies readonly ProviderSmallJobs[]
 const SMALL_JOB_LABELS = { provider: 'ModelProviderSettings.smallJobsProvider', account: 'ModelProviderSettings.smallJobsAccount', off: 'ModelProviderSettings.smallJobsOff' } as const satisfies Record<ProviderSmallJobs, string>
 
-const ADDRESS_LABELS = { anthropic: 'ModelProviderSettings.anthropicUrl', 'openai-responses': 'ModelProviderSettings.responsesUrl', 'openai-chat': 'ModelProviderSettings.chatUrl' } as const satisfies Record<ProviderWire, string>
+const ADDRESS_LABELS = { anthropic: 'ModelProviderSettings.anthropicUrl', 'openai-responses': 'ModelProviderSettings.responsesUrl', 'openai-chat': 'ModelProviderSettings.chatUrl', gemini: 'ModelProviderSettings.geminiUrl' } as const satisfies Record<ProviderWire, string>
 
 // Why an agent can't be ticked: for a custom provider, the address it would need (any of those its
 // descriptor takes); an agent that takes no provider, or a preset's, which has the addresses it has.
-function UnservableHint({ servable, custom }: { servable: readonly AgentKind[]; custom: boolean }) {
+function UnservableHint({ servable, custom, canGemini }: { servable: readonly AgentKind[]; custom: boolean; canGemini: boolean }) {
   const unservable = AGENT_KINDS.filter((agent) => !servable.includes(agent))
-  const wiresOf = (agent: AgentKind) => agentDescriptor(agent).capabilities.modelProviders
+  const wiresOf = (agent: AgentKind) => agentDescriptor(agent).capabilities.modelProviders.filter((wire) => canGemini || wire !== 'gemini')
   const needs = custom ? unservable.filter((agent) => wiresOf(agent).length > 0) : []
   const never = unservable.filter((agent) => !needs.includes(agent))
   if (unservable.length === 0) return null
@@ -260,26 +280,34 @@ function ModelRowCells({ row, problems, locked, images, focus, onChange, onRemov
   )
 }
 
-function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (saved: ModelProvider | null, retest?: boolean) => void }) {
+export function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (saved: ModelProvider | null, retest?: boolean) => void }) {
   const [draft, setDraft] = useState(initial)
   const [saving, setSaving] = useState(false)
   const [listing, setListing] = useState<Listing | 'running' | null>(null)
   const canList = useCore((s) => s.rpc?.features.includes('model-provider-models') ?? false)
   const canExtras = useCore((s) => s.rpc?.features.includes('model-provider-headers') ?? false)
   const canImages = useCore((s) => s.rpc?.features.includes('provider-model-images') ?? false)
+  const canQuota = useCore((s) => s.rpc?.features.includes('new-api-quota') ?? false)
+  const canGemini = useCore((s) => s.rpc?.features.includes('model-provider-gemini') ?? false)
   const [pasting, setPasting] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState<string | null>(null)
   const authId = useId()
+  const geminiAuthId = useId()
+  const geminiProxyId = useId()
   const keyHintId = useId()
   const modelsId = useId()
   const form = useRef<HTMLFormElement>(null)
   useLayoutEffect(() => { form.current?.closest('.settings-content')?.scrollTo({ top: 0 }) }, [])
   const set = (patch: Partial<Draft>) => setDraft((current) => ({ ...current, ...patch }))
-  const endpoints = endpointsOf(draft)
+  const endpoints = endpointsOf(draft, canGemini)
   const models = modelsOf(draft, canImages)
   const ids = models.map((model) => model.id)
   const servable = AGENT_KINDS.filter((agent) => providerWireFor(endpoints, agent))
-  const badUrls = urlProblems(draft)
+  const antigravitySelected = draft.agents.includes('antigravity') && servable.includes('antigravity')
+  const unknownAntigravityModels = antigravitySelected
+    ? ids.filter((id) => !AGY_BUILTIN_GEMINI_MODELS.has(id.slice(id.lastIndexOf('/') + 1)))
+    : []
+  const badUrls = urlProblems(draft, canGemini)
   const presetId = draft.preset === 'custom' ? null : draft.preset
   const preset = presetId ? MODEL_PROVIDER_PRESETS[presetId] : null
   // Saved as the preset's own list, core keeps it following the preset (model-providers.ts).
@@ -287,11 +315,12 @@ function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (saved: Mod
   // An older core keeps a preset's list by its ids alone, and would drop what is edited there.
   const locked = preset !== null && !canList
   const problems = rowProblems(draft.rows)
-  const hasEndpoint = Boolean(endpoints.anthropic || endpoints.openai)
-  const moved = draft.id !== null && addressesOf(draft) !== addressesOf(initial)
+  const hasEndpoint = Boolean(endpoints.anthropic || endpoints.openai || endpoints.gemini)
+  const moved = draft.id !== null && addressesOf(draft, canGemini) !== addressesOf(initial, canGemini)
   const { headers: typedHeaders, bad: badHeaders } = parseProviderHeaders(draft.headers)
   const keyReady = Boolean(draft.apiKey.trim() || (draft.hasKey && !moved))
-  const ready = draft.name.trim() && keyReady && ids.includes(draft.defaultModel) && ids.includes(draft.smallModel)
+  const validThreshold = draft.quotaThreshold === null || (draft.quotaThreshold.trim() !== '' && Number.isFinite(Number(draft.quotaThreshold)) && Number(draft.quotaThreshold) >= 0)
+  const ready = validThreshold && draft.name.trim() && keyReady && ids.includes(draft.defaultModel) && ids.includes(draft.smallModel)
     && draft.agents.some((agent) => servable.includes(agent)) && badUrls.length === 0 && hasEndpoint && problems.size === 0 && ids.length <= MODEL_LIMIT && !(canExtras && badHeaders.length)
   const canFetch = canList && hasEndpoint && badUrls.length === 0 && keyReady && listing !== 'running'
 
@@ -304,7 +333,8 @@ function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (saved: Mod
   const restorePreset = (entry: NonNullable<typeof preset>) => setRows(() => entry.models.map(rowOf))
   const fetchModels = async () => {
     setListing('running')
-    const result = await perform((rpc) => rpc.call('modelProviders.fetchModels', { id: draft.id, preset: draft.preset, ...endpoints, apiKey: draft.apiKey.trim() || null, ...(canExtras ? { headers: typedHeaders } : {}) }))
+    const { gemini: _gemini, ...baseEndpoints } = endpoints
+    const result = await perform((rpc) => rpc.call('modelProviders.fetchModels', { id: draft.id, preset: draft.preset, ...(canGemini ? endpoints : baseEndpoints), apiKey: draft.apiKey.trim() || null, ...(canExtras ? { headers: typedHeaders } : {}) }))
     setListing(result ? { result, picked: new Set(result.models.filter((model) => ids.includes(model.id)).map((model) => model.id)), filter: '' } : null)
   }
   const takeListed = (taken: Listing) => {
@@ -318,10 +348,11 @@ function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (saved: Mod
     event?.preventDefault()
     if (!ready || saving) return
     setSaving(true)
-    const saved = await perform((rpc) => rpc.call('modelProviders.save', inputOf(draft, canExtras, canImages)))
+    const saved = await perform((rpc) => rpc.call('modelProviders.save', inputOf(draft, canExtras, canImages, canGemini, canQuota)))
     setSaving(false)
     // Tested again only where a test could answer differently: each test is requests the provider sees.
-    const retest = draft.id === null || Boolean(draft.apiKey.trim()) || addressesOf(draft) !== addressesOf(initial) || draft.anthropicAuth !== initial.anthropicAuth
+    const retest = draft.id === null || Boolean(draft.apiKey.trim()) || addressesOf(draft, canGemini) !== addressesOf(initial, canGemini) || draft.anthropicAuth !== initial.anthropicAuth
+      || draft.geminiAuth !== initial.geminiAuth || draft.geminiProxy !== initial.geminiProxy
       || draft.defaultModel !== initial.defaultModel || draft.smallModel !== initial.smallModel || draft.headers !== initial.headers || draft.smallJobs !== initial.smallJobs
     if (saved) onDone(saved, retest)
   }
@@ -353,6 +384,16 @@ function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (saved: Mod
           {preset && <> <a className="provider-link" href={preset.keyUrl} target="_blank" rel="noreferrer">{t('ModelProviderSettings.getKey')}</a></>}
         </span>
       </label>
+      {canQuota && <div className="chat-command-field">
+        <label><input type="checkbox" checked={draft.quotaThreshold !== null}
+          onChange={(event) => set({ quotaThreshold: event.target.checked ? '50000' : null })} /> {t('ModelProviderSettings.newApiMonitor')}</label>
+        {draft.quotaThreshold !== null && <label className="chat-command-field">
+          <span>{t('ModelProviderSettings.newApiThreshold')}</span>
+          <input className="input mono" type="number" min="0" step="any" required value={draft.quotaThreshold}
+            onChange={(event) => set({ quotaThreshold: event.target.value })} />
+          <span className="chat-command-hint">{newApiUsageUrl(endpoints)}</span>
+        </label>}
+      </div>}
       {presetId && <p className="settings-note">{presetNotes(presetId)[0]}</p>}
       {draft.template === 'cliproxyapi' && <p className="settings-note">{t('ModelProviderSettings.cliProxyNote')}</p>}
       {preset && <p className="provider-ready-summary">{t('SettingsPage.providerPresetHint', { model: draft.defaultModel, agents: draft.agents.filter((agent) => servable.includes(agent)).map(agentLabel).join('、') })}</p>}
@@ -394,6 +435,11 @@ function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (saved: Mod
           {problems.size > 0 ? <span className="warning">{t('ModelProviderSettings.rowsInvalid')}</span> : t('ModelProviderSettings.modelsHint')}
           {ids.length > MODEL_LIMIT && <span className="warning"> {t('ModelProviderSettings.tooManyModels', { value1: MODEL_LIMIT })}</span>}
         </span>
+        {unknownAntigravityModels.length > 0 && (
+          <span className="chat-command-hint warning">
+            {t('ModelProviderSettings.antigravityModelHint', { value1: unknownAntigravityModels.slice(0, 4).join('、') + (unknownAntigravityModels.length > 4 ? '…' : '') })}
+          </span>
+        )}
       </div>
       <div className="provider-model-pickers">
         <label className="chat-command-field">
@@ -421,7 +467,7 @@ function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (saved: Mod
             </label>
           ))}
         </span>
-        <UnservableHint servable={servable} custom={draft.preset === 'custom'} />
+        <UnservableHint servable={servable} custom={draft.preset === 'custom'} canGemini={canGemini} />
       </div>
       {preset ? (
         <div className="chat-command-field">
@@ -445,6 +491,28 @@ function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (saved: Mod
               <span id={authId}>{t('ModelProviderSettings.keyHeader')}</span>
               <Segmented labelId={authId} value={draft.anthropicAuth} options={[{ value: 'auth_token', label: 'Authorization: Bearer' }, { value: 'api_key', label: 'x-api-key' }]} onChange={(anthropicAuth) => set({ anthropicAuth })} />
             </div>
+          )}
+          {canGemini && (
+            <>
+              <label className="chat-command-field">
+                <span>{t('ModelProviderSettings.geminiUrl')}</span>
+                <input className="input mono" value={draft.geminiUrl} onChange={(event) => set({ geminiUrl: event.target.value })} placeholder="https://generativelanguage.googleapis.com" spellCheck={false} />
+                <span className="chat-command-hint">{t('ModelProviderSettings.geminiUrlHint')}</span>
+              </label>
+              {draft.geminiUrl.trim() && (
+                <>
+                  <div className="chat-command-field">
+                    <span id={geminiAuthId}>{t('ModelProviderSettings.keyHeader')}</span>
+                    <Segmented labelId={geminiAuthId} value={draft.geminiAuth} options={[{ value: 'api_key', label: 'x-goog-api-key' }, { value: 'auth_token', label: 'Authorization: Bearer' }]} onChange={(geminiAuth) => set({ geminiAuth })} />
+                  </div>
+                  <div className="chat-command-field">
+                    <span id={geminiProxyId}>{t('ModelProviderSettings.geminiProxy')}</span>
+                    <Segmented labelId={geminiProxyId} value={draft.geminiProxy} options={[{ value: 'follow', label: t('ModelProviderSettings.geminiProxyFollow') }, { value: 'direct', label: t('ModelProviderSettings.geminiProxyDirect') }]} onChange={(geminiProxy) => set({ geminiProxy })} />
+                    <span className="chat-command-hint">{t('ModelProviderSettings.geminiProxyHint')}</span>
+                  </div>
+                </>
+              )}
+            </>
           )}
           <label className="chat-command-field">
             <span>{t('ModelProviderSettings.responsesUrl')}</span>
@@ -484,7 +552,7 @@ function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (saved: Mod
   )
 }
 
-const WIRE_LABELS: Record<ProviderWire, string> = { anthropic: 'Anthropic', 'openai-responses': 'Responses', 'openai-chat': 'Chat Completions' }
+const WIRE_LABELS: Record<ProviderWire, string> = { anthropic: 'Anthropic', 'openai-responses': 'Responses', 'openai-chat': 'Chat Completions', gemini: 'Gemini API' }
 
 function ProbeResult({ probe }: { probe: ModelProviderProbe | 'running' }) {
   if (probe === 'running') return <p className="settings-status" role="status">{t('ModelProviderSettings.testing')}</p>
@@ -520,6 +588,8 @@ function ProviderRow({ provider, probe, onProbe, onEdit }: { provider: ModelProv
             {t('ModelProviderSettings.summary', { value1: provider.agents.map(agentLabel).join('、'), value2: provider.defaultModel })}
             {!provider.hasKey && <span className="warning"> · {t('ModelProviderSettings.noKey')}</span>}
           </p>
+          {provider.newApiThreshold != null && newApiQuotaText(provider.newApiQuota, getLocale() !== 'en').map((line) =>
+            <p className="settings-row-description" key={line}>{line}</p>)}
           {preset && (
             <p className="settings-row-description">
               {presetNotes(preset)[0]}

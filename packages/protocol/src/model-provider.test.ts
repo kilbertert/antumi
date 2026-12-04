@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { MODEL_PROVIDER_PRESETS } from './model-provider-presets'
-import { AnthropicEndpoint, MODEL_PROVIDER_PRESET_IDS, ModelProvider, OpenAiEndpoint, ProviderModel, ProviderUrl, providerEndpoint, providerRouteKey, providerUrlProblem, providerWireFor } from './model-provider'
+import { AnthropicEndpoint, GeminiEndpoint, MODEL_PROVIDER_PRESET_IDS, ModelProvider, OpenAiEndpoint, ProviderModel, ProviderUrl, providerEndpoint, providerRouteKey, providerUrlProblem, providerWireFor } from './model-provider'
 
 const provider = (changes: Partial<ModelProvider> = {}): ModelProvider => ({
   id: 'p1', name: 'P', preset: 'custom',
@@ -80,4 +80,18 @@ describe('providerEndpoint', () => {
     if (!endpoint) throw new Error('expected an endpoint')
     expect(providerRouteKey('p1', endpoint)).toBe('p1|anthropic|https://a.example.com/anthropic')
   })
+})
+
+it('routes a Gemini endpoint to Antigravity without enabling other agent wires', () => {
+  const gemini = { baseUrl: 'https://generativelanguage.googleapis.com', auth: 'auth_token' as const, proxy: 'direct' as const }
+  const configured = provider({ anthropic: null, openai: null, gemini, agents: ['antigravity'] })
+  expect(providerEndpoint(configured, 'antigravity')).toEqual({ wire: 'gemini', baseUrl: gemini.baseUrl, anthropic: null, gemini })
+  expect(providerEndpoint(configured, 'claude')).toBeNull()
+  expect(ModelProvider.parse(provider()).gemini).toBeUndefined()
+  expect(GeminiEndpoint.parse({ baseUrl: gemini.baseUrl })).toEqual({ baseUrl: gemini.baseUrl })
+  expect(GeminiEndpoint.parse(gemini)).toEqual(gemini)
+})
+
+it.each(['file:///tmp/provider', 'https://user:pass@example.com', 'https://example.com?key=secret', 'https://example.com#fragment'])('applies the same address rules to Gemini: %s', (baseUrl) => {
+  expect(GeminiEndpoint.safeParse({ baseUrl }).success).toBe(false)
 })

@@ -5,7 +5,7 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { backendToStart, daemonPresence, daemonToStart, retireOldDaemon, runningCore, stopBackendForInstall } from './backend-lifecycle'
+import { backendToStart, coreGone, daemonPresence, daemonToStart, retireOldDaemon, runningCore, stopBackendForInstall } from './backend-lifecycle'
 import { writeCoreEndpoint } from './core-endpoint'
 import { antumiPaths } from './paths'
 
@@ -49,6 +49,7 @@ type FakeDaemon = {
   live?: number
   blockers?: { sessionId: string; agent?: 'claude' }[]
   knowsRetire?: boolean
+  onKill?: (id: string, force: boolean) => void
   onRetire?: () => void
 }
 
@@ -67,12 +68,15 @@ async function fakeDaemon(fake: FakeDaemon): Promise<{ asked: string[] }> {
       const lines = buffered.split('\n')
       buffered = lines.pop() ?? ''
       for (const line of lines) {
-        const { id, method } = JSON.parse(line)
+        const { id, method, params } = JSON.parse(line)
         asked.push(method)
         socket.write(`${JSON.stringify({ event: 'exit', sessionId: 'other', exitCode: 0 })}\n`)
         const reply = (body: object) => socket.write(`${JSON.stringify({ id, ...body })}\n`)
         if (method === 'info') reply({ result: { version: fake.version, ...(fake.pid === undefined ? {} : { pid: fake.pid }) } })
-        else if (method === 'retire' && fake.knowsRetire !== false) {
+        else if (method === 'kill' || method === 'requestSessionExit') {
+          fake.onKill?.(params.sessionId, params.force === true)
+          reply({ result: { ok: true } })
+        } else if (method === 'retire' && fake.knowsRetire !== false) {
           const live = fake.live ?? 0
           reply({ result: live === 0 ? { retired: true, live } : { retired: false, live, ...(fake.blockers ? { blockers: fake.blockers } : {}) } })
           if (live === 0) {
@@ -133,6 +137,30 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
     it('is null when the file names a port nothing listens on', async () => {
       await fakeCore(APP, process.pid, false)
       expect(await runningCore(home)).toBeNull()
+    })
+  })
+
+  describe('coreGone', () => {
+    it('is true without a core.json', async () => {
+      expect(await coreGone(home)).toBe(true)
+    })
+
+    it('is false while its port answers', async () => {
+      await fakeCore(APP, process.pid)
+      expect(await coreGone(home)).toBe(false)
+    })
+
+    it('is true when nothing listens on its port and its process ended, as after a kill', async () => {
+      const { proc, pid } = await child()
+      proc.kill('SIGKILL')
+      await once(proc, 'exit')
+      await fakeCore(APP, pid, false)
+      expect(await coreGone(home)).toBe(true)
+    })
+
+    it('is false while the process that wrote it is still there', async () => {
+      await fakeCore(APP, process.pid, false)
+      expect(await coreGone(home)).toBe(false)
     })
   })
 
@@ -326,20 +354,76 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
 
     it('cannot tell for a daemon that does not know retire', async () => {
       await fakeDaemon({ version: OLD, pid: 303, knowsRetire: false })
-      expect(await stopBackendForInstall(APP, home)).toEqual({ stopped: false, blockers: null })
+      expect(await stopBackendForInstall(APP, home)).toEqual({ stopped: false, blockers: null, process: 'daemon' })
     })
 
     it.skipIf(asRoot)('cannot tell when the daemon socket is neither there nor gone', async () => {
       await fakeDaemon({ version: APP })
       await chmod(antumiPaths(home).daemonSocket, 0o000)
-      expect(await stopBackendForInstall(APP, home)).toEqual({ stopped: false, blockers: null })
+      expect(await stopBackendForInstall(APP, home)).toEqual({ stopped: false, blockers: null, process: 'daemon' })
     })
 
     it('cannot tell when the core outlives the wait', async () => {
       const core = await child(true)
       await fakeCore(APP, core.pid)
-      expect(await stopBackendForInstall(APP, home)).toEqual({ stopped: false, blockers: null })
+      expect(await stopBackendForInstall(APP, home)).toEqual({ stopped: false, blockers: null, process: 'core' })
       expect(await gone(core.proc)).toBe(false)
     }, 20_000)
   })
+})
+
+// Exercise the Windows named pipe as well as Unix sockets, using only this test's temporary home.
+describe('stopping confirmed sessions for an update', () => {
+  it('waits for normal exit, escalates only survivors, then retires the daemon', async () => {
+    const stops: string[] = []
+    const fake: FakeDaemon = { version: APP, live: 2, blockers: [{ sessionId: 'shell' }, { sessionId: 'agent' }] }
+    fake.onKill = (id, force) => {
+      stops.push([id, force].join(':'))
+      if (id === 'shell' || force) {
+        fake.blockers = fake.blockers!.filter((b) => b.sessionId !== id)
+        fake.live = fake.blockers.length
+      }
+    }
+    await fakeDaemon(fake)
+    expect(await stopBackendForInstall(APP, home, ['shell', 'agent'])).toEqual({ stopped: true })
+    expect(stops).toEqual(['shell:false', 'agent:false', 'agent:true'])
+  }, 10_000)
+
+  it('returns a changed blocker list before stopping anything outside the confirmation', async () => {
+    const blockers = [{ sessionId: 'old' }, { sessionId: 'new' }]
+    const daemon = await fakeDaemon({ version: APP, live: 2, blockers })
+    expect(await stopBackendForInstall(APP, home, ['old'])).toEqual({ stopped: false, blockers })
+    expect(daemon.asked).not.toContain('requestSessionExit')
+    expect(daemon.asked).not.toContain('kill')
+  })
+
+  it('returns a session that started during shutdown without escalating the old confirmation', async () => {
+    const stops: string[] = []
+    const fake: FakeDaemon = { version: APP, live: 1, blockers: [{ sessionId: 'old' }] }
+    fake.onKill = (id) => {
+      stops.push(id)
+      fake.live = 2
+      fake.blockers!.push({ sessionId: 'new' })
+    }
+    await fakeDaemon(fake)
+    expect(await stopBackendForInstall(APP, home, ['old'])).toEqual({ stopped: false, blockers: fake.blockers })
+    expect(stops).toEqual(['old'])
+  })
+
+  it('keeps the installer closed when a recorded live core has an unreachable port', async () => {
+    const core = await child()
+    await fakeCore(APP, core.pid, false)
+    expect(await stopBackendForInstall(APP, home, ['old'])).toEqual({ stopped: false, blockers: null, process: 'core' })
+    expect(await gone(core.proc)).toBe(false)
+  })
+
+  it('reports a session that survives force and keeps core available for retry', async () => {
+    const blockers = [{ sessionId: 'stuck' }]
+    const fake: FakeDaemon = { version: APP, live: 1, blockers }
+    const daemon = await fakeDaemon(fake)
+    expect(await stopBackendForInstall(APP, home, ['stuck'])).toEqual({ stopped: false, blockers })
+    expect(daemon.asked.filter((method) => method === 'requestSessionExit' || method === 'kill')).toEqual(['requestSessionExit', 'kill'])
+    fake.live = 0
+    expect(await stopBackendForInstall(APP, home, ['stuck'])).toEqual({ stopped: true })
+  }, 15_000)
 })

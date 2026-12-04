@@ -1,6 +1,6 @@
 // From the repository root: node packages/desktop/scripts/smoke-chat-edit.mjs
 // Use ANTUMI_CHROMIUM for a locally installed Chromium or Chrome executable.
-// Use --uploads, --drafts, --commands, --resume-commands or --interrupt to run one group.
+// Use --uploads, --drafts, --commands, --resume-commands, --quotes or --interrupt to run one group.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
@@ -97,8 +97,9 @@ try {
     { resume: 'removed' }, { resume: 'path' }, { resume: 'reference' }
   ].map((entry) => ({ ...entry, name: `resume ${entry.resume}${entry.legacy ? ' with legacy delivery' : ''}${entry.task ? ' in task chat' : ''}` }))
   const interruptCases = ['ignored', 'completed', 'next-turn', 'legacy'].map((interrupt) => ({ name: 'interrupt: ' + interrupt, interrupt }))
-  const cases = process.argv.includes('--interrupt') ? interruptCases : process.argv.includes('--resume-commands') ? resumeCases : process.argv.includes('--uploads') ? uploadCases : process.argv.includes('--drafts') ? draftCases
-    : process.argv.includes('--commands') ? commandCases : [...draftCases, ...uploadCases, ...commandCases, ...resumeCases, ...interruptCases]
+  const quoteCases = ['win32', 'darwin'].map((quote) => ({ quote, name: 'quote selected chat text on ' + quote }))
+  const cases = process.argv.includes('--quotes') ? quoteCases : process.argv.includes('--interrupt') ? interruptCases : process.argv.includes('--resume-commands') ? resumeCases : process.argv.includes('--uploads') ? uploadCases : process.argv.includes('--drafts') ? draftCases
+    : process.argv.includes('--commands') ? commandCases : [...draftCases, ...uploadCases, ...commandCases, ...resumeCases, ...interruptCases, ...quoteCases]
 
   const atMiddle = async (editor) => {
     await editor.press('Home')
@@ -401,8 +402,67 @@ try {
     try {
       const flags = new URLSearchParams({ ...(resolution ? { resolution } : {}), ...(rich || upload ? { rich: '' } : {}), ...(task ? { task: '' } : {}), ...(copy ? { copy: '' } : {}), ...(upload ? { upload } : {}), ...(leading ? { leading } : {}), ...(resume ? { resume } : {}), ...(legacy ? { legacy: '' } : {}) })
       if (interrupt) flags.set('interrupt', interrupt)
+      if (entry.quote) {
+        flags.set('quote', '')
+        await context.addInitScript((platform) => Object.defineProperty(navigator, 'platform', { value: platform }), entry.quote === 'darwin' ? 'MacIntel' : 'Win32')
+      }
       const page = await open(context, flags)
       page.setDefaultTimeout(9000)
+      if (entry.quote) {
+        const modifier = entry.quote === 'darwin' ? 'Meta' : 'Control'
+        const select = async (selector, text) => {
+          const message = page.locator(selector).first()
+          await message.scrollIntoViewIfNeeded()
+          const ends = await message.evaluate((element, text) => {
+            const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+            let node
+            while ((node = walker.nextNode())) {
+              const start = node.textContent.indexOf(text)
+              if (start < 0) continue
+              const range = document.createRange()
+              range.setStart(node, start)
+              range.setEnd(node, start + text.length)
+              const rect = range.getBoundingClientRect()
+              return { left: rect.left, right: rect.right, y: rect.top + rect.height / 2 }
+            }
+            throw new Error('Passage missing: ' + text)
+          }, text)
+          await page.mouse.move(ends.left + 1, ends.y)
+          await page.mouse.down()
+          await page.mouse.move(ends.right - 1, ends.y, { steps: 6 })
+          await page.mouse.up()
+        }
+        await select('.chat-assistant', 'First passage')
+        const button = page.getByRole('button', { name: /^引用/ })
+        assert.match(await button.innerText(), entry.quote === 'darwin' ? /⌘L/ : /Ctrl\+L/)
+        await button.click()
+        assert.equal(await input(page).evaluate((el) => el === document.activeElement), true)
+        await select('.chat-user', 'historical prompt')
+        await button.waitFor()
+        await page.keyboard.press(modifier + '+l')
+        await page.waitForFunction(() => document.querySelectorAll('.chat-quote-card').length === 3)
+        assert.deepEqual((await content(page)).quotes, ['original quote', 'First passage', 'historical prompt'])
+        assert.equal(await input(page).evaluate((el) => el === document.activeElement), true)
+        assert.equal(await page.evaluate(() => window.browserOpen()), false)
+        // With a comment typed and the focus moved on to the button, the chord still quotes the passage.
+        await select('.chat-assistant', 'Second passage')
+        await button.waitFor()
+        await page.keyboard.type('why')
+        await page.keyboard.press('Tab')
+        await page.keyboard.press(modifier + '+l')
+        await page.waitForFunction(() => document.querySelectorAll('.chat-quote-card').length === 4)
+        assert.deepEqual(await composer(page).locator('.chat-quote-note').evaluateAll((notes) => notes.map((note) => note.value)), ['original note', '', '', 'why'])
+        await composer(page).locator('.chat-quote-remove').nth(3).click()
+        await page.waitForFunction(() => document.querySelectorAll('.chat-quote-card').length === 3)
+        await page.keyboard.press(modifier + '+l')
+        await page.waitForFunction(() => window.browserOpen())
+        await composer(page).locator('.chat-quote-remove').nth(1).click()
+        assert.deepEqual((await content(page)).quotes, ['original quote', 'historical prompt'])
+        await showText(page, 'original draft original.ts')
+        assert.deepEqual(await calls(page, 'conversations.send'), [])
+        console.log('PASS', name)
+        continue
+      }
       if (interrupt) {
         await runInterrupt(page, interrupt)
         console.log('PASS', name)

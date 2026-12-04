@@ -2,6 +2,7 @@ import { t, tr } from '../i18n'
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { chatFindRanges, nextFindIndex, targetFindIndex, type FindTarget } from '../chat-find'
 import { isShortcut, recordingShortcut } from '../keyboard-shortcuts'
+import { modalOverlayOpen } from '../panel-shortcuts'
 import { paneOwnsShortcuts, useConversationPane } from './conversation-pane'
 import { ArrowDownIcon, CloseIcon, SearchIcon } from './icons'
 
@@ -24,10 +25,10 @@ export function useChatFindState(id: string) {
   return { open, query, seek, target, searching: open && Boolean(query.trim()), setOpen, setQuery, seekFound }
 }
 
-function ownsShortcut(scope: HTMLElement | null, target: EventTarget | null): boolean {
+export function ownsShortcut(scope: { getClientRects(): { length: number } } | null, target: EventTarget | null): boolean {
   if (!scope?.getClientRects().length) return false
   if (target instanceof Element && target.closest('.side-panel, .utility-panel-dock, .xterm, dialog, [role="dialog"], [role="menu"]')) return false
-  return ![...document.querySelectorAll('dialog[open], [role="dialog"], [role="menu"]')].some((element) => element.getClientRects().length > 0)
+  return !modalOverlayOpen()
 }
 
 export function ChatFind({ state, scope, container, onOpen, loadOlder, hasOlder = false }: {

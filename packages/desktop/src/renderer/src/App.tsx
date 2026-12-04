@@ -48,7 +48,7 @@ import { useMaintenancePolling } from './maintenance-updates'
 import { ReleaseNotesDialog } from './components/ReleaseNotesDialog'
 import { useBackendLocationFeed } from './backend-location-state'
 import { AppDanmaku } from './components/AppDanmaku'
-import { recordingPanelShortcut, usePanelShortcuts } from './panel-shortcuts'
+import { closesSettings, modalOverlayOpen, recordingPanelShortcut, usePanelShortcuts } from './panel-shortcuts'
 
 // Esc goes from a task's details back to the board (its chat stays, as any chat does), unless it is
 // meant for what has the focus: typing, a terminal, or a menu or dialog, which close first.
@@ -57,7 +57,7 @@ function leavesTask(event: KeyboardEvent): boolean {
   if (event.defaultPrevented || s.section !== 'tasks' || s.selectedId === null || s.view === 'chat') return false
   if (s.settingsOpen || s.newTaskOpen || s.taskLaunchId || s.worktreesOpen || s.routinesOpen || s.overviewOpen || s.inboxOpen) return false
   const typing = event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"], .xterm, [role="menu"], dialog')
-  return !typing && !document.querySelector('dialog[open]')
+  return !typing && !modalOverlayOpen()
 }
 
 export function App() {
@@ -125,7 +125,7 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || recordingPanelShortcut()) return
-      if (event.key === 'Escape' && useCore.getState().settingsOpen && !useCore.getState().newTaskOpen) {
+      if (event.key === 'Escape' && closesSettings(event)) {
         setSettingsOpen(false)
       } else if (event.key === 'Escape' && leavesTask(event)) {
         selectTask(null)

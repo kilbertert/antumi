@@ -1,7 +1,7 @@
 import { UsageSettings } from './UsageSettings'
 import { getLocale, localized, messageSearchText, t, tr, useLocale } from '../i18n'
 import type { BrowserSite, BrowserStatus, WireUsage } from '@antumi/protocol'
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import { ProviderPicker } from './ProviderPicker'
 import { useProviderCatalog } from '../agent-models'
 import { AGENT_KINDS, agentDescriptor, LANGUAGE_NAMES, PROTOCOL_VERSION, quickModel, TRANSLATE_LANGUAGES, UNATTENDED_MODES, type AgentKind, type SourceDescriptor, type UnattendedMode } from '@antumi/protocol'
@@ -25,7 +25,7 @@ import { WorktreeCleanSettings } from './WorktreeCleanSettings'
 import { WorktreeRootSettings } from './WorktreeRootSettings'
 import { PullRequestSettings } from './PullRequestSettings'
 import { agentLabel, agoText } from '../labels'
-import { appVersion, canNotify, canShowIsland, canShowRequestPopup } from '../desktop-bridge'
+import { appVersion, canManageLoginItem, canNotify, canShowIsland, canShowRequestPopup, getLoginItem, setLoginItem } from '../desktop-bridge'
 import { updateCloseBehavior, useCloseBehavior, useCloseBehaviorSupported } from '../close-behavior'
 import type { CloseBehavior } from '../../../shared/close-behavior'
 import { formatBytes } from '../wire-entries'
@@ -54,9 +54,9 @@ import {
   RobotIcon,
   PulseIcon,
   ProxyIcon,
-  DanmakuIcon,
-  TerminalIcon, PhoneIcon, ArchiveIcon, LaptopIcon, MonitorIcon } from './icons'
+  TerminalIcon, PhoneIcon, LaptopIcon, TuningIcon } from './icons'
 import { ChatCommandSettings } from './ChatCommandSettings'
+import { DefaultPermissionModeSettings } from './DefaultPermissionModeSettings'
 import { KnowledgeBaseSettings } from './KnowledgeBaseSettings'
 import { SkillsSettingsSection } from './SkillsSettingsSection'
 import { McpSettingsSection } from './McpSettingsSection'
@@ -84,7 +84,7 @@ import { AppearanceSettings } from './AppearanceSettings'
 import { KeyboardShortcutSettings } from './KeyboardShortcutSettings'
 import './settings-page.css'
 
-function NotificationSettings() {
+function NativeNotificationRows() {
   const notifications = usePreferences((s) => s.notifications)
   const island = usePreferences((s) => s.island)
   // Kept up always only where there is an island to keep: macOS.
@@ -128,6 +128,49 @@ function WindowTraySettings() {
         <Segmented labelId={labelId} value={behavior} options={options} onChange={(next) => void updateCloseBehavior(next)} />
       )}
     />
+  )
+}
+
+function StartupSettings() {
+  const [state, setState] = useState<{ supported: boolean; enabled: boolean } | null>(null)
+  // Read again on focus: the user may have just changed it in System Settings or Task Manager.
+  useEffect(() => {
+    let live = true
+    const read = () => void getLoginItem().then((found) => { if (live) setState(found) })
+    read()
+    window.addEventListener('focus', read)
+    return () => { live = false; window.removeEventListener('focus', read) }
+  }, [])
+  const toggle = async (enabled: boolean) => {
+    setState((current) => current && { ...current, enabled })
+    setState(await setLoginItem(enabled))
+  }
+  return (
+    <SettingsRow
+      label={t('Startup.openAtLoginLabel')}
+      description={t('Startup.openAtLoginDescription')}
+      control={(labelId) => (
+        <Toggle labelId={labelId} checked={state?.enabled ?? false} disabled={!state?.supported} onChange={(next) => void toggle(next)} />
+      )}
+    />
+  )
+}
+
+function GeneralSettings() {
+  const language = usePreferences((s) => s.language)
+  const closeBehavior = useCloseBehaviorSupported()
+  const storage = useAttachmentSweepSupported()
+  return (
+    <>
+      <SettingsGroup>
+        <SettingsRow label={t('language.interfaceLanguage')} description={t('language.description')}
+          control={(labelId) => <Segmented labelId={labelId} value={language} onChange={(value) => setPreference('language', value)}
+            options={[{ value: 'system', label: t('SettingsPage.system') }, { value: 'zh-CN', label: '简体中文' }, { value: 'en', label: 'English' }]} />} />
+        {canManageLoginItem() && <StartupSettings />}
+        {closeBehavior && <WindowTraySettings />}
+      </SettingsGroup>
+      {storage && <StorageSettings />}
+    </>
   )
 }
 
@@ -289,7 +332,7 @@ function useRunSettingsShown(): boolean {
 
 function usePermissionSettingsShown(): boolean {
   const chatSettings = useCore((s) => s.chatSettings)
-  return Boolean(chatSettings?.unattendedMode) || chatSettings?.userBrowser !== undefined || chatSettings?.readHistory !== undefined
+  return chatSettings?.defaultPermissionMode !== undefined || Boolean(chatSettings?.unattendedMode) || chatSettings?.userBrowser !== undefined || chatSettings?.readHistory !== undefined
 }
 
 function RunSettings() {
@@ -368,6 +411,7 @@ function PermissionSettings() {
     .map((agent) => t('SettingsPage.carefulModeOf', { value1: agentLabel(agent), value2: modeLabel(agent, agentDescriptor(agent).unattendedModes?.[0] ?? 'acceptEdits') }))
   return (
     <>
+      <DefaultPermissionModeSettings />
       {chatSettings?.unattendedMode && (
         <SettingsRow
           label={t('SettingsPage.scheduledRunPermissions')}
@@ -614,6 +658,7 @@ function GitRow() {
 
 function AboutSettings() {
   const connection = useCore((s) => s.connection)
+  const failure = useCore((s) => s.connectionError)
   // What runs, not what the renderer was built from: a beta build sets its own version.
   const [version, setVersion] = useState(packageJson.version)
   useEffect(() => {
@@ -626,6 +671,8 @@ function AboutSettings() {
       <SettingsRow label={t('SettingsPage.protocolVersion')} control={() => <span className="mono">{PROTOCOL_VERSION}</span>} />
       <SettingsRow
         label="Antumi core"
+        // Selectable here, unlike the status bar's tooltip, so it can go into a bug report.
+        description={connection === 'connecting' && failure ? t('StatusBar.lastConnectionFailure', { value1: failure }) : undefined}
         control={() => (
           <span className="connection" data-state={connection}>
             <span className="connection-dot" aria-hidden="true" />
@@ -645,7 +692,7 @@ type Section = {
   description: string
   keywords: readonly string[]
   Icon: () => ReactElement
-  Body: () => ReactElement
+  Body: (props: { selectedId: string; onSelect: (id: string) => void }) => ReactElement
   // Its body is titled cards of its own (SettingsGroup), not rows for the page to put in one.
   grouped?: true
 }
@@ -660,25 +707,63 @@ function DanmakuSettings() {
   )
 }
 
+const DANMAKU_SEARCH_TERMS = localized(() => [
+  t('Danmaku.title'), t('Danmaku.description'), t('Danmaku.scope'), t('Danmaku.areaPercent'), t('Danmaku.maxVisible'),
+  'danmaku', 'bullet', 'commentary', 'roast', 'encourage', 'skin', '弹幕', '毒舌', '激励', '抽象', '吐槽', '自定义人设', '混合', '皮肤'
+])
+
+function NotificationSettings({ selectedId, onSelect }: { selectedId: string; onSelect: (id: string) => void }) {
+  const id = useId()
+  if (!canNotify() && !canShowRequestPopup()) return <DanmakuSettings />
+
+  const tabs = [
+    { id: 'notifications', label: t('SettingsPage.notificationGeneral'), panel: <SettingsGroup><NativeNotificationRows /></SettingsGroup> },
+    { id: 'danmaku', label: t('Danmaku.title'), panel: <DanmakuSettings /> }
+  ]
+  const onTabsKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    let next: number
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowRight': next = selectedId === 'danmaku' ? 0 : 1; break
+      case 'Home': next = 0; break
+      case 'End': next = 1; break
+      default: return
+    }
+    const tab = tabs[next]
+    if (!tab) return
+    event.preventDefault()
+    onSelect(tab.id)
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+  }
+
+  return (
+    <>
+      <div className="segmented notification-settings-tabs" role="tablist" aria-label={t('SettingsPage.notifications')} onKeyDown={onTabsKey}>
+        {tabs.map((tab) => (
+          <button key={tab.id} id={`${id}-tab-${tab.id}`} type="button" role="tab" aria-selected={tab.id === selectedId}
+            aria-controls={`${id}-panel-${tab.id}`} tabIndex={tab.id === selectedId ? 0 : -1} onClick={() => onSelect(tab.id)}>
+            {tab.label}
+          </button>
+        ))}
+      </div>
+      {tabs.map((tab) => (
+        <div key={tab.id} id={`${id}-panel-${tab.id}`} role="tabpanel" aria-labelledby={`${id}-tab-${tab.id}`} hidden={tab.id !== selectedId} tabIndex={0}>
+          {tab.id === selectedId && tab.panel}
+        </div>
+      ))}
+    </>
+  )
+}
+
 const SECTIONS: readonly Section[] = localized(() => ([
   {
     id: 'appearance',
     group: t('SettingsPage.interface'),
     title: t('SettingsPage.appearance'),
     description: t('SettingsPage.colorsChatAndTerminalDisplay'),
-    keywords: [t('MarkdownTheme.reading'), 'Markdown', 'md', t('MarkdownTheme.title'), 'language', 'locale', 'English', '简体中文', '语言', t('language.interfaceLanguage'), t('SettingsPage.theme'), t('SettingsPage.light'), t('SettingsPage.dark'), t('SettingsPage.system'), t('SettingsPage.colors'), t('SettingsPage.palette'), t('SettingsPage.terminal'), t('SettingsPage.code'), t('SettingsPage.fontSize'), t('SettingsPage.font'), t('SettingsPage.lineHeight'), t('SettingsPage.prompt'), 'zsh', t('SettingsPage.chat'), t('SettingsPage.width'), t('SettingsPage.fullWidth'), t('FileSource.fold'), t('ModelBreakdown.turns'), t('SettingsPage.worked'), t('SettingsPage.chineseFont'), t('SettingsControls.resetToDefault_1523'), t('CjkFontPicker.default')],
+    keywords: [t('MarkdownTheme.reading'), 'Markdown', 'md', t('MarkdownTheme.title'), t('SettingsPage.theme'), t('SettingsPage.light'), t('SettingsPage.dark'), t('SettingsPage.system'), t('SettingsPage.colors'), t('SettingsPage.palette'), t('SettingsPage.terminal'), t('SettingsPage.code'), t('SettingsPage.fontSize'), t('SettingsPage.font'), t('SettingsPage.lineHeight'), t('SettingsPage.prompt'), 'zsh', t('SettingsPage.chat'), t('SettingsPage.width'), t('SettingsPage.fullWidth'), t('FileSource.fold'), t('ModelBreakdown.turns'), t('SettingsPage.worked'), t('SettingsPage.chineseFont'), t('SettingsControls.resetToDefault_1523'), t('CjkFontPicker.default')],
     Icon: ContrastIcon,
     Body: AppearanceSettings,
-    grouped: true
-  },
-  {
-    id: 'danmaku',
-    group: t('SettingsPage.interface'),
-    title: t('Danmaku.title'),
-    description: t('Danmaku.description'),
-    keywords: ['danmaku', 'bullet', 'commentary', 'roast', 'encourage', 'skin', '弹幕', '毒舌', '激励', '抽象', '吐槽', '自定义人设', '混合', '皮肤', t('Danmaku.title'), t('Danmaku.scope'), t('Danmaku.areaPercent'), t('Danmaku.maxVisible')],
-    Icon: DanmakuIcon,
-    Body: DanmakuSettings,
     grouped: true
   },
   {
@@ -692,14 +777,14 @@ const SECTIONS: readonly Section[] = localized(() => ([
     grouped: true
   },
   {
-    // In Electron only: a plain browser has no dock icon and nothing to click back to.
     id: 'notifications',
     group: t('SettingsPage.interface'),
     title: t('SettingsPage.notifications'),
     description: t('SettingsPage.howToNotifyYouWhenAgentsNeedYou'),
-    keywords: [t('SettingsPage.notifications'), t('SettingsPage.alert'), t('SettingsPage.badge'), 'dock', t('SettingsPage.foreground'), t('chatTools.wait'), t('SettingsPage.confirm'), t('SettingsPage.finished'), t('SettingsPage.unexpectedExit'), t('SettingsPage.popup'), t('SettingsPage.card'), t('SettingsPage.top'), t('SettingsPage.approval'), t('approvalChoiceText.allow')],
+    keywords: [t('SettingsPage.notificationGeneral'), t('SettingsPage.systemNotifications'), t('SettingsPage.alert'), t('SettingsPage.badge'), 'dock', t('SettingsPage.foreground'), t('chatTools.wait'), t('SettingsPage.confirm'), t('SettingsPage.finished'), t('SettingsPage.unexpectedExit'), t('SettingsPage.popup'), t('SettingsPage.card'), t('SettingsPage.top'), t('SettingsPage.approval'), t('approvalChoiceText.allow')],
     Icon: BellIcon,
-    Body: NotificationSettings
+    Body: NotificationSettings,
+    grouped: true
   },
   {
     id: 'keyboard-shortcuts',
@@ -750,20 +835,33 @@ const SECTIONS: readonly Section[] = localized(() => ([
   }
 ]))
 
-// Windows and Linux only: macOS keeps the app in the dock and plain browsers have no tray.
-const WINDOW_TRAY_SECTION: Section = localized(() => ({
-  id: 'window-tray',
-  group: t('SettingsPage.interface'),
-  title: t('WindowTray.title'),
-  description: t('WindowTray.description'),
-  keywords: [
-    'tray', 'system tray', 'close', 'window', 'minimize', 'quit', 'exit', 'ask',
-    '托盘', '系统托盘', '关闭', '最小化', '退出', '窗口', '询问',
-    t('WindowTray.closeActionLabel'), t('WindowTray.optionTray'), t('WindowTray.optionQuit'), t('WindowTray.optionAsk')
-  ],
-  Icon: MonitorIcon,
-  Body: WindowTraySettings
-}))
+function generalSection(loginItem: boolean, closeBehavior: boolean, storage: boolean): Section {
+  return {
+    id: 'general',
+    group: t('SettingsPage.interface'),
+    title: t('SettingsPage.general'),
+    description: t('SettingsPage.generalDescription'),
+    keywords: [
+      'language', 'locale', 'English', '简体中文', '语言', t('language.interfaceLanguage'),
+      ...(loginItem ? [
+        'startup', 'launch', 'login', 'boot', 'autostart', 'auto start', '启动', '开机', '登录', '自动启动',
+        t('Startup.title'), t('Startup.openAtLoginLabel')
+      ] : []),
+      ...(closeBehavior ? [
+        'tray', 'system tray', 'close', 'window', 'minimize', 'quit', 'exit', 'ask',
+        '托盘', '系统托盘', '关闭', '退出', '窗口', '询问',
+        t('WindowTray.title'), t('WindowTray.closeActionLabel'), t('WindowTray.optionTray'), t('WindowTray.optionQuit'), t('WindowTray.optionAsk')
+      ] : []),
+      ...(storage ? [
+        'storage', 'disk', 'attachments', 'images', 'clean', '存储', '空间', '附件', '图片', '清理', '磁盘',
+        t('StorageSettings.title'), t('StorageSettings.description'), t('StorageSettings.attachments'), t('StorageSettings.automatic'), t('StorageSettings.sweep')
+      ] : [])
+    ],
+    Icon: TuningIcon,
+    Body: GeneralSettings,
+    grouped: true
+  }
+}
 
 // Keep the permissions id for links from scheduled runs and the setup guide.
 const RUN_PERMISSIONS_SECTION: Section = localized(() => ({
@@ -774,7 +872,7 @@ const RUN_PERMISSIONS_SECTION: Section = localized(() => ({
   keywords: [
     t('ChatCodeRun.run'), t('SettingsPage.runDescription'), t('SettingsPage.maximumConcurrentAgents'), t('SettingsPage.perAgentLimits'), t('SettingsPage.keepComputerAwake'),
     '并发', 'concurrency', 'awake', t('ChatPlan.execute'), t('GitInspector.task'), t('SettingsPage.planning'), ...AGENT_KINDS,
-    t('SettingsPage.permissions'), t('SettingsPage.permissionsDescription'), 'permission', t('SettingsPage.scheduledRunPermissions'), t('SettingsPage.unattended'),
+    t('SettingsPage.permissions'), t('SettingsPage.permissionsDescription'), 'permission', t('SettingsPage.defaultPermissionMode'), t('SettingsPage.defaultPermissionKeepExisting'), t('SettingsPage.scheduledRunPermissions'), t('SettingsPage.unattended'),
     t('OverviewView.schedules'), t('SettingsPage.access'), 'chrome', t('SettingsPage.letClaudeCodeUseYourChrome'), t('SettingsPage.letAgentsReadYourAntumiRecords'), t('SettingsPage.records'), t('SettingsPage.history')
   ],
   Icon: PulseIcon,
@@ -920,17 +1018,6 @@ const BROWSER_SECTION: Section = localized(() => ({
   Body: BrowserRows
 }))
 
-// How much stored images take, and sweeping those nothing refers to; on a core that sweeps them.
-const STORAGE_SECTION: Section = localized(() => ({
-  id: 'storage',
-  group: t('ChatFontPicker.other'),
-  title: t('StorageSettings.title'),
-  description: t('StorageSettings.description'),
-  keywords: ['storage', 'disk', 'attachments', 'images', 'clean', '存储', '空间', '附件', '图片', '清理', '磁盘'],
-  Icon: ArchiveIcon,
-  Body: StorageSettings
-}))
-
 const BACKEND_LOCATION_SECTION: Section = localized(() => ({
   id: 'backend-location',
   group: t('SettingsPage.workspace'),
@@ -986,8 +1073,12 @@ function sourceSections(sources: readonly SourceDescriptor[]): Section[] {
   }))
 }
 
+function matchesTerms(terms: readonly string[], needle: string): boolean {
+  return terms.some((term) => messageSearchText(term).toLowerCase().includes(needle))
+}
+
 function matches(section: Section, needle: string): boolean {
-  return [section.title, section.description, ...section.keywords].some((text) => messageSearchText(text).toLowerCase().includes(needle))
+  return matchesTerms([section.title, section.description, ...section.keywords], needle)
 }
 
 export function SettingsPage() {
@@ -1012,32 +1103,46 @@ export function SettingsPage() {
   const run = useRunSettingsShown()
   const permissions = usePermissionSettingsShown()
   const backendLocation = useBackendLocationShown()
+  const loginItem = canManageLoginItem()
   const closeBehavior = useCloseBehaviorSupported()
   const sections = useMemo(() => {
     // 更新 leads the final utility pages; 调试 sits last, after every section a user visits by choice.
     const update = SECTIONS.filter((section) => section.id === 'about')
     const support = SECTIONS.filter((section) => section.id === 'support')
-    const own = SECTIONS.filter((section) => section.id !== 'about' && section.id !== 'support' && (section.id !== 'notifications' || canNotify() || canShowRequestPopup()))
+    const own = SECTIONS.filter((section) => section.id !== 'about' && section.id !== 'support')
       .flatMap((section) => {
-        if (section.id === 'keyboard-shortcuts') return closeBehavior ? [section, WINDOW_TRAY_SECTION] : [section]
+        if (section.id === 'keyboard-shortcuts') return [section, generalSection(loginItem, closeBehavior, storage)]
         if (section.id === 'agents') return [
           section, ...(accounts ? [ACCOUNTS_SECTION] : []), ...(modelProviders ? [MODEL_PROVIDERS_SECTION] : []), ...(agentProxy ? [AGENT_PROXY_SECTION] : []), ...(run || permissions ? [RUN_PERMISSIONS_SECTION] : []),
           ...(backendLocation ? [BACKEND_LOCATION_SECTION] : []), CONVERSATION_SECTION, ...(chatCommands ? [CHAT_COMMANDS_SECTION] : []), ...(sessionImport ? [SESSION_IMPORT_SECTION] : [])
         ]
         return [section]
       })
-    return [...own, ...(plugins ? [PLUGINS_SECTION] : []), ...sourceSections(sources ?? []), ...(knowledge ? [KNOWLEDGE_SECTION] : []), ...(browser ? [BROWSER_SECTION] : []), ...(phones ? [MOBILE_SECTION] : []), ...(skills ? [SKILLS_SECTION] : []), ...(mcp ? [MCP_SECTION] : []), ...update, ...(storage ? [STORAGE_SECTION] : []), ...support, ...(wireLog ? [DEBUG_SECTION] : [])]
-  }, [sources, browser, phones, storage, knowledge, skills, mcp, sessionImport, accounts, modelProviders, agentProxy, chatCommands, wireLog, plugins, run, permissions, backendLocation, closeBehavior, locale])
+    return [...own, ...(plugins ? [PLUGINS_SECTION] : []), ...sourceSections(sources ?? []), ...(knowledge ? [KNOWLEDGE_SECTION] : []), ...(browser ? [BROWSER_SECTION] : []), ...(phones ? [MOBILE_SECTION] : []), ...(skills ? [SKILLS_SECTION] : []), ...(mcp ? [MCP_SECTION] : []), ...update, ...support, ...(wireLog ? [DEBUG_SECTION] : [])]
+  }, [sources, browser, phones, storage, knowledge, skills, mcp, sessionImport, accounts, modelProviders, agentProxy, chatCommands, wireLog, plugins, run, permissions, backendLocation, loginItem, closeBehavior, locale])
   const requestedId = useCore((state) => state.settingsSection)
-  const activeId = requestedId === 'run' ? 'permissions' : requestedId ?? SECTIONS[0]?.id ?? ''
+  let activeId = requestedId ?? SECTIONS[0]?.id ?? ''
+  if (requestedId === 'danmaku') activeId = 'notifications'
+  if (requestedId === 'run') activeId = 'permissions'
+  if (requestedId === 'startup' || requestedId === 'window-tray' || requestedId === 'storage') activeId = 'general'
   const [query, setQuery] = useState('')
-  useEffect(() => { setQuery('') }, [activeId])
+  useEffect(() => { setQuery('') }, [requestedId])
   const needle = query.trim().toLowerCase()
-  const visible = needle ? sections.filter((section) => matches(section, needle)) : sections
+  const danmakuMatches = needle !== '' && matchesTerms(DANMAKU_SEARCH_TERMS, needle)
+  const visible = needle ? sections.filter((section) => matches(section, needle) || (section.id === 'notifications' && danmakuMatches)) : sections
   // While searching, stay on the chosen section if it still matches, else show the first match.
   const active = visible.find((section) => section.id === activeId) ?? visible[0]
   const groups = [...new Set(visible.map((section) => section.group))]
-  useEffect(() => { content.current?.scrollTo({ top: 0 }) }, [active?.id])
+  const danmakuSelected = active?.id === 'notifications' && (
+    (!canNotify() && !canShowRequestPopup()) || (needle ? danmakuMatches : requestedId === 'danmaku')
+  )
+  const selectedId = danmakuSelected ? 'danmaku' : active?.id
+  useEffect(() => { content.current?.scrollTo({ top: 0 }) }, [selectedId])
+  const select = (id: string) => {
+    useCore.setState({ settingsSection: id })
+    setQuery('')
+  }
+  const body = active && selectedId ? <active.Body selectedId={selectedId} onSelect={select} /> : null
 
   return (
     <div className="settings">
@@ -1069,7 +1174,7 @@ export function SettingsPage() {
                     type="button"
                     className="settings-nav-item"
                     aria-current={section.id === active?.id ? 'page' : undefined}
-                    onClick={() => { useCore.setState({ settingsSection: section.id }); setQuery('') }}
+                    onClick={() => select(section.id === 'notifications' && danmakuMatches ? 'danmaku' : section.id)}
                   >
                     <section.Icon />
                     {section.title}
@@ -1089,11 +1194,11 @@ export function SettingsPage() {
             <section aria-labelledby={`settings-${active.id}`}>
               <header className="settings-section-header">
                 <h2 id={`settings-${active.id}`}>{active.title}</h2>
-                <p>{active.description}</p>
+                <p>{danmakuSelected ? t('Danmaku.description') : active.description}</p>
               </header>
-              {active.grouped ? <active.Body /> : (
+              {active.grouped ? body : (
                 <div className="settings-card">
-                  <active.Body />
+                  {body}
                 </div>
               )}
             </section>

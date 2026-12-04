@@ -2,12 +2,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import type { DaemonEvent } from '@antumi/protocol/node'
+import { DaemonEvent, daemonSchemas } from '@antumi/protocol/node'
 
 const callbacks = vi.hoisted(() => ({
   env: new Map<string, string | undefined>(),
   data: (_text: string) => {},
-  exit: (_event: { exitCode: number }) => {}
+  exit: (_event: { exitCode?: number }) => {}
 }))
 
 vi.mock('node-pty', () => ({
@@ -15,7 +15,7 @@ vi.mock('node-pty', () => ({
     callbacks.env = new Map(Object.entries(options.env ?? {}))
     return {
       onData: (handler: (text: string) => void) => { callbacks.data = handler },
-      onExit: (handler: (event: { exitCode: number }) => void) => { callbacks.exit = handler },
+      onExit: (handler: (event: { exitCode?: number }) => void) => { callbacks.exit = handler },
       write: () => {}, resize: () => {}, kill: () => {}
     }
   }
@@ -49,6 +49,21 @@ describe('PTY output offsets', () => {
     const host = createSessionHost(() => {})
     expect(() => host.handlers.spawn({ command: 'claude-not-installed', args: [], cwd: '/tmp', env: { PATH: '/nowhere' }, cols: 80, rows: 24 }))
       .toThrow('command-not-found')
+  })
+})
+
+describe('PTY termination', () => {
+  it.each([
+    { native: {}, expected: -1 },
+    { native: { exitCode: 0 }, expected: 0 },
+    { native: { exitCode: 7 }, expected: 7 }
+  ])('reports $native as a finished session with code $expected', ({ native, expected }) => {
+    const events: DaemonEvent[] = []
+    const host = createSessionHost((event) => events.push(event))
+    const { sessionId } = host.handlers.spawn({ command: process.execPath, args: [], cwd: process.cwd(), env: {}, cols: 80, rows: 24 })
+    callbacks.exit(native)
+    expect(DaemonEvent.parse(events.at(-1))).toEqual({ event: 'exit', sessionId, exitCode: expected })
+    expect(daemonSchemas.attach.result.parse(host.handlers.attach({ sessionId }))).toMatchObject({ exited: true, exitCode: expected })
   })
 })
 
@@ -91,6 +106,16 @@ describe('pipe sessions', () => {
     } finally {
       delete process.env.ANTUMI_TEST_SECRET
     }
+  })
+
+  it('lets a confirmed update close pipe input so the agent can finish its own shutdown', async () => {
+    const { host, until, spawn, stdout, exited } = pipeHost()
+    const id = spawn("process.stdin.resume(); process.stdin.on('end', () => console.log('saved')); console.log('ready')")
+    await until(() => stdout(id).length > 0)
+    host.handlers.requestSessionExit({ sessionId: id })
+    await until(() => exited(id))
+    expect(stdout(id).map((chunk) => chunk.data).join('')).toContain('saved')
+    expect(host.handlers.attach({ sessionId: id }).exitCode).toBe(0)
   })
 
   it('passes stdin through and counts stdout offsets in characters', async () => {

@@ -6,6 +6,7 @@ import { launchFile } from '@antumi/protocol/node'
 import { findOnPath, parseVersion } from '../../environment-check'
 import { probeChatCatalog } from '../../chat-catalog'
 import { Rejection } from '../../rejection'
+import { checkCliVersion } from '../cli-version-check'
 import type { AgentDetection } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
 import { kimiDialect } from './kimi-dialect'
@@ -39,7 +40,8 @@ export async function detectKimi(pathEnv: string, platform: NodeJS.Platform): Pr
 export async function requireKimi(): Promise<string> {
   const command = await findOnPath('kimi', process.env.PATH ?? '', process.platform)
   if (!command) throw new Rejection('kimi-cli-missing', '未找到 Kimi Code，请安装后重新检测')
-  if (!kimiCompatible(await kimiVersion(command))) throw new Rejection('kimi-upgrade-required', '请升级到 Node.js 版 Kimi Code CLI 2.3.2 以上版本')
+  const version = await kimiVersion(command)
+  checkCliVersion(command, version, kimiCompatible(version), new Rejection('kimi-upgrade-required', '请升级到 Node.js 版 Kimi Code CLI 2.3.2 以上版本'))
   return command
 }
 

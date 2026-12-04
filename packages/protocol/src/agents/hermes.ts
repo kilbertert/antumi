@@ -13,7 +13,8 @@ export const hermes: AgentDescriptor = {
     environment: {
       role: 'Runs with `hermes acp` in chat, on the provider credentials configured in Hermes.',
       install: 'Install Hermes Agent: run the install script at the top of github.com/NousResearch/hermes-agent',
-      signIn: 'Run `hermes model` in a terminal to configure providers and models'
+      signIn: 'Run `hermes model` in a terminal to configure providers and models',
+      outdated: { status: 'Requires Hermes Agent ≥0.23', hint: ', version 0.23 or later' }
     },
     usageWhere: 'Check the provider console Hermes runs on'
   } },
@@ -34,7 +35,8 @@ export const hermes: AgentDescriptor = {
   environment: {
     role: '聊天界面以 `hermes acp` 运行它，使用 Hermes 已配置的模型服务商凭证。',
     install: '安装 Hermes Agent：见 github.com/NousResearch/hermes-agent 顶部安装脚本',
-    signIn: '在终端里运行 hermes model 配置服务商与模型'
+    signIn: '在终端里运行 hermes model 配置服务商与模型',
+    outdated: { status: '需要 Hermes Agent ≥0.23', hint: '，并使用 0.23 以上版本' }
   },
   usageWhere: '在 Hermes 运行的服务商控制台查看'
 }

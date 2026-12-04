@@ -40,7 +40,6 @@ describe('appearance group defaults', () => {
 
   it('offers only the selected group’s customized fields for a reset', () => {
     expect(changedAppearancePreferences(customized, DEFAULT_PREFERENCES, 'terminal')).toEqual(['terminalFontSize'])
-    expect(changedAppearancePreferences(customized, DEFAULT_PREFERENCES, 'language')).toEqual(['language'])
     expect(changedAppearancePreferences(DEFAULT_PREFERENCES, DEFAULT_PREFERENCES, 'chat')).toEqual([])
   })
 
@@ -78,7 +77,7 @@ describe('backdrop and glass group defaults', () => {
     expect(current.backdropBlur).toBe(20)
   })
   it('keeps every backdrop parameter and image while resetting another section', () => {
-    for (const section of ['chat', 'terminal', 'markdown', 'language'] as const) {
+    for (const section of ['chat', 'terminal', 'markdown'] as const) {
       const reset = withAppearanceDefaults(current, DEFAULT_PREFERENCES, section)
       expect(changedAppearancePreferences(reset, current, 'colors')).toEqual([])
       expect(reset.wallpaper).toBe(wallpaper)

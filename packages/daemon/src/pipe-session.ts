@@ -60,6 +60,7 @@ export function startPipe({ command, args, cwd, env, unsetEnv }: DaemonParsedPar
       if (!exited && child.stdin.writable) child.stdin.write(data)
     },
     resize() {},
+    requestExit() { if (!exited && child.stdin.writable) child.stdin.end() },
     kill(force) {
       if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return
       if (process.platform === 'win32') {

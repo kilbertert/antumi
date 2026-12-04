@@ -87,12 +87,20 @@ import type { UsageAnalytics } from './usage-analytics'
 import type { UsageAutomation } from './usage-automation'
 import type { ProjectStar } from './project-star'
 import { GitHubClient } from './github-client'
+import { GitLabClient } from './gitlab-client'
+import { eligibilityFor, hostsRead, linkFor, linksFor } from './pull-request-readers'
 import { AgentPullRequests } from './agent-pull-requests'
 import { parsePullRequestDraft, pullRequestPrompt } from './pull-request-draft'
 import { PullRequestService } from './pull-request-service'
 import type { PullRequestStore } from './pull-request-store'
 import { SWEEP_GRACE_MS, type AttachmentSweeper } from './attachment-sweep'
 import { stopTurn } from './turn-stop'
+import { drawImage, imageModels } from './agents/workbuddy/workbuddy-images'
+import { workbuddyDrawing } from './agents/workbuddy/workbuddy-drawing'
+import { workbuddyFilming } from './agents/workbuddy/workbuddy-filming'
+import type { WorkbuddyPlugins } from './agents/workbuddy/workbuddy-plugins'
+import { startVideo, videoModels, videoStatus } from './agents/workbuddy/workbuddy-video'
+import { downloadVideo } from './agents/workbuddy/workbuddy-download'
 
 const OK = { ok: true } as const
 
@@ -149,6 +157,7 @@ export function createRpcHandlers(
   wechat?: WechatRemoteService,
   memories?: AgentMemoryService,
   danmakuCorpus?: DanmakuCorpusStore,
+  workbuddyPlugins?: WorkbuddyPlugins,
   requirements?: RequirementService
 ): RpcHandlers {
   const writer = (): SourceWriteback => {
@@ -167,7 +176,7 @@ export function createRpcHandlers(
     if (!wechat) throw new Rejection('wechat-unavailable')
     return wechat
   }
-  const hello = () => ({ protocolVersion: PROTOCOL_VERSION, serverVersion: packageJson.version, home: { path: homedir(), windows: process.platform === 'win32' }, worktreesDefault: worktrees.defaultRoot(), features: CORE_FEATURES.filter((feature) => (!['requirements', 'requirement-prototypes'].includes(feature) || Boolean(requirements)) && (feature !== 'requirement-evidence' || Boolean(requirements?.evidenceSupported)) && (feature !== 'requirement-knowledge-evidence' || Boolean(requirements?.knowledgeEvidenceSupported)) && (feature !== 'requirement-project-iterations' || Boolean(requirements?.projectIterationsSupported)) && (feature !== 'agent-proxy' || Boolean(agentProxy)) && (feature !== 'agent-profiles' || Boolean(profiles)) && (!['agent-memory', 'agent-memory-review'].includes(feature) || Boolean(memories)) && (feature !== 'project-star' || Boolean(projectStar)) && (feature !== 'bookmarks' || Boolean(bookmarks)) && (feature !== 'browser-history' || Boolean(browserHistory)) && (feature !== 'browser-sites' || Boolean(browserSites)) && (!['squads', 'squad-permission-mode'].includes(feature) || Boolean(squads)) && (feature !== 'squad-calls' || Boolean(squadCalls)) && (!['plugins', 'plugin-recommendations', 'plugin-packages', 'plugin-pages'].includes(feature) || Boolean(plugins)) && (!['skills-library', 'skills-search', 'skills-activation'].includes(feature) || Boolean(skills)) && (feature !== 'mcp-servers' || Boolean(mcpServers)) && (feature !== 'small-model-stats' || Boolean(smallModels)) && (!['model-providers', 'model-provider-models', 'cc-switch-import'].includes(feature) || Boolean(modelProviders)) && (feature !== 'agent-accounts' || Boolean(accounts)) && (feature !== 'pull-requests' || Boolean(pullRequests)) && (feature !== 'mobile' || Boolean(mobile)) && (feature !== 'mobile-push-harmony' || Boolean(mobile?.pushesToHarmony())) && (feature !== 'wechat-remote' || Boolean(wechat)) && (!['channels', 'channel-readiness', 'channel-tasks', 'channel-task-reports', 'channel-task-cards', 'channel-platform-tools'].includes(feature) || Boolean(channels)) && (feature !== 'attachment-sweep' || Boolean(attachments.sweeper)) && (!['source-writeback', 'source-writeback-lanes', 'source-writeback-per-type'].includes(feature) || Boolean(writeback))) })
+  const hello = () => ({ protocolVersion: PROTOCOL_VERSION, serverVersion: packageJson.version, home: { path: homedir(), windows: process.platform === 'win32' }, worktreesDefault: worktrees.defaultRoot(), features: CORE_FEATURES.filter((feature) => (!['requirements', 'requirement-prototypes'].includes(feature) || Boolean(requirements)) && (feature !== 'requirement-evidence' || Boolean(requirements?.evidenceSupported)) && (feature !== 'requirement-knowledge-evidence' || Boolean(requirements?.knowledgeEvidenceSupported)) && (feature !== 'requirement-project-iterations' || Boolean(requirements?.projectIterationsSupported)) && (feature !== 'agent-proxy' || Boolean(agentProxy)) && (!['agent-profiles', 'mobile-agent-calls'].includes(feature) || Boolean(profiles)) && (!['agent-memory', 'agent-memory-review'].includes(feature) || Boolean(memories)) && (feature !== 'project-star' || Boolean(projectStar)) && (feature !== 'bookmarks' || Boolean(bookmarks)) && (feature !== 'browser-history' || Boolean(browserHistory)) && (feature !== 'browser-sites' || Boolean(browserSites)) && (!['squads', 'squad-permission-mode'].includes(feature) || Boolean(squads)) && (feature !== 'squad-calls' || Boolean(squadCalls)) && (!['plugins', 'plugin-recommendations', 'plugin-packages', 'plugin-pages'].includes(feature) || Boolean(plugins)) && (!['skills-library', 'skills-search', 'skills-activation'].includes(feature) || Boolean(skills)) && (feature !== 'mcp-servers' || Boolean(mcpServers)) && (feature !== 'small-model-stats' || Boolean(smallModels)) && (!['model-providers', 'model-provider-models', 'model-provider-gemini', 'cc-switch-import'].includes(feature) || Boolean(modelProviders)) && (feature !== 'agent-accounts' || Boolean(accounts)) && (feature !== 'pull-requests' || Boolean(pullRequests)) && (!['mobile', 'mobile-project-folders', 'mobile-draft-completions'].includes(feature) || Boolean(mobile)) && (feature !== 'mobile-push-harmony' || Boolean(mobile?.pushesToHarmony())) && (feature !== 'wechat-remote' || Boolean(wechat)) && (!['channels', 'channel-readiness', 'channel-tasks', 'channel-task-reports', 'channel-task-cards', 'channel-platform-tools'].includes(feature) || Boolean(channels)) && (feature !== 'attachment-sweep' || Boolean(attachments.sweeper)) && (!['source-writeback', 'source-writeback-lanes', 'source-writeback-per-type'].includes(feature) || Boolean(writeback))) })
   const channelService = (): ChannelService => {
     if (!channels) throw new Rejection('channels-unavailable')
     return channels
@@ -177,12 +186,13 @@ export function createRpcHandlers(
   const notChannel = (id: string): void => {
     if (conversations.get(id).channel) throw new Rejection('channel-managed', 'this conversation answers a chat platform; change it from its agent')
   }
-  // A phone reaches only projects the user already worked in from the computer.
+  // New tasks on a phone are limited to recent projects.
   const requireRecentForPhone = (connection: Connection, paths: readonly string[]): void => {
     if (!connection.mobile) return
     const recent = new Set(projects.recent())
     if (!paths.every((each) => recent.has(each))) throw new Rejection('mobile-project-not-recent', 'pick a recent project')
   }
+  const phoneProject = (folder: string, recent: readonly string[]) => recent.includes(folder) ? folder : mobileService().sharedProject(folder)
   const teamCalls = () => { if (!squadCalls) throw new Rejection('squad-calls-unavailable'); return squadCalls }
   const profileService = () => {
     if (!profiles) throw new Rejection('profile-unavailable')
@@ -210,6 +220,7 @@ export function createRpcHandlers(
   }
   const git = new GitService(service, conversations, gitFavorites, gitChanged)
   const pullRequests = pullRequestStore ? new PullRequestService(service, git, pullRequestStore.store, new GitHubClient(sources), {
+    gitlab: new GitLabClient(sources),
     changed: pullRequestStore.changed,
     chat: {
       turnOver: (id) => conversations.turnOver(id),
@@ -375,7 +386,11 @@ export function createRpcHandlers(
       if (!conversationId) throw new Rejection('no-chat')
       guardTaskChat(id, conversationId)
     }
-    return conversationId ? userActed(conversationId, () => service.resumeChat(id, allowBypass, true)) : service.resumeChat(id, allowBypass, true)
+    if (!conversationId) return service.resumeChat(id, allowBypass, true)
+    return userActed(conversationId, () => {
+      sources.automatic?.userResuming(conversationId)
+      return service.resumeChat(id, allowBypass, true)
+    })
   }
   const sendUserMessage = ({ id, text, images, queue, steer, ref, references, deliveryAttempt }: RpcParsedParams<'conversations.send'>, beforeSend?: () => void) => {
     notChannel(id)
@@ -432,6 +447,7 @@ export function createRpcHandlers(
     return userActed(id, () => {
       profiles?.guardUser(id, true)
       squads?.guardUser(id, true)
+      sources.automatic?.userResuming(id)
       return conversations.continue(id, allowBypass, undefined, skipProjectSetup, true, beforeStart)
     })
   }
@@ -460,6 +476,27 @@ export function createRpcHandlers(
   const mcpServerStore = () => {
     if (!mcpServers) throw new Rejection('mcp-unavailable')
     return mcpServers
+  }
+  // Drawing with a conversation's own WorkBuddy account (workbuddy-drawing.ts).
+  const drawing = workbuddyDrawing({
+    conversations: { get: (id) => conversations.get(id), accountOf: (id, agent) => conversations.accountOf(id, agent) },
+    accounts: { drawAuth: async (agent, id) => { if (!accounts) throw new Rejection('accounts-unavailable'); return accounts.drawAuth(agent, id) } },
+    store: attachments.store,
+    imageModels,
+    drawImage
+  })
+  // Filming with a conversation's own WorkBuddy account (workbuddy-filming.ts); a finished video goes into the conversation's folder.
+  const filming = workbuddyFilming({
+    conversations: { get: (id) => conversations.get(id), accountOf: (id, agent) => conversations.accountOf(id, agent), outputDirectory: (id) => conversations.previewDirectory(id) },
+    accounts: { drawAuth: async (agent, id) => { if (!accounts) throw new Rejection('accounts-unavailable'); return accounts.drawAuth(agent, id) } },
+    models: videoModels,
+    startVideo,
+    videoStatus,
+    download: downloadVideo
+  })
+  const workbuddyPluginStore = () => {
+    if (!workbuddyPlugins) throw new Rejection('workbuddy-plugins-unavailable')
+    return workbuddyPlugins
   }
   const accountStore = () => {
     if (!accounts) throw new Rejection('accounts-unavailable')
@@ -544,7 +581,8 @@ export function createRpcHandlers(
   return {
     'support.starStatus': () => projectStar?.check() ?? { state: 'unavailable' },
     'support.star': ({ identity }) => projectStar?.star(identity) ?? { ok: false, problem: 'unavailable' },
-    'pullRequests.check': ({ taskId, repoPath }) => requirePullRequests().check(taskId, repoPath),
+    // A client that does not read GitLab links is sent none (pull-request-readers).
+    'pullRequests.check': async ({ taskId, repoPath }, connection) => eligibilityFor(connection, await requirePullRequests().check(taskId, repoPath)),
     'pullRequests.baseBranches': ({ taskId, repoPath }) => requirePullRequests().baseBranches(taskId, repoPath),
     'pullRequests.draft': async ({ taskId, repoPath, base }) => {
       const task = service.get(taskId)
@@ -556,13 +594,13 @@ export function createRpcHandlers(
       }, conversationId ? conversations.quickProvider(conversationId) : undefined)
       return { ...parsePullRequestDraft(answer.text, context), model: answer.model }
     },
-    'pullRequests.create': (fields) => requirePullRequests().create(fields),
-    'pullRequests.list': ({ taskId }) => requirePullRequests().list(taskId),
-    'pullRequests.listAll': () => requirePullRequests().listAll(),
-    'pullRequests.refresh': ({ taskId, repoPath }) => requirePullRequests().refresh(taskId, repoPath, true),
+    'pullRequests.create': async (fields, connection) => linkFor(connection, await requirePullRequests().create(fields, { hosts: hostsRead(connection) })),
+    'pullRequests.list': ({ taskId }, connection) => linksFor(connection, requirePullRequests().list(taskId)),
+    'pullRequests.listAll': (_, connection) => linksFor(connection, requirePullRequests().listAll()),
+    'pullRequests.refresh': async ({ taskId, repoPath }, connection) => linksFor(connection, await requirePullRequests().refresh(taskId, repoPath, true)),
     'pullRequests.unlink': ({ taskId, repoPath }) => { requirePullRequests().unlink(taskId, repoPath); return OK },
     'pullRequests.watch': ({ taskId, open }, connection) => { requirePullRequests().watch(taskId, open, connection); return OK },
-    'pullRequests.merge': ({ taskId, repoPath, method, expectedHeadSha }) => requirePullRequests().merge(taskId, repoPath, method, expectedHeadSha),
+    'pullRequests.merge': async ({ taskId, repoPath, method, expectedHeadSha }, connection) => linkFor(connection, await requirePullRequests().merge(taskId, repoPath, method, expectedHeadSha)),
     'pullRequests.agentCreate': ({ conversationId, ...fields }) => requireAgentPullRequests().run(conversationId, fields),
     'pullRequests.handoff': ({ taskId, repoPath, kind, ids }) => {
       const { conversationId } = service.get(taskId)
@@ -596,7 +634,11 @@ export function createRpcHandlers(
     'agentMemories.forget': ({ conversationId, id }) => ({ ...OK, text: memoryService().forget(conversationId, id).text }),
     'agentMemories.note': ({ conversationId, profileId, ...input }) => memoryService().note(conversationId, profileId, input),
     'agentMemories.readHistory': ({ conversationId, ...read }) => { memoryService().readHistory(conversationId, read); return OK },
-    'agentCalls.list': ({ id, read }) => read ? profileService().read(id) : profileService().calls(id),
+    'agentCalls.list': ({ id, read }, connection) => {
+      // Reading on a phone observes progress; only the caller's own status tool consumes delivery.
+      if (connection.mobile && read) throw new Rejection('mobile-not-allowed', 'a phone cannot consume a delegation result')
+      return read ? profileService().read(id) : profileService().calls(id)
+    },
     'agentCalls.targets': ({ id }) => profileService().targets(id),
     'conversations.mentionTargets': (options) => ({ agents: profileService().draftTargets(options.profileId), squads: teamCalls().draftTargets(options) }),
     'agentCalls.dispatch': ({ id, profileId, agent, modelProvider, model, effort, capability, instruction, ref, workspace, scope }) => {
@@ -650,7 +692,8 @@ export function createRpcHandlers(
       }, conversationId ? conversations.quickProvider(conversationId) : undefined)
       return { message: cleanCommitMessage(answer.text), model: answer.model }
     },
-    'system.hello': ({ client }, connection) => {
+    'system.hello': ({ client, reads }, connection) => {
+      connection.reads = new Set(reads ?? [])
       if (client?.kind === 'mobile') mobileService().authorize(connection, client.deviceId)
       // From here on the connection may only run that conversation's tools.
       if (client?.kind === 'channel-tools') {
@@ -695,6 +738,8 @@ export function createRpcHandlers(
     'mobile.setEnabled': ({ enabled }) => mobileService().setEnabled(enabled),
     'mobile.setPort': ({ port }) => mobileService().setPort(port),
     'mobile.setPushUrl': ({ url }) => mobileService().setPushUrl(url),
+    'mobile.setProjectRoot': ({ path }) => mobileService().setProjectRoot(path),
+    'mobile.projectFolders': ({ path }) => mobileService().projectFolders(path),
     'mobile.setExtraHosts': ({ hosts }) => mobileService().setExtraHosts(hosts),
     'mobile.setRelay': ({ server, port, bandwidth }) => mobileService().setRelay(server, port, bandwidth ?? null),
     'mobile.removeRelay': () => mobileService().removeRelay(),
@@ -709,6 +754,7 @@ export function createRpcHandlers(
     'mobile.revoke': ({ deviceId }) => mobileService().revoke(deviceId),
     'mobile.pushKey': (_params, connection) => mobileService().pushKey(connection),
     'mobile.setPush': ({ subscription }, connection) => { mobileService().setPush(connection, subscription); return OK },
+    'mobile.chatDefaults': () => ({ defaultPermissionMode: chatSettings.current().defaultPermissionMode }),
     'files.resolve': ({ conversationId, roots, path }) => files.resolve(fileScope(conversationId, roots), path),
     'files.read': ({ conversationId, roots, path }) => files.read(fileScope(conversationId, roots), path),
     'visualizations.read': ({ conversationId, stageId, path }) => {
@@ -762,8 +808,21 @@ export function createRpcHandlers(
     'modelProviders.probe': ({ id }) => modelProviderStore().probe(id),
     'modelProviders.fetchModels': (query) => modelProviderStore().fetchModels(query),
     'accounts.list': () => accountStore().list(),
-    'accounts.add': ({ agent, label, key, site }) => accountStore().add(agent, label, key, site),
+    'accounts.add': ({ agent, label, key, site, browserEdition }) => accountStore().add(agent, label, key, site, browserEdition),
     'accounts.setKey': ({ agent, id, key }) => accountStore().setKey(agent, id, key),
+    'accounts.setCredits': ({ agent, id, credits }) => accountStore().setCredits(agent, id, credits),
+    'workbuddy.imageModels': ({ conversationId }) => drawing.models(conversationId),
+    'workbuddy.drawImage': (request) => drawing.draw(request),
+    'workbuddy.plugins': async () => ({ plugins: await workbuddyPluginStore().list() }),
+    'workbuddy.installPlugin': ({ id }) => workbuddyPluginStore().install(id),
+    'workbuddy.uninstallPlugin': async ({ id }) => { await workbuddyPluginStore().uninstall(id); return OK },
+    'workbuddy.videoModels': ({ conversationId }) => filming.models(conversationId),
+    'workbuddy.startVideo': (request) => filming.start(request),
+    'workbuddy.followVideo': (request) => filming.follow(request),
+    'accounts.beginBrowserSignIn': ({ agent, id }) => accountStore().beginBrowserSignIn(agent, id),
+    'accounts.browserSignInState': async ({ agent, id }) => accountStore().browserSignInState(agent, id),
+    'accounts.clearCredits': ({ agent, id }) => accountStore().clearCredits(agent, id),
+    'accounts.setCheckin': ({ agent, id, checkin }) => accountStore().setCheckin(agent, id, checkin),
     'accounts.login': ({ agent, id }) => accountStore().login(agent, id),
     'accounts.signInLink': async ({ agent, id }) => {
       const terminal = accountStore().loginTerminal(agent, id)
@@ -868,9 +927,12 @@ export function createRpcHandlers(
       return { owns: await conversationOwnsProcess((params) => sessions.request('processUnder', params), id, pid, stageId) }
     },
     'conversations.helper': ({ id }) => conversations.helper(id),
-    'conversations.create': ({ agent, projectPaths, worktree, branch, allowBypass, permissionMode, model, effort, deferStart, deferWorkspace, helperOf, modelProvider, profileId, account, knowledgeBase }, connection) => {
+    'conversations.create': async ({ agent, projectPaths, worktree, branch, allowBypass, permissionMode, model, effort, deferStart, deferWorkspace, helperOf, modelProvider, profileId, account, knowledgeBase }, connection) => {
       if (connection.mobile && (helperOf || profileId)) throw new Rejection('mobile-project-not-recent', 'pick a recent project')
-      requireRecentForPhone(connection, projectPaths)
+      if (connection.mobile) {
+        const recent = projects.recent()
+        projectPaths = await Promise.all(projectPaths.map((folder) => phoneProject(folder, recent)))
+      }
       const profile = profileId ? profileService().get(profileId) : undefined
       if (profile && (profile.agent !== agent || helperOf)) throw new Rejection('invalid-params', '智能体配置与会话不匹配')
       return conversations.create(agent, projectPaths, allowBypass, { permissionMode: profile?.capability === 'readOnly' ? agentDescriptor(agent).readOnlyMode : permissionMode,
@@ -1013,16 +1075,15 @@ export function createRpcHandlers(
     'conversations.stages': ({ id }) => conversations.stages(id),
     'conversations.branches': ({ id }) => conversations.branches(id),
     'conversations.branchOptions': ({ id }) => conversations.branchOptions(id),
-    'projects.branches': ({ path }, connection) => {
-      requireRecentForPhone(connection, [path])
-      return conversations.projectBranchOptions(path)
+    'projects.branches': async ({ path }, connection) => {
+      return conversations.projectBranchOptions(connection.mobile ? await phoneProject(path, projects.recent()) : path)
     },
     'conversations.switchBranch': async ({ id, project, ref }) => { await git.execute({ kind: 'conversation', id, project }, { kind: 'switch', ref }); return conversations.get(id) },
     'conversations.createBranch': async ({ id, project, name }) => { await git.execute({ kind: 'conversation', id, project }, { kind: 'create', name, ref: 'HEAD', checkout: true }); return conversations.get(id) },
     'conversations.commitPush': async ({ id, project, message }) => { const result = await git.execute({ kind: 'conversation', id, project }, { kind: 'commit', message, push: true }); return { commit: result.commit ?? '', branch: result.branch ?? '', upstream: result.upstream ?? '' } },
     'conversations.commit': async ({ id, project, message }) => { const result = await git.execute({ kind: 'conversation', id, project }, { kind: 'commit', message, push: false }); return { commit: result.commit ?? '', branch: result.branch ?? '' } },
     'conversations.push': async ({ id, project }) => { const result = await git.execute({ kind: 'conversation', id, project }, { kind: 'push' }); return { branch: result.branch ?? '', upstream: result.upstream ?? '' } },
-    'conversations.search': ({ query, includeTasks }) => conversations.search(query, includeTasks),
+    'conversations.search': ({ query, includeTasks, includeDelegates }) => conversations.search(query, includeTasks, includeDelegates),
     'conversations.changes': ({ id }) => conversations.changes(id),
     'conversations.diff': ({ id, project, file }) => conversations.diff(id, project, file),
     // The agent's side: its MCP server is launched for one conversation and names it here. The
@@ -1164,11 +1225,14 @@ export function createRpcHandlers(
     },
     'chatCommands.pin': ({ id, pinned }) => chatCommands.pin(id, pinned),
     'sessions.attach': async ({ sessionId, fromOffset }, connection) => {
+      // A panel-owned pipe prints a login helper's messages; an agent pipe carries private protocol
+      // frames. Check before subscribing, while preserving older clients' direct PTY attachments.
+      if (!terminals.owns(sessionId) && (await sessions.request('attach', { sessionId })).io === 'pipe') {
+        throw new Rejection('chat-session', 'this session runs in chat mode')
+      }
       connection.attached.add(sessionId)
       try {
-        const { buffer, bufferStart, endOffset, exited, io } = await sessions.request('attach', { sessionId })
-        // An agent's output is JSON for core, not a terminal to draw; keystrokes would reach its stdin.
-        if (io === 'pipe') throw new Rejection('chat-session', 'this session runs in chat mode')
+        const { buffer, bufferStart, endOffset, exited } = await sessions.request('attach', { sessionId })
         const start = Math.max(bufferStart, Math.min(fromOffset ?? bufferStart, endOffset))
         return { buffer: buffer.slice(start - bufferStart), bufferStart: start, endOffset, exited }
       } catch (error) {
@@ -1195,10 +1259,19 @@ export function createRpcHandlers(
     'projects.recent': () => projects.recent(),
     'projects.suggestions': () => projects.suggestions(),
     'projects.describe': ({ paths }) => describeProjects(paths, (choice) => projects.rememberChoices([choice]), projects.suggestions().choices),
-    'worktrees.list': () => worktrees.list(),
+    'worktrees.list': ({ conversationIds }) => worktrees.list(conversationIds),
     'worktrees.clean': ({ paths }) => worktrees.clean(paths),
     'projects.findFile': ({ roots, path }) => findFiles(roots, path),
     'projects.searchFiles': ({ roots, query }) => searchFiles(roots, query),
+    'mobile.draftCompletions': async ({ agent, projectPaths, modelProvider, permissionMode, kind, query }) => {
+      const recent = projects.recent()
+      const roots = await Promise.all(projectPaths.map((folder) => phoneProject(folder, recent)))
+      if (kind === 'command') return { commands: await conversations.chatCommands(agent, roots, { modelProvider }) ?? [] }
+      return {
+        files: await searchFiles(roots, query), agents: profiles?.draftTargets() ?? [],
+        squads: squadCalls?.draftTargets({ permissionMode, allowBypass: true }).filter((target) => target.reason === null) ?? []
+      }
+    },
     'conversations.searchFiles': ({ id, query }) => {
       const conversation = conversations.get(id)
       return searchFiles(conversation.projectPaths.length ? conversation.projectPaths : [conversation.workspacePath], query)

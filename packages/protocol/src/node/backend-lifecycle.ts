@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { AgentKind } from '../agent'
 import type { CoreEndpoint } from '../rpc'
 import { readCoreEndpoint } from './core-endpoint'
-import { daemonSchemas } from './daemon-protocol'
+import { createLineDecoder, daemonSchemas, type DaemonParams, type DaemonResult } from './daemon-protocol'
 import { antumiPaths } from './paths'
 import { compareVersions } from '../version-order'
 
@@ -40,6 +40,27 @@ export async function runningCore(home?: string): Promise<CoreEndpoint | null> {
   return endpoint !== null && (await reachable(endpoint.port)) ? endpoint : null
 }
 
+function refuses(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host: '127.0.0.1' })
+    const settle = (refused: boolean) => {
+      socket.destroy()
+      resolve(refused)
+    }
+    socket.setTimeout(2000, () => settle(false))
+    socket.once('connect', () => settle(false))
+    socket.once('error', (error) => settle('code' in error && error.code === 'ECONNREFUSED'))
+  })
+}
+
+// Whether this home's core is shown to be gone while an app runs: no core.json, or a port that
+// refuses connections with the process that wrote it ended too (killed outright, it leaves the
+// file). A timeout, or a core still shutting down, proves nothing.
+export async function coreGone(home?: string): Promise<boolean> {
+  const endpoint = await readCoreEndpoint(home)
+  return endpoint === null || ((await refuses(endpoint.port)) && !alive(endpoint.pid))
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const DaemonReply = z.object({ id: z.unknown(), result: z.record(z.string(), z.unknown()).optional() })
@@ -54,26 +75,23 @@ function parsedLine(line: string): unknown {
 
 // One request to the daemon over its socket, as core speaks to it: a JSON line out, the line
 // with the same id back. Null when no daemon answers, or this one does not know the method.
-function daemonCall(method: 'info' | 'retire', home?: string): Promise<Record<string, unknown> | null> {
+function daemonCall<M extends 'info' | 'retire' | 'requestSessionExit' | 'kill'>(method: M, home: string | undefined, params: DaemonParams<M>): Promise<Record<string, unknown> | null> {
   return new Promise((resolve) => {
     const socket = net.connect(antumiPaths(home).daemonSocket)
-    let buffered = ''
     const settle = (value: Record<string, unknown> | null) => {
       socket.destroy()
       resolve(value)
     }
-    socket.setTimeout(2000, () => settle(null))
+    // A busy session can keep broadcasting data without answering this request.
+    const timeout = setTimeout(() => settle(null), 2000)
     socket.once('error', () => settle(null))
-    socket.once('connect', () => socket.write(`${JSON.stringify({ id: 1, method, params: {} })}\n`))
-    socket.on('data', (chunk) => {
-      buffered += chunk.toString('utf8')
-      for (const line of buffered.split('\n').slice(0, -1)) {
-        // Daemon events share the socket; only the reply to this request settles it.
-        const reply = DaemonReply.safeParse(parsedLine(line))
-        if (reply.success && reply.data.id === 1) settle(reply.data.result ?? null)
-      }
-      buffered = buffered.slice(buffered.lastIndexOf('\n') + 1)
-    })
+    socket.once('close', () => { clearTimeout(timeout); resolve(null) })
+    socket.once('connect', () => socket.write(`${JSON.stringify({ id: 1, method, params })}\n`))
+    socket.on('data', createLineDecoder((line) => {
+      // Daemon events share the socket; only the reply to this request settles it.
+      const reply = DaemonReply.safeParse(parsedLine(line))
+      if (reply.success && reply.data.id === 1) settle(reply.data.result ?? null)
+    }))
   })
 }
 
@@ -92,9 +110,9 @@ function daemonReachable(home?: string): Promise<boolean> {
 // stays until it ends (a restart of the computer). True when it left.
 let reportedBusy: unknown = null
 export async function retireOldDaemon(version: string, home?: string, rule: ReplaceRule = {}): Promise<boolean> {
-  const info = await daemonCall('info', home)
+  const info = await daemonCall('info', home, {})
   if (!info || !replaces(typeof info.version === 'string' ? info.version : undefined, version, rule)) return false
-  const answer = await daemonCall('retire', home)
+  const answer = await daemonCall('retire', home, {})
   if (answer?.retired !== true) {
     // Asked every few minutes: say so once per daemon, not each time.
     if (reportedBusy !== info.pid) console.log(`[antumi] daemon ${String(info.version)} still runs ${String(answer?.live ?? '?')} sessions; keeping it until they end`)
@@ -171,27 +189,52 @@ export function daemonPresence(home?: string): Promise<'there' | 'gone' | 'unkno
 export type InstallBlocker = { sessionId: string; agent?: AgentKind }
 // stopped false: blockers are the sessions the daemon still runs, or null when daemon or core
 // could not be shown to have stopped (no answer, or still there after the wait).
-export type BackendStop = { stopped: true } | { stopped: false; blockers: InstallBlocker[] | null }
+export type BackendStop = { stopped: true } | { stopped: false; blockers: InstallBlocker[] } | { stopped: false; blockers: null; process: 'daemon' | 'core' }
 
-// Before an installer replaces the app's files, which Windows will not do while daemon and core
-// run from them (and the NSIS installer ends every Antumi.exe it finds): the daemon leaves only if
-// it runs nothing (it decides, as for retireOldDaemon), then core goes. Running agents are never
-// stopped for an update; which sessions run comes back instead. Nothing counts as stopped until
-// its process is seen gone.
-export async function stopBackendForInstall(version: string, home?: string): Promise<BackendStop> {
+async function retireForInstall(home?: string): Promise<DaemonResult<'retire'> | undefined> {
+  return daemonSchemas.retire.result.safeParse(await daemonCall('retire', home, {})).data
+}
+
+// Each poll asks for an atomic retire: when the last session goes, the daemon refuses new spawns.
+// A newly arrived session belongs to the next confirmation, even if it has the same display name.
+async function stopConfirmedSessions(home: string | undefined, confirmed: readonly string[], answer: DaemonResult<'retire'>) {
+  for (const force of [false, true]) {
+    const blockers = answer.blockers
+    if (!blockers?.length || blockers.length !== answer.live || blockers.some((b) => !confirmed.includes(b.sessionId))) return answer
+    await Promise.all(blockers.map(({ sessionId }) => force
+      ? daemonCall('kill', home, { sessionId, force: true })
+      : daemonCall('requestSessionExit', home, { sessionId })))
+    const deadline = Date.now() + (force ? 2_000 : 5_000)
+    do {
+      const current = await retireForInstall(home)
+      if (!current || current.retired || !current.blockers?.length || current.blockers.some((b) => !confirmed.includes(b.sessionId))) return current
+      answer = current
+      if (Date.now() >= deadline) break
+      await sleep(200)
+    } while (true)
+  }
+  return answer
+}
+
+// Before replacing the installed binaries, wait for the local daemon and core to exit.
+// An automatic install has no confirmed sessions and only asks an idle daemon to leave.
+export async function stopBackendForInstall(version: string, home?: string, confirmed?: readonly string[]): Promise<BackendStop> {
   const presence = await daemonPresence(home)
-  if (presence === 'unknown') return { stopped: false, blockers: null }
+  if (presence === 'unknown') return { stopped: false, blockers: null, process: 'daemon' }
   if (presence === 'there') {
-    const info = await daemonCall('info', home)
-    const answer = daemonSchemas.retire.result.safeParse(await daemonCall('retire', home))
-    if (!answer.success) return { stopped: false, blockers: null }
-    if (!answer.data.retired) return { stopped: false, blockers: answer.data.blockers ?? [] }
+    const info = await daemonCall('info', home, {})
+    let answer = await retireForInstall(home)
+    if (answer && !answer.retired && confirmed?.length) answer = await stopConfirmedSessions(home, confirmed, answer)
+    if (!answer) return { stopped: false, blockers: null, process: 'daemon' }
+    if (!answer.retired) return { stopped: false, blockers: answer.blockers ?? [] }
     const pid = typeof info?.pid === 'number' ? info.pid : null
     const gone = pid === null ? await daemonGone(home) : await exited(pid)
-    if (!gone) return { stopped: false, blockers: null }
+    if (!gone) return { stopped: false, blockers: null, process: 'daemon' }
   }
-  const core = await runningCore(home)
-  if (core && !(await retireCore(core, version))) return { stopped: false, blockers: null }
+  const core = await readCoreEndpoint(home)
+  if (core && alive(core.pid) && (!(await reachable(core.port)) || !(await retireCore(core, version)))) {
+    return { stopped: false, blockers: null, process: 'core' }
+  }
   return { stopped: true }
 }
 

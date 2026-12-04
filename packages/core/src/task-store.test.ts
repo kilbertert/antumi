@@ -516,6 +516,30 @@ describe('TaskStore migrations', () => {
     }
     expect(schema.prepare("SELECT name FROM pragma_table_info('tasks') WHERE name = 'source_investigation_conversation_id'").get()).toEqual({ name: 'source_investigation_conversation_id' })
     expect(schema.prepare("SELECT name FROM pragma_table_info('conversations') WHERE name = 'project_group_path'").get()).toEqual({ name: 'project_group_path' })
+    expect(schema.prepare("SELECT name FROM pragma_table_info('conversations') WHERE name = 'read_only_by_instruction'").get()).toEqual({ name: 'read_only_by_instruction' })
+    schema.close()
+  })
+
+  it('upgrades a fork 0.22.3 database at version 106 without losing requirements or skipping upstream migrations', () => {
+    const raw = new DatabaseSync(file)
+    raw.exec('PRAGMA foreign_keys = ON')
+    // Legacy fork 0.22.3 ran upstream 0..103 (version 104) followed by requirements (105) and requirement_projects (106).
+    const forkBase = MIGRATIONS.findIndex((sql) => sql.includes('read_only_by_instruction'))
+    const reqMigrations = MIGRATIONS.slice(-2)
+    applyLegacyMigrations(raw, [...MIGRATIONS.slice(0, forkBase), ...reqMigrations])
+    expect(Number(raw.prepare('PRAGMA user_version').get()?.user_version)).toBe(106)
+    raw.prepare(`INSERT INTO requirements (id, provider, instance, source_key, binding, version, data, updated_at)
+      VALUES ('req-106', 'zentao', 'default', 'ST-106', 'b', 1, '{}', 100)`).run()
+    raw.prepare(`INSERT INTO requirement_projects (id, name, archived, created_at, updated_at)
+      VALUES ('proj-106', 'Orders', 0, 100, 100)`).run()
+    raw.close()
+
+    new TaskStore(file).close()
+    const schema = new DatabaseSync(file)
+    expect(Number(schema.prepare('PRAGMA user_version').get()?.user_version)).toBe(MIGRATIONS.length)
+    expect(schema.prepare("SELECT id FROM requirements WHERE id = 'req-106'").get()).toEqual({ id: 'req-106' })
+    expect(schema.prepare("SELECT name FROM requirement_projects WHERE id = 'proj-106'").get()).toEqual({ name: 'Orders' })
+    expect(schema.prepare("SELECT name FROM pragma_table_info('conversations') WHERE name = 'read_only_by_instruction'").get()).toEqual({ name: 'read_only_by_instruction' })
     schema.close()
   })
 })

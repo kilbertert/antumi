@@ -58,5 +58,13 @@
     "descriptionEn": "Sync TAPD stories, bugs or tasks with a personal access token.",
     "repository": "flyhero/antumi-plugins",
     "tagPrefix": "tapd-v"
+  },
+  {
+    "id": "antumi.gitlab",
+    "name": "GitLab",
+    "description": "同步 GitLab Issues，支持自建实例。",
+    "descriptionEn": "Sync GitLab issues, including self-hosted instances.",
+    "repository": "flyhero/antumi-plugins",
+    "tagPrefix": "gitlab-v"
   }
 ]

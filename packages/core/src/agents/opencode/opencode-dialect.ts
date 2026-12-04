@@ -3,6 +3,11 @@ import type { AcpDialect } from '../acp/acp-dialect'
 import { OPENCODE_AUTO_AGENT, OPENCODE_BYPASS_AGENT, OPENCODE_READ_ONLY_AGENT } from './opencode-config'
 
 const MCP_PREFIX = `${RESERVED_MCP_SERVER_NAME}_`
+
+// What it calls one of Antumi's tools: <server>_<tool>, so antumi_agent_list is antumi_antumi_agent_list.
+export function opencodeMcpToolName(tool: string): string {
+  return `${MCP_PREFIX}${tool}`
+}
 // Its tools whose ACP kind already names them (execute, edit, read, search, fetch).
 const BUILT_IN_BY_KIND: ReadonlySet<string> = new Set(['shell', 'bash', 'edit', 'write', 'patch', 'read', 'grep', 'glob', 'webfetch'])
 

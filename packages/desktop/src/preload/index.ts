@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('antumi', {
   pickFolder: (defaultPath?: string, title?: string): Promise<unknown> => ipcRenderer.invoke('antumi:pick-folder', defaultPath, title),
   getCloseBehavior: (): Promise<unknown> => ipcRenderer.invoke('antumi:close-behavior-get'),
   setCloseBehavior: (behavior: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:close-behavior-set', behavior),
+  getLoginItem: (): Promise<unknown> => ipcRenderer.invoke('antumi:login-item-get'),
+  setLoginItem: (enabled: boolean): Promise<unknown> => ipcRenderer.invoke('antumi:login-item-set', enabled),
   respondCloseConfirm: (response: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:close-confirm-response', response),
   onCloseBehaviorChanged: (listener: (behavior: unknown) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, behavior: unknown) => listener(behavior)
@@ -88,6 +90,7 @@ contextBridge.exposeInMainWorld('antumi', {
   },
   requestPopupLayout: (layout: { visible: boolean; height: number }): void => ipcRenderer.send('antumi:request-popup-layout', layout),
   requestPopupInteractive: (interactive: boolean): void => ipcRenderer.send('antumi:request-popup-interactive', interactive),
+  requestPopupComposing: (composing: boolean): void => ipcRenderer.send('antumi:request-popup-composing', composing),
   openFromRequestPopup: (target: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:request-popup-open', target),
   // The built-in browser's tab on show, placed over the panel by main.
   browserShow: (tabId: string | null): Promise<unknown> => ipcRenderer.invoke('antumi:browser-show', tabId),
@@ -106,7 +109,7 @@ contextBridge.exposeInMainWorld('antumi', {
   },
   updateState: (): Promise<unknown> => ipcRenderer.invoke('antumi:update-state'),
   checkForUpdate: (): Promise<unknown> => ipcRenderer.invoke('antumi:update-check'),
-  installUpdate: (): Promise<unknown> => ipcRenderer.invoke('antumi:update-install'),
+  installUpdate: (confirmed?: string[]): Promise<unknown> => ipcRenderer.invoke('antumi:update-install', confirmed),
   skipUpdate: (version: string | null): Promise<unknown> => ipcRenderer.invoke('antumi:update-skip', version),
   setUpdateAutomatic: (automatic: boolean): Promise<unknown> => ipcRenderer.invoke('antumi:update-automatic', automatic),
   setUpdatePrerelease: (prerelease: boolean): Promise<unknown> => ipcRenderer.invoke('antumi:update-prerelease', prerelease),

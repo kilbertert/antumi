@@ -27,6 +27,14 @@ describe('pullRequestContext', () => {
   })
   afterEach(() => rmSync(root, { recursive: true, force: true }))
 
+  it('reads GitLab\'s default merge request template for a GitLab project', async () => {
+    mkdirSync(path.join(repo, '.gitlab', 'merge_request_templates'), { recursive: true })
+    writeFileSync(path.join(repo, '.gitlab', 'merge_request_templates', 'Default.md'), '## Summary\n')
+    const gitlab: PullRequestRepo = { host: 'gitlab', owner: 'team', name: 'app' }
+    expect((await pullRequestContext(repo, task, { start: { ref: 'origin/main', commit: start, note: null, at: 0 } }, 'antumi/abc', 'main', gitlab, [])).template).toBe('## Summary')
+    expect((await pullRequestContext(repo, task, { start: { ref: 'origin/main', commit: start, note: null, at: 0 } }, 'antumi/abc', 'main', host, [])).template).toBeNull()
+  })
+
   it('reads the branch commits, what they touched, the template and the rules', async () => {
     mkdirSync(path.join(repo, '.github'))
     writeFileSync(path.join(repo, '.github', 'pull_request_template.md'), '## What\n\n## Why\n')
@@ -47,6 +55,16 @@ describe('pullRequestContext', () => {
 })
 
 describe('fixesLine', () => {
+  it('closes a GitLab issue of the same project, nested groups and all', () => {
+    const gitlab: PullRequestRepo = { host: 'gitlab', owner: 'team/sub', name: 'app', origin: 'https://git.example.com' }
+    const source = (key: string, provider = 'gitlab') => ({ provider, instance: 'work', name: 'GitLab', key, url: '' })
+    expect(fixesLine(source('team/sub/app#12'), gitlab)).toBe('Closes team/sub/app#12')
+    expect(fixesLine(source('Team/Sub/App#12'), gitlab)).toBe('Closes Team/Sub/App#12')
+    expect(fixesLine(source('team/other#12'), gitlab)).toBeNull()
+    expect(fixesLine(source('team/sub/app#12', 'github'), gitlab)).toBeNull()
+    expect(fixesLine(source('team/app#12'), host)).toBeNull()
+  })
+
   it('closes the task issue only when it is in the same repository', () => {
     const source = (key: string) => ({ provider: 'github', instance: 'default', name: 'GitHub', key, url: '' })
     expect(fixesLine(source('flyhero/antumi#12'), host)).toBe('Fixes flyhero/antumi#12')

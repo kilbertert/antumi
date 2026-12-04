@@ -55,9 +55,10 @@ export function profileFieldsEqual(a: AgentProfileFields, b: AgentProfileFields)
 }
 
 export const profileCopyDraftKey = (sourceId: string): string => `copy:${sourceId}`
+export const PROFILE_IMPORT_DRAFT_KEY = 'import'
 
-export function useAgentProfileDraft(profile: AgentProfile | null, seed: AgentProfileFields | null, template: string | undefined, agent: AgentKind, copyFrom?: string | null) {
-  const key = useRef(copyFrom ? profileCopyDraftKey(copyFrom) : profile?.id ?? `new:${template ?? seed?.name ?? 'blank'}`)
+export function useAgentProfileDraft(profile: AgentProfile | null, seed: AgentProfileFields | null, template: string | undefined, agent: AgentKind, copyFrom?: string | null, draftKey?: string) {
+  const key = useRef(draftKey ?? (copyFrom ? profileCopyDraftKey(copyFrom) : profile?.id ?? `new:${template ?? seed?.name ?? 'blank'}`))
   const baseline = useRef<AgentProfileFields>(profile ?? seed ?? { name: '', agent, capability: 'readOnly', modelProvider: usePreferences.getState().defaultProviders[agent] ?? null })
   const stored = useRef(readProfileDraft(key.current))
   const [fields, updateFields] = useState<AgentProfileFields>(() => stored.current ?? baseline.current)
@@ -79,8 +80,25 @@ export function useAgentProfileDraft(profile: AgentProfile | null, seed: AgentPr
     if (profileId) key.current = profileId
     updateFields(saved)
   }
+  // Normalizes initial defaults (such as dropping an unavailable imported model once its catalog
+  // arrives) without marking an untouched form dirty or overwriting edits the user already made.
+  const replaceBaseline = useCallback((updater: (current: AgentProfileFields) => AgentProfileFields) => {
+    const previous = current.current
+    const next = updater(previous)
+    const nextBaseline = updater(baseline.current)
+    if (profileFieldsEqual(next, previous) && profileFieldsEqual(nextBaseline, baseline.current)) return
+    const rendered = next === previous ? { ...next } : next
+    baseline.current = nextBaseline
+    current.current = rendered
+    const dirtyNow = !profileFieldsEqual(rendered, nextBaseline)
+    if (dirtyNow || stored.current !== null) {
+      setPersisted(saveProfileDraft(key.current, dirtyNow ? rendered : null))
+      stored.current = readProfileDraft(key.current)
+    }
+    updateFields(rendered)
+  }, [])
   return {
-    fields, setFields, persisted,
+    fields, setFields, replaceBaseline, persisted,
     dirty: !profileFieldsEqual(fields, baseline.current),
     commit,
     reset: () => commit(baseline.current)

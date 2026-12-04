@@ -3,12 +3,12 @@
     "name": "Antumi",
     "slug": "antumi",
     "scheme": "antumi",
-    "version": "0.1.10",
+    "version": "0.1.12",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "app.antumi.mobile",
-      "versionCode": 11,
+      "versionCode": 13,
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.USE_BIOMETRIC"

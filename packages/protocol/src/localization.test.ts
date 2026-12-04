@@ -58,4 +58,17 @@ describe('Agent presentation', () => {
     expect(agentModeText('antigravity', 'plan', 'en')?.label).toBe('Plan')
     expect(agentModeText('antigravity', 'bypass', 'en')?.label).toBe('Allow everything')
   })
+
+  it('provides localized outdated copy for every agent that checks version or protocol compatibility', () => {
+    for (const agent of ['opencode', 'kimi', 'cursor', 'pi', 'gemini', 'omp', 'trae', 'hermes', 'antigravity'] as const) {
+      const zh = agentDescriptor(agent, 'zh-CN').environment.outdated
+      const en = agentDescriptor(agent, 'en').environment.outdated
+      expect(zh?.status).toBeTruthy()
+      expect(zh?.hint).toBeTruthy()
+      expect(en?.status).toBeTruthy()
+      expect(en?.hint).toBeTruthy()
+      expect(en?.status).not.toMatch(/\p{Script=Han}/u)
+      expect(en?.hint).not.toMatch(/\p{Script=Han}/u)
+    }
+  })
 })

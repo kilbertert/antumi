@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { RpcError, createRpcClient } from './client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RpcError, connectRpc, createRpcClient } from './client'
+import { PROTOCOL_VERSION } from './rpc'
 
 describe('createRpcClient', () => {
   it('resolves results and rejects errors by request id', async () => {
@@ -53,5 +54,42 @@ describe('createRpcClient', () => {
     client.on('system.environmentChanged', ({ environment }) => seen.push(environment))
     client.receive(JSON.stringify({ jsonrpc: '2.0', method: 'system.environmentChanged', params: { environment } }))
     expect(seen).toEqual([expected])
+  })
+})
+
+// Just enough of a WebSocket for connectRpc: frames sent are kept, the test plays the core.
+class FakeSocket {
+  static opened: FakeSocket[] = []
+  onopen: (() => void) | null = null
+  onclose: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  readonly sent: string[] = []
+  constructor() { FakeSocket.opened.push(this) }
+  send(frame: string): void { this.sent.push(frame) }
+  close(): void {}
+}
+
+describe('connectRpc', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    FakeSocket.opened = []
+  })
+
+  // A client that connected to a core an update then replaced went on calling over the closed
+  // socket during its start-up, and waited on an answer that could never come.
+  it('fails calls made after the connection closed instead of waiting for ever', async () => {
+    vi.stubGlobal('WebSocket', FakeSocket)
+    const connecting = connectRpc('ws://127.0.0.1:1/')
+    const socket = FakeSocket.opened[0]!
+    socket.onopen?.()
+    const hello = JSON.parse(socket.sent[0]!)
+    socket.onmessage?.({ data: JSON.stringify({ jsonrpc: '2.0', id: hello.id, result: { protocolVersion: PROTOCOL_VERSION, serverVersion: 'test' } }) })
+    const rpc = await connecting
+
+    const inFlight = rpc.call('tasks.list', {})
+    socket.onclose?.()
+    await expect(inFlight).rejects.toThrow('connection closed')
+    await expect(rpc.call('tasks.list', {})).rejects.toThrow('connection closed')
+    expect(socket.sent).toHaveLength(2)
   })
 })

@@ -5,7 +5,7 @@ import { perform, useCore } from '../core-store'
 import { canPickFolder, pickFolder } from '../desktop-bridge'
 import { ContextMenu, MenuItem, menuPoint, type MenuPoint } from './ContextMenu'
 import { Popover } from './Popover'
-import { ChevronDownIcon, ChevronRightIcon, FolderIcon } from './icons'
+import { ChevronDownIcon, FolderIcon } from './icons'
 import { ProjectIcon } from './ProjectIcon'
 import { projectName } from '../project-names'
 import { availableProjects, useRecentProjectChoices, useProjectDescriptions } from '../project-choices'
@@ -87,8 +87,7 @@ function ProjectMenu({
   above: boolean
 }) {
   const location = useProjectLocation()
-  const [copiesOpen, setCopiesOpen] = useState(false)
-  const { sources, copies } = availableProjects(recent, selected)
+  const sources = availableProjects(recent, selected)
   const rows = (choices: readonly ProjectChoice[]) => choices.map((choice) => (
     <li key={choice.path} className="menu-row">
       <button type="button" className="menu-item" title={projectChoiceTitle(choice)} onClick={() => onAdd(choice.path)}>
@@ -106,13 +105,6 @@ function ProjectMenu({
         <>
           <div className="menu-label">{t('ProjectPicker.recent')}</div>
           <ul className="menu-list">{rows(sources)}</ul>
-          {copies.length > 0 && <>
-            <button type="button" className="menu-item project-copies-toggle" aria-expanded={copiesOpen}
-              onClick={() => setCopiesOpen(!copiesOpen)}>
-              <ChevronRightIcon /><span>{t('ProjectChoices.worktree')}</span><span className="project-copies-count">{copies.length}</span>
-            </button>
-            {copiesOpen && <ul className="menu-list">{rows(copies)}</ul>}
-          </>}
           <div className="menu-separator" />
         </>
       )}

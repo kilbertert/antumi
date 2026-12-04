@@ -2,7 +2,7 @@ import { ClaudeTokenUsage, claudeMetering, withoutCost } from '../../model-meter
 import type { FileRewind, ModelMetering } from '@antumi/protocol'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { browserToolKind, ChatPermissionMode, CONTEXT_COMPACTED, RESERVED_MCP_SERVER_NAME, takeImageMarkers, toolImagePath, type ChatCommand, type ChatDiff, type ChatImage, type ChatModel, type ChatOption, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
+import { addedPatch, browserToolKind, ChatPermissionMode, CONTEXT_COMPACTED, editPatch, RESERVED_MCP_SERVER_NAME, takeImageMarkers, toolImagePath, type ChatCommand, type ChatDiff, type ChatImage, type ChatModel, type ChatOption, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
 import { offeredCommand } from '../../agent-commands'
 import { claudeBashRules, claudeChoices, claudeGrants } from '../../approval-choices'
 import { describeBrowserTool, showBrowserInput } from '../../browser-tools'
@@ -10,7 +10,6 @@ import { keepImageBlocks, markKeptImages, stripImageBytes } from '../../image-fr
 import { AntumiRequests } from '../../antumi-requests'
 import { messageText, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatRecord, type ChatStageOptions, type StageMessage } from '../../chat-driver'
 import { ChatItems, clip, type UsageLimitHit } from '../../chat-items'
-import { addedPatch, editPatch } from '../../chat-diff'
 import { ChatQueue } from '../../chat-queue'
 import { StageState } from '../../chat-stage-state'
 import { CLAUDE_TASK_TOOLS, ClaudeTasks } from './claude-tasks'
@@ -91,6 +90,7 @@ const SystemFrame = z.looseObject({
   detail: z.string().nullish(),
   // compact_boundary: how much of the context the summary left filled.
   compact_metadata: z.looseObject({ post_tokens: z.number().optional() }).optional().catch(undefined),
+  skills: z.array(z.string()).optional().catch(undefined),
   // init: the MCP servers and how starting each went; dynamic ones came in --mcp-config, from Antumi.
   mcp_servers: z.array(z.looseObject({ name: z.string(), status: z.string().optional(), source: z.string().optional() }).catch({ name: '' })).optional().catch(undefined)
 })
@@ -265,11 +265,12 @@ function providerRows(models: readonly ChatModel[]): ModelRow[] {
 }
 
 // Names with a leading __ are the CLI's own plumbing, not for a person to type.
-function commandRows(value: unknown): ChatCommand[] {
+function commandRows(value: unknown, skillNames?: ReadonlySet<string>): ChatCommand[] {
   return (Array.isArray(value) ? value : []).flatMap((row) => {
     const parsed = CommandRow.safeParse(row)
     if (!parsed.success || parsed.data.name.startsWith('__')) return []
-    return [offeredCommand(parsed.data.name, parsed.data.description, parsed.data.argumentHint)]
+    const command = offeredCommand(parsed.data.name, parsed.data.description, parsed.data.argumentHint)
+    return [skillNames?.has(command.name) ? { ...command, kind: 'skill' } : command]
   })
 }
 
@@ -454,6 +455,7 @@ export class ClaudeStream implements ChatDriver {
   // What the stage runs: the CLI's model catalog, the model it reports, and its context window.
   private catalog: ModelRow[] = []
   private commands: ChatCommand[] = []
+  private skillNames = new Set<string>()
   private reportedModel: string | null = null
   private contextWindow: number | null = null
   private permissionMode: string | null = null
@@ -681,7 +683,7 @@ export class ClaudeStream implements ChatDriver {
         const { subtype, session_id, model, permissionMode, mcp_servers } = system.data
         if (subtype === 'init') {
           const unreachable = unreachableMcp(mcp_servers)
-          return { type: 'system', subtype, session_id, model, permissionMode, ...(unreachable.length ? { mcp_servers: unreachable } : {}) }
+          return { type: 'system', subtype, session_id, model, permissionMode, ...(system.data.skills ? { skills: system.data.skills } : {}), ...(unreachable.length ? { mcp_servers: unreachable } : {}) }
         }
         if (subtype === 'task_started' || subtype === 'task_notification') {
           const task = TaskFrame.safeParse(frame)
@@ -916,6 +918,10 @@ export class ClaudeStream implements ChatDriver {
     const system = SystemFrame.safeParse(frame)
     if (!system.success) return
     const { subtype, session_id, model, permissionMode, detail, compact_metadata, mcp_servers } = system.data
+    if (subtype === 'init' && system.data.skills) {
+      this.skillNames = new Set(system.data.skills)
+      this.commands = commandRows(this.commands, this.skillNames)
+    }
     if (subtype === 'init' && session_id) this.sessionId = session_id
     if (subtype === 'init') unreachableMcp(mcp_servers).forEach((server) => this.items.mcpUnreachable(server.name, at))
     if (subtype === 'init' && model) {
@@ -944,7 +950,7 @@ export class ClaudeStream implements ChatDriver {
       this.state.set({ context: left === undefined ? null : { used: left, window: this.contextWindow ?? this.guessedWindow() } })
     }
     const changed = CommandsChanged.safeParse(frame)
-    if (changed.success) this.commands = commandRows(changed.data.commands)
+    if (changed.success) this.commands = commandRows(changed.data.commands, this.skillNames)
   }
 
   private stream(frame: unknown, at: number): void {
@@ -1379,7 +1385,7 @@ export class ClaudeStream implements ChatDriver {
     const init = InitResponse.safeParse(response)
     if (!init.success) return
     this.catalog = this.options.providerModels ? providerRows(this.options.providerModels) : modelRows(init.data.models)
-    this.commands = commandRows(init.data.commands)
+    this.commands = commandRows(init.data.commands, this.skillNames)
     const mode = init.data.current_permission_mode
     if (mode) this.permissionMode = PERMISSION_MODES[mode] ?? mode
   }

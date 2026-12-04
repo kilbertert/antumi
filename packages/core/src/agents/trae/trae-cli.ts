@@ -7,6 +7,7 @@ import { launchFile } from '@antumi/protocol/node'
 import { findOnPath, parseVersion } from '../../environment-check'
 import { probeChatCatalog } from '../../chat-catalog'
 import { Rejection } from '../../rejection'
+import { checkCliVersion } from '../cli-version-check'
 import type { AgentDetection, AgentLaunch, QuickCommand } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
 import { traeDialect } from './trae-dialect'
@@ -51,7 +52,8 @@ export async function detectTrae(pathEnv: string, platform: NodeJS.Platform): Pr
 export async function requireTrae(): Promise<string> {
   const command = await findOnPath('traecli', process.env.PATH ?? '', process.platform)
   if (!command) throw new Rejection('trae-cli-missing', '未找到 TRAE CLI，请安装后重新检测')
-  if (!traeCompatible(await traeVersion(command))) throw new Rejection('trae-upgrade-required', '请升级到 TRAE CLI 2.0（0.217.0 以上）')
+  const version = await traeVersion(command)
+  checkCliVersion(command, version, traeCompatible(version), new Rejection('trae-upgrade-required', '请升级到 TRAE CLI 2.0（0.217.0 以上）'))
   return command
 }
 

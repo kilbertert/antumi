@@ -1,4 +1,4 @@
-import { agentDescriptor, type AgentKind, type Conversation, type Task } from '@antumi/protocol'
+import { agentDescriptor, agentModeText, type AgentKind, type ChatPermissionMode, type Conversation, type Task } from '@antumi/protocol'
 import { locale, strings } from './i18n'
 
 export function agentName(agent: AgentKind): string {
@@ -6,8 +6,15 @@ export function agentName(agent: AgentKind): string {
 }
 
 export function modeName(agent: AgentKind, mode: string): string {
-  const known = agentDescriptor(agent, locale === 'zh' ? 'zh-CN' : 'en').modes
-  return Object.entries(known).find(([name]) => name === mode)?.[1]?.label ?? mode
+  return agentModeText(agent, mode, locale === 'zh' ? 'zh-CN' : 'en')?.label ?? mode
+}
+
+export function modeDescription(agent: AgentKind, mode: string): string | null {
+  return agentModeText(agent, mode, locale === 'zh' ? 'zh-CN' : 'en')?.description ?? null
+}
+
+export function globalPermissionModeName(mode: ChatPermissionMode): string {
+  return strings.permissionModeNames[mode]
 }
 
 // A path the agent named, shown from the conversation's project rather than from the root;

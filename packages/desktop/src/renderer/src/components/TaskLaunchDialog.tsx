@@ -76,10 +76,10 @@ function LaunchForm({ task, onSquad }: { task: Task; onSquad(): void }) {
     return () => element?.close()
   }, [])
 
-  const activeBackend = useAgentBackend(agent)
+  const activeBackend = useAgentBackend(agent, Boolean(provider))
   const choice = agent ? choices[agent] ?? {} : {}
   const { model, modelId, effort } = resolveModel(catalog, choice)
-  const offered = agent ? startModes(agent, model, activeBackend) : []
+  const offered = agent ? startModes(agent, model, activeBackend, Boolean(provider)) : []
   const requestedMode = (agent ? modes[agent] : undefined) ?? 'plan'
   const mode = supported && offered.includes(requestedMode) && !checkStartMode(dependencies, requestedMode) ? requestedMode : 'plan'
   const options = agent ? modeOptions(agent, ['plan', ...offered.filter((each) => each !== 'plan')]) : []

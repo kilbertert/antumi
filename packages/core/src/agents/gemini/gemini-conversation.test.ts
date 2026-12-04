@@ -11,7 +11,7 @@ import { fakeChatDaemon } from '../../fake-chat-agent'
 import { ProjectRegistry } from '../../project-registry'
 import { TaskStore } from '../../task-store'
 
-vi.mock('./gemini-cli', () => ({ requireGemini: async () => '/fake/gemini', geminiCatalog: async () => null, geminiSignedIn: async () => true, geminiHome: () => '/unused', geminiAuthType: async () => 'gemini-api-key', detectGemini: async () => null, geminiInstallation: () => null }))
+vi.mock('./gemini-cli', () => ({ requireGemini: async () => '/fake/gemini', geminiAuthEnv: async () => ({ GEMINI_API_KEY: 'fixture-key' }), geminiCatalog: async () => null, geminiSignedIn: async () => true, geminiHome: () => '/unused', geminiAuthType: async () => 'gemini-api-key', detectGemini: async () => null, geminiInstallation: () => null }))
 const Frame = z.looseObject({ id: z.union([z.number(), z.string()]).optional(), method: z.string().optional(), params: z.unknown().optional() })
 const modes = { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }, { id: 'autoEdit', name: 'Auto Edit' }, { id: 'plan', name: 'Plan' }, { id: 'yolo', name: 'YOLO' }] }
 let root: string
@@ -78,6 +78,7 @@ it('keeps the live Gemini session for consecutive turns, and hands history to a 
   await service.send(created.id, 'First question'); await settle()
   await service.send(created.id, 'Second question'); await settle()
   expect(daemon.spawns).toHaveLength(1)
+  expect(daemon.spawns[0]).toMatchObject({ env: { GEMINI_API_KEY: 'fixture-key' } })
   await service.stop(created.id)
   await service.continue(created.id); await settle()
   expect(opening('pipe-2').map((frame) => frame.method)).toEqual(['session/new'])

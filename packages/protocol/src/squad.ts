@@ -47,8 +47,9 @@ export function agentSupportsReadOnly(agent: AgentKind): boolean {
   return agentDescriptor(agent).capabilities.readOnly !== false
 }
 
-export function agentSupportsPlan(agent: AgentKind, backend?: string | null): boolean {
+export function agentSupportsSquadPlanning(agent: AgentKind, backend?: string | null): boolean {
   const descriptor = agentDescriptor(agent)
+  if (descriptor.capabilities.squadPlanning === false) return false
   const modes = backend && descriptor.backendModes?.[backend] ? descriptor.backendModes[backend] : Object.keys(descriptor.modes)
   return modes.includes('plan')
 }

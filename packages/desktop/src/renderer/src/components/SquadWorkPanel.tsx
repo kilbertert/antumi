@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { ChatPermissionMode, squadModes, type SquadRun, type SquadWork } from '@antumi/protocol'
 import { perform, useCore } from '../core-store'
 import { rememberSquadMode, squadModeLabel } from '../squads'
-import { clockText, memberProgress, orderedWorks, workHeadline, type MemberProgress, type MemberState } from '../squad-progress'
+import { clockText, memberProgress, membersOffMode, orderedWorks, workHeadline, type MemberProgress, type MemberState } from '../squad-progress'
 import { durationText } from '../stat-format'
 import { useNow } from '../usage-format'
 import { ChatMarkdown } from './ChatMarkdown'
@@ -121,6 +121,7 @@ function RunSection({ run, current, now, onConversation }: { run: SquadRun; curr
   const [showAll, setShowAll] = useState(false)
   const live = current && (run.state === 'running' || run.state === 'paused')
   const members = memberProgress(run, conversations)
+  const offMode = live ? membersOffMode(run, conversations) : []
   const { open, ended } = orderedWorks(run.works)
   const shown = showAll ? ended : ended.slice(0, RECENT_ENDED)
   const working = members.filter((member) => member.state === 'running' || member.state === 'starting' || member.state === 'awaiting').length
@@ -135,6 +136,7 @@ function RunSection({ run, current, now, onConversation }: { run: SquadRun; curr
         {live && switchable && <RunMode run={run} />}
         {live && <button type="button" className="button ghost" onClick={() => void perform((rpc) => rpc.call('squads.control', { id: run.id, action: run.state === 'paused' ? 'resume' : 'stop' }))}>{run.state === 'paused' ? t('SquadWorkPanel.resumeSquad') : t('SquadWorkPanel.stopSquad')}</button>}
       </header>
+      {offMode.map(({ member, mode }) => <p key={member.id} className="squad-run-note muted">{t('SquadWorkPanel.memberKeepsMode', { value1: member.name, value2: squadModeLabel(mode) })}</p>)}
       {current && (
         <ul className="squad-members" aria-label={t('DiscussionDraft.members')}>
           {members.map((progress) => <MemberRow key={progress.member.id} progress={progress} now={now} onConversation={onConversation} />)}

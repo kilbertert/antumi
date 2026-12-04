@@ -1,8 +1,8 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import type { ChangedFile } from '@antumi/protocol'
-import { ChangedFiles } from './Inspector'
+import type { ChangedFile, FolderChanges, RepoChanges } from '@antumi/protocol'
+import { ChangedFiles, fetchFolderChanges, fetchTaskChanges } from './Inspector'
 
 const preference = vi.hoisted(() => ({ view: 'list' as 'list' | 'tree' }))
 vi.mock('../preferences', () => ({ usePreferences: (select: (state: { changedFilesView: 'list' | 'tree' }) => unknown) => select({ changedFilesView: preference.view }), setPreference: () => {} }))
@@ -35,5 +35,25 @@ describe('changed files', () => {
     } finally {
       preference.view = 'list'
     }
+  })
+
+  it('coalesces same-tick change reads per connection and reads fresh on the next tick', async () => {
+    const folderResult: FolderChanges[] = [{ path: '/repo', branch: 'main', head: '1234567', commits: [], files: [] }]
+    const repoResult: RepoChanges[] = [{ path: '/repo', branch: 'main', base: '1234567', commits: [], files: [] }]
+    const folderCall = vi.fn(async () => folderResult)
+    const taskCall = vi.fn(async () => repoResult)
+    const folderRpc = { call: folderCall }
+    const taskRpc = { call: taskCall }
+
+    const [a, b] = await Promise.all([fetchFolderChanges(folderRpc, 'c1'), fetchFolderChanges(folderRpc, 'c1')])
+    expect(a).toBe(folderResult)
+    expect(b).toBe(folderResult)
+    expect(folderCall).toHaveBeenCalledTimes(1)
+
+    await fetchFolderChanges(folderRpc, 'c1')
+    expect(folderCall).toHaveBeenCalledTimes(2)
+
+    await Promise.all([fetchTaskChanges(taskRpc, 't1'), fetchTaskChanges(taskRpc, 't1')])
+    expect(taskCall).toHaveBeenCalledTimes(1)
   })
 })

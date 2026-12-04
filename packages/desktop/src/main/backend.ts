@@ -5,6 +5,7 @@ import { app } from 'electron'
 import {
   antumiPaths,
   backendToStart,
+  coreGone,
   daemonToStart,
   runningCore,
   stopBackendForInstall as stopBackendForInstallAt,
@@ -20,8 +21,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 export type { BackendStop, InstallBlocker }
 
 // The rules themselves are in backend-lifecycle, which a backend inside WSL runs too.
-export function stopBackendForInstall(): Promise<BackendStop> {
-  return stopBackendForInstallAt(app.getVersion())
+export function stopBackendForInstall(confirmed?: readonly string[]): Promise<BackendStop> {
+  return serialized(() => stopBackendForInstallAt(app.getVersion(), undefined, confirmed))
 }
 
 async function launch(names: ('daemon' | 'core')[]): Promise<void> {
@@ -51,9 +52,10 @@ async function launch(names: ('daemon' | 'core')[]): Promise<void> {
 
 // One at a time: a check that overlapped a start could launch a second daemon beside it.
 let backendWork: Promise<void> = Promise.resolve()
-function serialized(work: () => Promise<void>): Promise<void> {
-  backendWork = backendWork.then(work, work)
-  return backendWork
+function serialized<T>(work: () => Promise<T>): Promise<T> {
+  const result = backendWork.then(work)
+  backendWork = result.then(() => {}, () => {})
+  return result
 }
 
 // Starts daemon and core from the app's bundled copies when none serve this home yet, or when
@@ -76,6 +78,15 @@ export function ensureBackend(): Promise<void> {
     }
     console.error(`[antumi] core did not come up; see ${join(antumiPaths().home, 'logs', 'core.log')}`)
   })
+}
+
+// A core that went away while the app runs (killed outright, it leaves core.json behind) is
+// otherwise started again only at the next launch, and until then every window retries its port.
+// Brought back as at launch, once it is shown to be gone.
+export async function restoreCore(): Promise<void> {
+  if (!app.isPackaged || !(await coreGone())) return
+  console.error('[antumi] core is gone; starting it again')
+  await ensureBackend()
 }
 
 // A daemon an update left running still runs from the old bundle, which a macOS update renamed

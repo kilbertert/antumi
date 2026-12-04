@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { CallTargets, ChatView, Delivery, Session } from '../session/session';
-import { AgentCommand, ChatDiff, ChatImage, ChatItem, ChatModel, QuestionEntry, QuestionOption, Queued, ShownOptions, StageState, Todo, ToolCall, chatItemKey, latestState, openRequest,
+import { ChatDiff, ChatImage, ChatItem, ChatModel, QuestionEntry, QuestionOption, Queued, ShownOptions, StageState, Todo, ToolCall, chatItemKey, latestState, openRequest,
   shownOptions } from '../model/chat';
 import { ChatRow, chatRows } from '../model/chat-rows';
 import { RowSource } from '../common/RowSource';
@@ -11,6 +11,7 @@ import { BackgroundWork, LIMIT_SOON_MS, backgroundCount, backgroundLabel, backgr
   limitText, ranFor } from '../model/background';
 import { TodoEntry, TodoGroup, TodoView, checklistDone, checklistOpen, currentStep, doneTodoCount, openTodoCount, todoGroupDone, todoView } from '../model/todos';
 import { Conversation, agentName, conversationWorking, handOffable, isCommandRequest, relativePath, where } from '../model/conversation';
+import { ComposerPickList } from '../common/ComposerPickList';
 import { sessionFor } from '../common/SessionPage';
 import { MarkdownView } from '../common/MarkdownView';
 import { ChatImageView } from '../common/ChatImageView';
@@ -26,7 +27,7 @@ import { AgentAvatar, TypeSize } from '../common/Ui';
 import { MOTION_KEY, arrival, dockIn } from '../common/Motion';
 import { barGlass } from '../common/Glass';
 import { withAlpha } from '../model/backdrops';
-import { Placed, Suggestion, SavedCommand, Trigger, agentPicks, expandPrompt, expandSaved, filePicks, placePick, rankPicks, savedCommands, squadPicks, triggerAt } from '../model/mentions';
+import { Suggestion, SavedCommand, Trigger, agentPicks, commandPicks, expandSaved, filePicks, placeSuggestion, rankPicks, savedCommands, squadPicks, triggerAt } from '../model/mentions';
 
 interface ProviderOption {
   id: string | null;
@@ -245,6 +246,8 @@ struct ChatPage {
   }
 
   aboutToDisappear(): void {
+    ++this.lookFor;
+    if (this.lookTimer >= 0) clearTimeout(this.lookTimer);
     if (this.readyTimer >= 0) clearTimeout(this.readyTimer);
     if (this.clock >= 0) clearInterval(this.clock);
     if (this.unsubscribe !== null) this.unsubscribe();
@@ -379,11 +382,9 @@ struct ChatPage {
     if (key === this.suggestionsFor) return;
     this.suggestionsFor = key;
     if (this.lookTimer >= 0) clearTimeout(this.lookTimer);
-    if (trigger === null) {
-      this.suggestions = [];
-      return;
-    }
     const asked = ++this.lookFor;
+    this.suggestions = [];
+    if (trigger === null || trigger.query.length > 200) return;
     // Long enough that a word typed at speed asks once.
     this.lookTimer = setTimeout(() => {
       this.lookTimer = -1;
@@ -399,27 +400,7 @@ struct ChatPage {
     const session = this.live();
     if (trigger.kind === 'command') {
       if (this.saved === null) this.saved = savedCommands(await session.savedCommands(), conversation.projectPaths);
-      const mine: Suggestion[] = this.saved.map((command: SavedCommand): Suggestion => {
-        const takes = command.prompt.indexOf('$ARGUMENTS') >= 0;
-        const first = command.prompt.split('\n')[0];
-        const suggestion: Suggestion = {
-          kind: 'saved', name: command.name, detail: command.description.length > 0 ? command.description : first,
-          text: takes ? `/${command.name}` : expandPrompt(command.prompt, ''), takesArguments: takes
-        };
-        return suggestion;
-      });
-      const stage = this.stage();
-      const offered: AgentCommand[] = stage !== null ? stage.commands : [];
-      const agents: Suggestion[] = offered.map((command: AgentCommand): Suggestion => {
-        const suggestion: Suggestion = {
-          kind: command.skill ? 'skill' : 'command', name: command.name, detail: command.description, text: `/${command.name}`,
-          takesArguments: command.skill || command.argumentHint !== null
-        };
-        return suggestion;
-      });
-      const skills = agents.filter((pick: Suggestion) => pick.kind === 'skill');
-      const own = agents.filter((pick: Suggestion) => pick.kind !== 'skill');
-      return rankPicks(mine.concat(own, skills), trigger.query);
+      return commandPicks(trigger, this.stage()?.commands ?? [], this.saved);
     }
     if (this.targets === null) this.targets = await session.callTargets(this.conversationId);
     const called = rankPicks(agentPicks(this.targets.agents).concat(squadPicks(this.targets.squads)), trigger.query);
@@ -431,10 +412,8 @@ struct ChatPage {
     const trigger = this.trigger();
     if (trigger === null) return;
     tap();
-    // The user's own command with arguments, or an agent's that takes some, waits for them; one
-    // with none expands, or goes as typed when sent.
-    const command = pick.takesArguments || pick.kind !== 'saved' ? `${pick.text} ` : pick.text;
-    const placed: Placed = trigger.kind === 'command' ? { text: command, caret: command.length } : placePick(this.draft, trigger, pick.text);
+    const placed = placeSuggestion(this.draft, trigger, pick);
+    ++this.lookFor;
     this.draft = placed.text;
     this.caret = placed.caret;
     this.suggestions = [];
@@ -479,9 +458,17 @@ struct ChatPage {
     const session = this.live();
     const question = item.question;
     if (session === null || question === null) return;
+    const answers = new Map<string, string[]>(this.picks());
+    for (const entry of question.questions) {
+      const field = entry.freeTextField;
+      if (field === null) continue;
+      const text = this.typed(entry).trim();
+      if (text.length > 0) answers.set(field, [text]);
+      else answers.delete(field);
+    }
     this.busy = 'answers';
-    await session.respond(this.conversationId, question.requestId, 'allow', null, null, this.picks());
-    this.picked = new Map<string, string[]>();
+    const accepted = await session.respond(this.conversationId, question.requestId, 'allow', null, null, answers);
+    if (accepted && this.pickedFor === question.requestId) this.picked = new Map<string, string[]>();
     this.busy = '';
   }
 
@@ -527,7 +514,10 @@ struct ChatPage {
     this.pickedFor = this.requestId();
     const now = next.get(entry.id) ?? [];
     if (entry.multiSelect) next.set(entry.id, now.indexOf(value) >= 0 ? now.filter((each: string) => each !== value) : now.concat([value]));
-    else next.set(entry.id, [value]);
+    else {
+      next.set(entry.id, [value]);
+      if (entry.freeTextField !== null) next.delete(entry.freeTextField);
+    }
     this.picked = next;
   }
 
@@ -536,10 +526,28 @@ struct ChatPage {
     return now.indexOf(option.id ?? option.label) >= 0;
   }
 
+  private typed(entry: QuestionEntry): string {
+    if (entry.freeTextField === null) return '';
+    const values = this.picks().get(entry.freeTextField) ?? [];
+    return values[0] ?? '';
+  }
+
+  private writeAnswer(entry: QuestionEntry, text: string): void {
+    const field = entry.freeTextField;
+    if (field === null) return;
+    const next = new Map<string, string[]>(this.picks());
+    this.pickedFor = this.requestId();
+    if (text.length > 0) next.set(field, [text]);
+    else next.delete(field);
+    if (text.trim().length > 0 && !entry.multiSelect && field !== entry.id) next.delete(entry.id);
+    this.picked = next;
+  }
+
   private complete(item: ChatItem): boolean {
     const question = item.question;
     if (question === null) return false;
-    return question.questions.every((entry: QuestionEntry) => (this.picks().get(entry.id) ?? []).length > 0);
+    return question.questions.every((entry: QuestionEntry) => this.typed(entry).trim().length > 0
+      || (entry.freeTextField !== entry.id && (this.picks().get(entry.id) ?? []).length > 0));
   }
 
   private subtitle(): string {
@@ -1426,6 +1434,18 @@ struct ChatPage {
                   if (this.operate()) this.toggle(entry, option);
                 })
               }, (option: QuestionOption) => `${entry.id}:${option.id ?? option.label}:${this.chosen(entry, option)}`)
+              if (entry.freeTextField !== null) {
+                TextInput({ text: this.typed(entry), placeholder: $r('app.string.write_own_answer') })
+                  .width('100%')
+                  .fontSize(TypeSize.body)
+                  .fontColor(this.colors.text)
+                  .placeholderColor(this.colors.textMuted)
+                  .backgroundColor(this.colors.raised)
+                  .borderRadius(Radius.md)
+                  .maxLength(2000)
+                  .enabled(this.operate() && this.busy.length === 0)
+                  .onChange((value: string) => this.writeAnswer(entry, value))
+              }
             }
           }, (entry: QuestionEntry) => `${this.request()!.question!.requestId}:${entry.id}`)
         }
@@ -1721,71 +1741,6 @@ struct ChatPage {
     .align(Alignment.Top)
   }
 
-  // What the @word or /word offers, above the input: a tap puts it in.
-  @Builder
-  PickList() {
-    List({ space: 0 }) {
-      ForEach(this.suggestions, (pick: Suggestion) => {
-        ListItem() {
-          Row({ space: Space.sm }) {
-            SymbolGlyph(this.pickIcon(pick.kind))
-              .fontSize(16)
-              .fontColor([pick.kind === 'agent' || pick.kind === 'squad' ? this.colors.accent : this.colors.textMuted])
-            Column({ space: 1 }) {
-              Text(pick.kind === 'command' || pick.kind === 'skill' || pick.kind === 'saved' ? `/${pick.name}` : pick.name)
-                .fontSize(14)
-                .fontFamily(pick.kind === 'file' || pick.kind === 'directory' ? 'monospace' : undefined)
-                .fontColor(this.colors.text)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (pick.detail.length > 0) {
-                Text(pick.detail)
-                  .fontSize(12)
-                  .fontColor(this.colors.textMuted)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-            if (pick.kind === 'saved' || pick.kind === 'skill' || pick.kind === 'agent' || pick.kind === 'squad') {
-              Text(this.pickTag(pick.kind))
-                .fontSize(11)
-                .fontColor(this.colors.text3)
-            }
-          }
-          .width('100%')
-          .padding({ left: Space.sm, right: Space.sm, top: 6, bottom: 6 })
-          .accessibilityGroup(true)
-          .onClick(() => this.choose(pick))
-        }
-      }, (pick: Suggestion) => `${pick.kind}:${pick.name}:${pick.detail}`)
-    }
-    .width('100%')
-    .constraintSize({ maxHeight: 220 })
-    .scrollBar(BarState.Off)
-    .borderRadius(Radius.md)
-    .backgroundColor(withAlpha(this.colors.raised, 0.6))
-    .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
-    .transition(dockIn())
-  }
-
-  private pickIcon(kind: string): Resource {
-    if (kind === 'directory') return $r('sys.symbol.folder');
-    if (kind === 'file') return $r('sys.symbol.doc_plaintext');
-    if (kind === 'agent') return $r('sys.symbol.person');
-    if (kind === 'squad') return $r('sys.symbol.person_2');
-    if (kind === 'saved') return $r('sys.symbol.star');
-    return $r('sys.symbol.chevron_right');
-  }
-
-  private pickTag(kind: string): string {
-    if (kind === 'saved') return say('pick_saved');
-    if (kind === 'skill') return say('pick_skill');
-    if (kind === 'agent') return say('pick_agent');
-    return say('pick_squad');
-  }
-
   @Builder
   Composer() {
     Column({ space: Space.sm }) {
@@ -1869,7 +1824,7 @@ struct ChatPage {
         .width('100%')
       }
       if (this.suggestions.length > 0 && this.trigger() !== null) {
-        this.PickList()
+        ComposerPickList({ suggestions: this.suggestions, onChoose: (pick: Suggestion) => this.choose(pick) })
       }
       TextArea({ text: this.draft, placeholder: this.canInsert() ? $r('app.string.insert_placeholder') : this.turnRunning() ? $r('app.string.queue_placeholder') : $r('app.string.message_placeholder'), controller: this.inputController })
         .fontSize(TypeSize.body)
@@ -1887,8 +1842,7 @@ struct ChatPage {
           this.lookUp();
         })
         .onTextSelectionChange((start: number, end: number) => {
-          if (start !== end) return;
-          this.caret = end;
+          this.caret = start === end ? end : -1;
           this.lookUp();
         })
       Row({ space: Space.sm }) {

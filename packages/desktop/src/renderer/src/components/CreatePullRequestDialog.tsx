@@ -80,6 +80,11 @@ export function CreatePullRequestDialog({ task, close }: { task: Task; close: ()
   const enabled = !busy && creatable.length > 0 && (sections ?? []).every(({ eligibility, draft, branches }) =>
     (eligibility.blocker !== null && eligibility.blocker !== 'base-missing') || (!draft.drafting && branches?.includes(draft.base)))
 
+  // Named for the host once the check says: every repo on GitLab makes them merge requests.
+  const hosts = new Set((sections ?? []).flatMap(({ eligibility }) => (eligibility.repo ? [eligibility.repo.host] : [])))
+  const createLabel = hosts.size === 1 && hosts.has('gitlab') ? t('PullRequest.createMr') : t('PullRequest.create')
+  const gitlab = rpc?.features.includes('pull-requests-gitlab') ?? false
+
   const create = async () => {
     setBusy(true)
     let created = 0
@@ -97,7 +102,7 @@ export function CreatePullRequestDialog({ task, close }: { task: Task; close: ()
 
   return <dialog ref={dialog} className="modal branch-dialog git-dialog pr-dialog" onCancel={(event) => { event.preventDefault(); if (!busy) close() }}>
     <form className="modal-body" onSubmit={(event) => { event.preventDefault(); if (enabled) void create() }}>
-      <h2>{t('PullRequest.create')}</h2>
+      <h2>{createLabel}</h2>
       <p className="muted">{task.title}</p>
       {sections === null ? <p className="muted">{t('PullRequest.checking')}</p> : sections.map(({ eligibility, draft, branches, branchesFailed }) => {
         const blocked = eligibility.blocker !== null && eligibility.blocker !== 'base-missing'
@@ -105,12 +110,12 @@ export function CreatePullRequestDialog({ task, close }: { task: Task; close: ()
           <section key={eligibility.repoPath} className="pr-section">
             {sections.length > 1 && <h3>{projectName(eligibility.repoPath)}</h3>}
             {eligibility.blocker === 'existing-pr' && eligibility.existing ? (
-              <p className="pr-note">{pullRequestBlockerText(eligibility)}{' '}<button type="button" className="link-button" onClick={() => eligibility.existing && openPullRequest(eligibility.existing)}>{t('PullRequest.viewNumber', { number: eligibility.existing.number })}</button></p>
+              <p className="pr-note">{pullRequestBlockerText(eligibility, { gitlab })}{' '}<button type="button" className="link-button" onClick={() => eligibility.existing && openPullRequest(eligibility.existing)}>{eligibility.existing.repo.host === 'gitlab' ? t('PullRequest.viewNumberMr', { number: eligibility.existing.number }) : t('PullRequest.viewNumber', { number: eligibility.existing.number })}</button></p>
             ) : blocked ? (
-              <p className="pr-note" role="alert">{pullRequestBlockerText(eligibility)}</p>
+              <p className="pr-note" role="alert">{pullRequestBlockerText(eligibility, { gitlab })}</p>
             ) : (
               <>
-                {eligibility.blocker === 'base-missing' && <p className="pr-note">{pullRequestBlockerText(eligibility)}</p>}
+                {eligibility.blocker === 'base-missing' && <p className="pr-note">{pullRequestBlockerText(eligibility, { gitlab })}</p>}
                 <div className="pr-route">
                   <span className="mono">{eligibility.headBranch}</span>
                   <span className="muted" aria-hidden="true">→</span>
@@ -142,7 +147,7 @@ export function CreatePullRequestDialog({ task, close }: { task: Task; close: ()
       <div className="branch-commit-buttons">
         <label className="pr-draft-toggle"><input type="checkbox" checked={draftPr} onChange={(event) => setDraftPr(event.target.checked)} />{t('PullRequest.draftPr')}</label>
         <button type="button" className="button" disabled={busy} onClick={close}>{t('ChatCommandSettings.cancel')}</button>
-        <button type="submit" className="button primary" disabled={!enabled}>{busy ? t('PullRequest.creating') : t('PullRequest.create')}</button>
+        <button type="submit" className="button primary" disabled={!enabled}>{busy ? t('PullRequest.creating') : createLabel}</button>
       </div>
     </form>
   </dialog>

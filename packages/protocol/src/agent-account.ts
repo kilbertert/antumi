@@ -27,9 +27,26 @@ export const AgentAccount = z.object({
   edition: z.string().max(40).nullable().optional(),
   // For an agent whose sign-in has more than one site (its descriptor's accountSites): the one this
   // account signed in at. Older cores leave it out.
-  site: z.string().max(20).nullable().optional()
+  site: z.string().max(20).nullable().optional(),
+  // For an agent that reads the credits of an account with a token the user gave it (WorkBuddy's): whether it holds one,
+  // and whether it claims the day's check-in by itself. Never the token. Older cores leave both out.
+  credits: z.boolean().optional(),
+  // Where the token came from: a sign-in in the browser (renewed by Antumi), or one the user gave.
+  creditsFrom: z.enum(['browser', 'token']).optional(),
+  // Of a browser sign-in: 'ended' when WorkBuddy says it is gone (sign in again), else why its last renewal failed. Absent when well.
+  loginNote: z.string().max(300).optional(),
+  checkin: z.boolean().optional()
 })
 export type AgentAccount = z.infer<typeof AgentAccount>
+
+// What the user gives such an account: the token its service signed them in with, and the id that names them to it. Never
+// sent back.
+export const AccountCredits = z.object({ token: z.string().trim().min(1).max(8000), userId: z.string().trim().min(1).max(200) })
+export type AccountCredits = z.infer<typeof AccountCredits>
+
+// Where an account's browser sign-in stands: none begun, waiting for the user to finish in the browser, done, or failed (error says why).
+export const BrowserSignInState = z.object({ state: z.enum(['none', 'waiting', 'done', 'failed']), error: z.string().nullable() })
+export type BrowserSignInState = z.infer<typeof BrowserSignInState>
 
 // What an account that signs in with an API key is given: the key, never sent back, and the
 // edition of the service it is for, one its descriptor's accountKeys names.

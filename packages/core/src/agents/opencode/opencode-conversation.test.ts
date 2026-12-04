@@ -119,6 +119,17 @@ it('starts OpenCode with the agents Antumi adds and its MCP server, reporting on
   expect(config.mcp.servers.antumi).toMatchObject({ codemode: false, command: expect.arrayContaining(['--ready-on-list']) })
 })
 
+it('names Antumi\'s tools in its start note as OpenCode lists them, server name first', async () => {
+  service.setDelegationAvailable(() => true)
+  const created = await service.create('opencode', [])
+  await service.send(created.id, 'who can help?'); await settle()
+  const note = kept.get('ses_1')![0]!.text
+  for (const tool of ['antumi_agent_list', 'antumi_agent_dispatch', 'antumi_agent_status', 'antumi_team_list', 'antumi_team_dispatch']) {
+    expect(note).toContain(`antumi_${tool}`)
+    expect(note).not.toMatch(new RegExp(`(?<!antumi_)${tool}`))
+  }
+})
+
 it('forks its session whole from the latest turn, which then holds all the fork shows', async () => {
   const source = await twoTurns()
   const last = turns(source).at(-1)!

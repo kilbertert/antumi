@@ -95,7 +95,7 @@ Antigravity 在浏览器中授权 Google 账号，终端显示进度。可分别
 - 一个华为开发者账号，在 [华为开发者联盟](https://developer.huawei.com/consumer/cn/) 用手机号注册，建议完成实名认证（签名的有效期更长）；
 - 一台电脑和一根能传数据的线。
 
-1. 在 [鸿蒙版的版本](https://github.com/flyhero/antumi/releases?q=harmony-v&expanded=true) 里下载 `Antumi-…-harmony-unsigned.hap`。
+1. 在 [鸿蒙版的版本](https://github.com/flyhero/antumi/releases?q=tag:harmony-v0&expanded=true) 里下载 `Antumi-…-harmony-unsigned.hap`。
 2. 手机上 **设置 → 关于本机**，连续点版本号，打开开发者模式；再到 **设置 → 系统 → 开发者选项** 打开 **USB 调试**。用数据线连上电脑，手机问是否允许调试时点允许。
 3. 签名并安装，二选一：
    - **小白调试助手**（[第三方](https://github.com/likuai2010/auto-installer)，免费）：登录华为账号，连上手机，选中下载的 HAP，它会签名并安装。最省事，但它不开源，要在里面登录华为账号，是否信任请自己判断。

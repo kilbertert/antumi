@@ -109,6 +109,7 @@ export interface ModelProvider {
   anthropic: boolean
   openaiChat: boolean
   openaiResponses: boolean
+  gemini: boolean
   hasKey: boolean
 }
 
@@ -125,6 +126,7 @@ export function parseProvider(value: JsonValue | undefined): ModelProvider | nul
     anthropic: recordOrNull(record['anthropic']) !== null,
     openaiChat: openai !== null && textOrNull(openai['chatUrl']) !== null,
     openaiResponses: openai !== null && textOrNull(openai['responsesUrl']) !== null,
+    gemini: recordOrNull(record['gemini']) !== null,
     hasKey: flagOf(record['hasKey'])
   }
 }
@@ -136,7 +138,8 @@ const AGENT_WIRES: Record<string, string[]> = {
   opencode: ['openai-chat', 'openai-responses', 'anthropic'],
   pi: ['openai-chat', 'openai-responses', 'anthropic'],
   dsh: ['openai-chat', 'openai-responses', 'anthropic'],
-  zcode: ['anthropic', 'openai-chat', 'openai-responses']
+  zcode: ['anthropic', 'openai-chat', 'openai-responses'],
+  antigravity: ['gemini']
 }
 
 export function agentTakesProviders(agent: string): boolean {
@@ -150,6 +153,7 @@ export function providerServes(provider: ModelProvider, agent: string): boolean 
     if (wire === 'anthropic' && provider.anthropic) return true
     if (wire === 'openai-chat' && provider.openaiChat) return true
     if (wire === 'openai-responses' && provider.openaiResponses) return true
+    if (wire === 'gemini' && provider.gemini) return true
   }
   return false
 }

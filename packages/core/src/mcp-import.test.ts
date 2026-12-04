@@ -1,10 +1,11 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CredentialStore } from './credential-store'
-import { findAgentMcpServers, importCandidate, suggestedMcpName } from './mcp-import'
+import { findAgentMcpServers, importCandidate, runCodex, suggestedMcpName } from './mcp-import'
 import { McpServerStore } from './mcp-servers'
+import { writeTestNodeCommand } from './test-node-command'
 
 let home: string
 beforeEach(() => { home = mkdtempSync(path.join(os.tmpdir(), 'antumi-mcp-import-')) })
@@ -130,4 +131,18 @@ describe('the agents\' own MCP servers', () => {
     expect((await store.importable()).find((each) => each.name === 'linear')?.suggestedName).toBeNull()
     await expect(store.import([{ source: 'codex', name: 'sentry', as: 'sentry' }], ['claude'])).rejects.toMatchObject({ reason: 'mcp-import-unsupported' })
   })
+})
+
+describe('the codex MCP probe', () => {
+  it('closes stdin on a launcher that waits for the end of redirected input', async () => {
+    const bin = path.join(home, 'bin')
+    mkdirSync(bin)
+    writeTestNodeCommand(bin, 'codex', "process.stdin.on('end', () => console.log('[]')); process.stdin.resume()")
+    vi.stubEnv('PATH', bin)
+    try {
+      expect(await runCodex()).toBe('[]\n')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  }, 20_000)
 })

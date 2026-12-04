@@ -1,5 +1,6 @@
 import type { ModelProvider, ModelProviderModels, ProviderModel, ProviderWire } from '@antumi/protocol'
-import { anthropicBaseUrl, failureText, trimmed, withProviderHeaders } from './provider-request'
+import { fetchWithAgentProxy } from './agent-proxy'
+import { anthropicBaseUrl, geminiApiBase, geminiRequestHeaders, failureText, limitedProviderText, trimmed, withProviderHeaders } from './provider-request'
 
 // The models a provider's endpoints list (GET /models), with whatever each tells of a model's
 // context and output: most list ids alone, some (OpenRouter, vLLM, Kimi, Anthropic) say more under
@@ -12,7 +13,7 @@ const MODEL_LIMIT = 2000
 const CONTEXT_FIELDS = ['context_length', 'context_window', 'max_model_len', 'max_input_tokens', 'max_context_length', 'inputTokenLimit']
 const OUTPUT_FIELDS = ['max_completion_tokens', 'max_output_tokens', 'outputTokenLimit']
 
-type Listing = { wire: ProviderWire; url: string; headers: Record<string, string>; paged: boolean }
+type Listing = { wire: ProviderWire; url: string; headers: Record<string, string>; paged: boolean; followAgentProxy?: boolean }
 type Found = { ok: true; models: ProviderModel[]; status: number } | { ok: false; status: number | null; message: string }
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -34,9 +35,10 @@ function firstTokens(item: Record<string, unknown>, fields: readonly string[]): 
 // One model as an endpoint lists it; null where it has no usable id.
 export function listedModel(value: unknown, wire: ProviderWire): ProviderModel | null {
   const item = record(value)
-  const id = typeof item?.id === 'string' ? item.id.trim() : ''
+  const rawId = wire === 'gemini' ? item?.name : item?.id
+  const id = typeof rawId === 'string' ? (wire === 'gemini' ? rawId.replace(/^models\//, '') : rawId).trim() : ''
   if (!item || !id || id.length > 200) return null
-  const named = [item.display_name, item.name].find((name) => typeof name === 'string' && name.trim() && name.trim() !== id)
+  const named = (wire === 'gemini' ? [item.display_name, item.displayName] : [item.display_name, item.displayName, item.name]).find((name) => typeof name === 'string' && name.trim() && name.trim() !== id)
   const label = typeof named === 'string' ? named.trim().slice(0, 200) : null
   // Anthropic's max_tokens is what a reply may take; elsewhere it is used for either.
   const output = firstTokens(item, OUTPUT_FIELDS) ?? tokens(record(item.top_provider)?.max_completion_tokens) ?? (wire === 'anthropic' ? tokens(item.max_tokens) : null)
@@ -46,8 +48,17 @@ export function listedModel(value: unknown, wire: ProviderWire): ProviderModel |
   return { id, label, contextWindow: firstTokens(item, CONTEXT_FIELDS) ?? tokens(record(item.top_provider)?.context_length), maxOutput: output, efforts: [], ...(images ? { images: true } : {}) }
 }
 
-function listings(provider: Pick<ModelProvider, 'anthropic' | 'openai'>, apiKey: string, own: Readonly<Record<string, string>>): Listing[] {
+function listings(provider: Pick<ModelProvider, 'anthropic' | 'openai' | 'gemini'>, apiKey: string, own: Readonly<Record<string, string>>): Listing[] {
   const found: Listing[] = []
+  if (provider.gemini) {
+    found.push({
+      wire: 'gemini',
+      url: `${geminiApiBase(provider.gemini.baseUrl)}/models`,
+      headers: geminiRequestHeaders(own, apiKey, provider.gemini.auth),
+      paged: false,
+      followAgentProxy: provider.gemini.proxy !== 'direct'
+    })
+  }
   if (provider.anthropic) {
     const auth: Record<string, string> = provider.anthropic.auth === 'api_key' ? { 'x-api-key': apiKey } : { authorization: `Bearer ${apiKey}` }
     found.push({ wire: 'anthropic', url: `${anthropicBaseUrl(provider.anthropic.baseUrl)}/v1/models`, headers: withProviderHeaders(own, { ...auth, 'anthropic-version': '2023-06-01' }), paged: true })
@@ -61,42 +72,26 @@ function listings(provider: Pick<ModelProvider, 'anthropic' | 'openai'>, apiKey:
   return found
 }
 
-// The body as text, refused past the limit rather than read whole.
-async function limitedText(response: Response): Promise<string | null> {
-  const declared = Number(response.headers.get('content-length'))
-  if (Number.isFinite(declared) && declared > BODY_LIMIT) return null
-  if (!response.body) return ''
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > BODY_LIMIT) {
-      await reader.cancel().catch(() => {})
-      return null
-    }
-    chunks.push(value)
-  }
-  return Buffer.concat(chunks).toString('utf8')
-}
-
-async function list(listing: Listing, apiKey: string, fetchImpl: typeof fetch, timeoutMs: number): Promise<Found> {
+async function list(listing: Listing, apiKey: string, fetchImpl: typeof fetch | undefined, timeoutMs: number): Promise<Found> {
   // One deadline for every page.
   const signal = AbortSignal.timeout(timeoutMs)
   const models: ProviderModel[] = []
   const cursors = new Set<string>()
   let after: string | null = null
   let status = 0
+  const run = fetchImpl
+    ? (input: URL, init: { headers: Record<string, string>; redirect: 'error'; signal: AbortSignal }) => fetchImpl(input, init)
+    : listing.followAgentProxy
+      ? (input: URL, init: { headers: Record<string, string>; redirect: 'error'; signal: AbortSignal }) => fetchWithAgentProxy('antigravity', input, init)
+      : (input: URL, init: { headers: Record<string, string>; redirect: 'error'; signal: AbortSignal }) => fetch(input, init)
   for (let page = 0; page < PAGE_LIMIT; page++) {
     // Pages go on at the address given, the cursor only a parameter of it: never an address the reply names.
     const url = new URL(listing.url)
     if (listing.paged) url.searchParams.set('limit', '1000')
-    if (after !== null) url.searchParams.set('after_id', after)
-    let response: Response
+    if (after !== null) url.searchParams.set(listing.wire === 'gemini' ? 'pageToken' : 'after_id', after)
+    let response: Awaited<ReturnType<typeof run>>
     try {
-      response = await fetchImpl(url, { headers: listing.headers, redirect: 'error', signal })
+      response = await run(url, { headers: listing.headers, redirect: 'error', signal })
     } catch (error) {
       const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
       const reason = timedOut ? `${Math.round(timeoutMs / 1000)} 秒内没有回应` : `连不上 ${url.host}：${error instanceof Error ? error.message : String(error)}`
@@ -105,7 +100,7 @@ async function list(listing: Listing, apiKey: string, fetchImpl: typeof fetch, t
     status = response.status
     let text: string | null
     try {
-      text = await limitedText(response)
+      text = await limitedProviderText(response, BODY_LIMIT)
     } catch (error) {
       return { ok: false, status, message: failureText(`读回应失败：${error instanceof Error ? error.message : String(error)}`, apiKey) }
     }
@@ -123,7 +118,8 @@ async function list(listing: Listing, apiKey: string, fetchImpl: typeof fetch, t
       const model = listedModel(item, listing.wire)
       if (model && models.length < MODEL_LIMIT) models.push(model)
     }
-    const next = listing.paged && body?.has_more === true && typeof body.last_id === 'string' ? body.last_id : null
+    const next = listing.wire === 'gemini' && typeof body?.nextPageToken === 'string' && body.nextPageToken
+      ? body.nextPageToken : listing.paged && body?.has_more === true && typeof body.last_id === 'string' ? body.last_id : null
     if (next === null || cursors.has(next) || models.length >= MODEL_LIMIT) break
     cursors.add(next)
     after = next
@@ -144,7 +140,7 @@ function merged(lists: ProviderModel[][]): ProviderModel[] {
   return [...byId.values()]
 }
 
-export async function fetchProviderModels(provider: Pick<ModelProvider, 'anthropic' | 'openai'>, apiKey: string, { fetchImpl = fetch, timeoutMs = 30_000, headers = {} }: { fetchImpl?: typeof fetch; timeoutMs?: number; headers?: Readonly<Record<string, string>> } = {}): Promise<ModelProviderModels> {
+export async function fetchProviderModels(provider: Pick<ModelProvider, 'anthropic' | 'openai' | 'gemini'>, apiKey: string, { fetchImpl, timeoutMs = 30_000, headers = {} }: { fetchImpl?: typeof fetch; timeoutMs?: number; headers?: Readonly<Record<string, string>> } = {}): Promise<ModelProviderModels> {
   const results = await Promise.all(listings(provider, apiKey, headers).map(async (listing) => ({ wire: listing.wire, result: await list(listing, apiKey, fetchImpl, timeoutMs) })))
   return {
     models: merged(results.flatMap(({ result }) => (result.ok ? [result.models] : []))),

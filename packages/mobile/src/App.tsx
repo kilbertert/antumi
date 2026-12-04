@@ -5,6 +5,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { KeyboardProvider } from 'react-native-keyboard-controller'
 import { Fingerprint } from 'lucide-react-native'
 import * as LocalAuthentication from 'expo-local-authentication'
+import { ApkUpdateSheet } from './components/apk-update-sheet'
+import { QuotaScreen } from './components/quota'
 import { Button } from './components/ui'
 import { t } from './i18n'
 import { decodeChatLink, decodePairingCode } from '@antumi/protocol'
@@ -13,6 +15,7 @@ import { boot, openComputer, startNotificationRouting, unlock, useSession } from
 import { restoreStatusBar } from './status-bar'
 import { checkDaily } from './updates'
 import { useTheme } from './theme'
+import { DelegationsScreen } from './screens/DelegationsScreen'
 import { ChatScreen } from './screens/ChatScreen'
 import { ComputersScreen } from './screens/ComputersScreen'
 import { ConversationsScreen } from './screens/ConversationsScreen'
@@ -30,9 +33,11 @@ function CurrentScreen() {
     case 'computers': return <ComputersScreen />
     case 'pair': return <PairScreen key={route.link ?? ''} route={route} />
     case 'conversations': return <ConversationsScreen />
+    case 'delegations': return <DelegationsScreen id={route.id} />
     case 'chat': return <ChatScreen id={route.id} />
     case 'handoff': return <HandoffScreen id={route.id} />
     case 'new': return <NewConversationScreen />
+    case 'quota': return <QuotaScreen target={route.target} />
     case 'tasks': return <TasksScreen />
     case 'task': return <TaskScreen id={route.id} />
     case 'newTask': return <NewTaskScreen />
@@ -98,6 +103,7 @@ export function App() {
         <StatusBar style="auto" />
         <View style={[styles.app, { backgroundColor: theme.bg }]}>
           {!ready ? null : locked ? <LockScreen /> : <CurrentScreen />}
+          {ready && !locked ? <ApkUpdateSheet /> : null}
         </View>
       </KeyboardProvider>
     </SafeAreaProvider>

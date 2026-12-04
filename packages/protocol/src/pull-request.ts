@@ -3,14 +3,32 @@ import { checkMove, type Task } from './task'
 
 // A pull request for a task's branch in one of its repos (feature pull-requests). Core opens it on
 // the host, remembers it, and keeps a copy of what the host says about it; a client never talks to
-// the host itself. Only github.com so far; `host` is where another would plug in.
+// the host itself. github.com, and GitLab (gitlab.com or an instance the user signed in to), which
+// calls one a merge request.
 
+export const PULL_REQUEST_HOSTS = ['github', 'gitlab'] as const
+export const PullRequestHostKind = z.enum(PULL_REQUEST_HOSTS)
+export type PullRequestHostKind = z.infer<typeof PullRequestHostKind>
+
+// owner: the GitHub account, or GitLab's namespace, which nests (group/sub). origin: where a GitLab
+// instance other than gitlab.com is (scheme, host, port and the path it is installed under), whose
+// API is `<origin>/api/v4`; absent for github.com and gitlab.com. Rows from before GitLab parse as is.
 export const PullRequestRepo = z.object({
-  host: z.literal('github'),
-  owner: z.string().min(1).max(100),
-  name: z.string().min(1).max(100)
+  host: PullRequestHostKind,
+  owner: z.string().min(1).max(500),
+  name: z.string().min(1).max(255),
+  origin: z.string().url().max(500).optional()
 })
 export type PullRequestRepo = z.infer<typeof PullRequestRepo>
+
+// What a client reads beyond the protocol version, declared in system.hello (`reads`): core keeps
+// links on a host a client does not name out of what it sends that client, as an older client's
+// schema refuses them, and with them every link in the same answer.
+export const PULL_REQUEST_GITLAB = 'pull-requests-gitlab'
+export const CLIENT_READS = [PULL_REQUEST_GITLAB] as const
+
+// What the host calls one, in the interface's words: GitLab's are merge requests.
+export const pullRequestNoun = (host: PullRequestHostKind | undefined): 'PR' | 'MR' => (host === 'gitlab' ? 'MR' : 'PR')
 
 // A check run or commit status on the head commit, in the terms both share.
 export const PullRequestCheck = z.object({
@@ -93,11 +111,13 @@ export const PullRequestLink = z.object({
 export type PullRequestLink = z.infer<typeof PullRequestLink>
 
 // Why a branch cannot have a pull request opened for it, the first that applies, in this order.
-// auth: no GitHub credential on this machine, which asking the host for the rest would need.
-// existing-pr: one is open or merged for the branch already, given in `existing`. dirty: changes
-// not committed, which the pull request would not carry. base-missing: the branch it started from
-// is not on the remote, as a dependency's branch is not until pushed; `baseFallback` is the
-// remote's default branch, offered instead.
+// not-github: origin is on no host Antumi can open one on (github.com, or a GitLab it has a
+// credential for); the id is kept from when it was GitHub alone. auth: no credential for the host
+// on this machine, which asking the host for the rest would need. existing-pr: one is open or
+// merged for the branch already, given in `existing`. dirty: changes not committed, which the pull
+// request would not carry. base-missing: the branch it started from is not on the remote, as a
+// dependency's branch is not until pushed; `baseFallback` is the remote's default branch, offered
+// instead.
 export const PULL_REQUEST_BLOCKERS = ['not-github', 'detached-head', 'auth', 'head-is-default', 'existing-pr', 'dirty', 'no-commits', 'base-missing'] as const
 export const PullRequestBlocker = z.enum(PULL_REQUEST_BLOCKERS)
 export type PullRequestBlocker = z.infer<typeof PullRequestBlocker>
@@ -124,6 +144,12 @@ export type PullRequestDraft = z.infer<typeof PullRequestDraft>
 export const PULL_REQUEST_MERGE_METHODS = ['squash', 'merge', 'rebase'] as const
 export const PullRequestMergeMethod = z.enum(PULL_REQUEST_MERGE_METHODS)
 export type PullRequestMergeMethod = z.infer<typeof PullRequestMergeMethod>
+
+// The ways a host merges, the default first. GitLab squashes or not per merge; whether it rebases
+// is the project's merge method, not the request's.
+export function mergeMethodsFor(host: PullRequestHostKind): readonly PullRequestMergeMethod[] {
+  return host === 'gitlab' ? ['squash', 'merge'] : PULL_REQUEST_MERGE_METHODS
+}
 
 // What of a pull request is handed to the task's agent: failed checks, or review comments.
 export const PullRequestHandoffKind = z.enum(['checks', 'reviews'])

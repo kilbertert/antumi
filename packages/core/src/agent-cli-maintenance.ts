@@ -122,7 +122,7 @@ export class AgentCliMaintenance {
           currentVersion: target.version, latestVersion: latest, path: target.path, channel: target.channel,
           canUpgrade: supported && target.command !== null && target.version !== null,
           availability: comparison !== null ? comparison < 0 ? 'available' : 'current' : target.channel === 'native' || target.channel === 'desktop' ? 'managed' : 'unknown',
-          phase: 'idle', error, checkedAt: this.now(), upgradeCommand: target.command && cliCommandText(target.command),
+          phase: 'idle', error, checkedAt: this.now(), upgradeCommand: target.command ? cliCommandText(target.command) : target.manual ?? null,
           compatibility: compatibility(target, latest)
         })
       } catch (error) {
@@ -239,9 +239,10 @@ export class AgentCliMaintenance {
         else if (comparison > 0 && (!operation.target || (reached !== null && reached >= 0))) phase = 'succeeded'
         else if (comparison === 0) { phase = 'unchanged'; error = 'agent-cli-version-unchanged' }
         else error = 'agent-cli-target-not-reached'
+        if (after) this.targets.set(agent, after)
         this.update(agent, {
           currentVersion: after?.version ?? null, phase, error, checkedAt: this.now(), availability: phase === 'succeeded' && operation.target ? 'current' : this.status(agent).availability,
-          ...(after ? { compatibility: compatibility(after, this.status(agent).latestVersion) } : {})
+          ...(after ? { upgradeCommand: after.command ? cliCommandText(after.command) : after.manual ?? null, compatibility: compatibility(after, this.status(agent).latestVersion) } : {})
         })
         this.release(agent)
         await this.deps.invalidate(agent)

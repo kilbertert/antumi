@@ -1,4 +1,4 @@
-import { CODEX_CHAT_COMMANDS, commandMatches, commandOf, type ChatCommand } from '@antumi/protocol'
+import { CODEX_CHAT_COMMANDS, commandMatches, commandOf, parseQuotes, type ChatReference, type ChatCommand } from '@antumi/protocol'
 import { offeredCommand } from '../../agent-commands'
 
 // The app server expands no slash command: Antumi offers the TUI's /compact and /review as the
@@ -12,7 +12,7 @@ export function codexCommands(skills: readonly CodexSkill[]): ChatCommand[] {
   // A skill with the same name can still take arguments that the built-in refuses.
   return [
     ...builtIn.map((command): ChatCommand => skills.some((skill) => skill.name === command.name) ? { ...command, argumentMode: 'any' } : command),
-    ...skills.filter((skill) => !taken.has(skill.name)).map((skill) => ({ ...offeredCommand(skill.name, skill.description, null), kind: 'skill' as const }))
+    ...skills.filter((skill) => !taken.has(skill.name)).map((skill) => ({ ...offeredCommand(skill.name, skill.description, null), kind: 'skill' as const, inline: true }))
   ]
 }
 
@@ -30,6 +30,27 @@ export function codexCommand(text: string, skills: readonly CodexSkill[]): Codex
   if (commandMatches(CODEX_CHAT_COMMANDS.review, command)) return { kind: 'review', branch: command.args || null }
   const skill = skills.find((each) => each.name === command.name)
   return skill ? { kind: 'skill', skill } : null
+}
+
+// Resolve complete slash words to enabled skills, in message order. Paths in references and text
+// copied from a quoted reply aren't instructions from the composer.
+export function codexMessageSkills(text: string, skills: readonly CodexSkill[], references: readonly ChatReference[]): CodexSkill[] {
+  if (!skills.length || !text.includes('/')) return []
+  const { body } = parseQuotes(text)
+  const offset = text.lastIndexOf(body)
+  const selected: CodexSkill[] = []
+  for (const match of body.matchAll(/(?:^|\s)\/([^\s/]+)(?=\s|$)/g)) {
+    const name = match[1]!
+    const end = offset + match.index + match[0].length
+    const start = end - name.length - 1
+    if (references.some((ref) => ref.start < end && ref.end > start)) continue
+    if (Object.hasOwn(CODEX_CHAT_COMMANDS, name)) {
+      if (start !== text.length - text.trimStart().length || codexCommand(text, skills)?.kind !== 'skill') continue
+    }
+    const skill = skills.find((each) => each.name === name)
+    if (skill && !selected.includes(skill)) selected.push(skill)
+  }
+  return selected
 }
 
 // The request a command makes, as the frame `thread/compact/start` or `review/start` would be.

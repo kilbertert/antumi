@@ -7,6 +7,7 @@ import { launchFile } from '@antumi/protocol/node'
 import { probeChatCatalog } from '../../chat-catalog'
 import { findOnPath, parseVersion } from '../../environment-check'
 import { Rejection } from '../../rejection'
+import { checkCliVersion } from '../cli-version-check'
 import type { AgentDetection } from '../agent-adapter'
 import { PI_ENV } from './pi-command'
 import { PiRpc } from './pi-rpc'
@@ -45,7 +46,7 @@ export async function requirePi(options: { env?: NodeJS.ProcessEnv; minVersion?:
   if (!command) throw new Rejection('pi-cli-missing', '未找到 Pi，请安装后重新检测')
   const version = await piVersion(command, options.env)
   const minimum = options.minVersion ?? PI_MIN_VERSION
-  if (!piCompatible(version, minimum)) throw new Rejection('pi-upgrade-required', `请升级 Pi，Antumi 需要 ${minimum} 以上版本`)
+  checkCliVersion(command, version, piCompatible(version, minimum), new Rejection('pi-upgrade-required', `请升级 Pi，Antumi 需要 ${minimum} 以上版本`), options.env)
   return command
 }
 

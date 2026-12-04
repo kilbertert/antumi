@@ -84,6 +84,8 @@ function CliMaintenance({ kind, check }: { kind: AgentKind; check: EnvironmentCh
   const settled = status !== undefined && status.checkedAt !== null
   const canUpgradeInApp = Boolean(status?.canUpgrade && !backendOutdated)
   const compatibility = running ? null : status?.compatibility ?? null
+  // An update Antumi cannot run itself shows what to type beside it, not only under details.
+  const manualUpdate = updateAvailable && !operationVisible && !canUpgradeInApp && !backendOutdated ? upgradeCommand : null
 
   const upgradeButton = canUpgradeInApp && status?.availability !== 'current' && (
     <button type="button" className="button" disabled={busy} onClick={() => void upgrade()}>
@@ -106,6 +108,7 @@ function CliMaintenance({ kind, check }: { kind: AgentKind; check: EnvironmentCh
           )}
         </div>
       )}
+      {manualUpdate && <Fix label={t('agentCli.upgradeUnavailableInApp')} command={manualUpdate} />}
       {compatibility && (
         <>
           <p className="settings-row-description">
@@ -151,7 +154,7 @@ function CliMaintenance({ kind, check }: { kind: AgentKind; check: EnvironmentCh
           </>
         ) : (
           <>
-            {upgradeCommand ? (
+            {manualUpdate ? null : upgradeCommand ? (
               <Fix
                 label={backendOutdated ? t('agentCli.backendOutdatedUpgradeHint') : t('agentCli.upgradeUnavailableInApp')}
                 command={upgradeCommand}

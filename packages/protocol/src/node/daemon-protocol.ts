@@ -93,6 +93,8 @@ export const daemonMethods = {
     params: SessionRef.extend({ cols: z.number().int().min(1), rows: z.number().int().min(1) }),
     result: Ok
   },
+  // A separate method so an older Windows daemon cannot mistake a polite exit for a forceful kill.
+  requestSessionExit: { params: SessionRef, result: Ok },
   // force skips the polite signal, for a process that ignored it.
   kill: { params: SessionRef.extend({ force: z.boolean().optional() }), result: Ok },
   attach: {

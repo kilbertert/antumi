@@ -1,7 +1,10 @@
 import { relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Task } from '@antumi/protocol'
-import { agentPrompt, chatPlanPrompt, chatStartPrompt, knowledgeBaseNote, startNote } from './agent-prompt'
+import { agentCallsNote, agentPrompt, chatPlanPrompt, chatStartPrompt, knowledgeBaseNote, startNote, teamCallsNote, withoutStartNote } from './agent-prompt'
+import { memoryNote } from './agent-memory-note'
+import { PLAN_NOTE } from './plan-replies'
+import { MEMORY_NOTE_TOOL } from '@antumi/protocol'
 import type { RefineWorkspace, Workspace } from './workspace'
 
 const workspace: Workspace = {
@@ -74,6 +77,49 @@ describe('startNote', () => {
     expect(both?.startsWith(`${knowledgeBaseNote(vault)}\n\n`)).toBe(true)
     expect(both).toContain('user_todo_add')
     expect(both).toContain('user_todo_check')
+  })
+})
+
+describe('withoutStartNote: what a message carried ahead of the user’s words, taken off', () => {
+  const own = (name: string) => name
+  const TEAM_CALLS_NOTE = teamCallsNote(own)
+  const base = { path: '/notes', kind: 'obsidian' } as never
+  const memory = memoryNote([{ id: 'm1', project: null, text: 'Prefers tabs' }], Number.POSITIVE_INFINITY, true)!
+  const role = '你是用户配置的智能体「审阅员」。\n只读审阅代码。\n\n先看测试。'
+
+  it('takes off every kind of note Antumi sends ahead of a first message, in the order it sends them, leaving the user’s words', () => {
+    const note = startNote({ instructions: [role, agentCallsNote(own, MEMORY_NOTE_TOOL), TEAM_CALLS_NOTE, memory].join('\n\n'), knowledgeBase: base, todos: true })!
+    expect(withoutStartNote(`${note}\n\n你好`)).toBe('你好')
+    expect(withoutStartNote(`${note}\n\n${PLAN_NOTE}\n\n先看看代码`)).toBe('先看看代码')
+    expect(withoutStartNote(`${agentCallsNote(own, null)}\n\n看一下\n\n第二段`)).toBe('看一下\n\n第二段')
+  })
+
+  it('leaves the user’s own words whole: one that quotes a note, one with no note, and a note in the middle', () => {
+    expect(withoutStartNote('你好')).toBe('你好')
+    expect(withoutStartNote(`看看这段：\n\n${TEAM_CALLS_NOTE}\n\n怎么样`)).toBe(`看看这段：\n\n${TEAM_CALLS_NOTE}\n\n怎么样`)
+    // A paragraph that only begins like a note is the user's.
+    expect(withoutStartNote('用户用 @ 点名智能体时怎么办？\n\n告诉我')).toBe('用户用 @ 点名智能体时怎么办？\n\n告诉我')
+    // Nothing after the notes: the message is the notes alone, which is nothing of the user's.
+    expect(withoutStartNote(`${TEAM_CALLS_NOTE}\n\n`)).toBe('')
+    // A last paragraph is the user's whatever it says: a note there, with nothing after it, is kept, never guessed to be ours.
+    expect(withoutStartNote(TEAM_CALLS_NOTE)).toBe(TEAM_CALLS_NOTE)
+    // The memory list is the note only when it is the whole of its paragraph, opening to closing tag.
+    expect(withoutStartNote('<agent_memory>\n[m1] (通用) x\n</agent_memory>\n\n问题')).toBe('问题')
+    expect(withoutStartNote('我写的 <agent_memory> 标签\n\n问题')).toBe('我写的 <agent_memory> 标签\n\n问题')
+  })
+
+  it('takes off a calls note whose tools an agent knows by other names, and only one whose names are tool names', () => {
+    const renamed = (name: string) => `mcp__antumi__${name}`
+    expect(withoutStartNote(`${agentCallsNote(renamed, MEMORY_NOTE_TOOL)}\n\n${teamCallsNote(renamed)}\n\n你好`)).toBe('你好')
+    // The same text with words in the tools' places is not the note.
+    const words = (_name: string) => '两个词'
+    expect(withoutStartNote(`${teamCallsNote(words)}\n\n你好`)).toBe(`${teamCallsNote(words)}\n\n你好`)
+  })
+
+  it('takes a role note whole however many paragraphs its instructions run to, but not one with nothing known after it', () => {
+    expect(withoutStartNote(`${role}\n\n${TEAM_CALLS_NOTE}\n\n问题`)).toBe('问题')
+    // A role note with no other known note after it cannot be told from the user's words: it is left as it is.
+    expect(withoutStartNote(`${role}\n\n问题`)).toBe(`${role}\n\n问题`)
   })
 })
 

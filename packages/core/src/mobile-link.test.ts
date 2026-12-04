@@ -1,9 +1,9 @@
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { connect, createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { PROTOCOL_VERSION, RpcError, base64Url, coreUrl, decodePairingCode, rpcSchemas, type MobilePairingCode, type MobileStatus, type RpcMethod } from '@antumi/protocol'
+import { AgentCall, PROTOCOL_VERSION, RpcError, base64Url, coreUrl, decodePairingCode, rpcSchemas, type MobilePairingCode, type MobileStatus, type RpcMethod } from '@antumi/protocol'
 import { connectMobile, generateKeyPair, keyPairFromPrivate, MAX_FRAME_BYTES, MobileConnectError, type MobileConnection, type NoiseKeyPair } from '@antumi/protocol/mobile'
 import { BridgeServer } from './bridge-server'
 import { Gateway, isPrivateAddress } from './gateway'
@@ -18,6 +18,12 @@ import { until } from './fake-connection'
 // The whole phone link in one process: core's RPC server, the gateway, and a phone using the
 // connector the app uses.
 
+const CALL = AgentCall.parse({
+  id: '11111111-1111-4111-8111-111111111111', parentId: '22222222-2222-4222-8222-222222222222', conversationId: '33333333-3333-4333-8333-333333333333',
+  profile: { id: '44444444-4444-4444-8444-444444444444', name: 'Reviewer', agent: 'codex', archivedAt: null, createdAt: 0, updatedAt: 0 },
+  instruction: 'Review', permissionMode: 'readOnly', readOnly: true, state: 'running', result: null, error: null, delivered: false, createdAt: 1, updatedAt: 1
+})
+
 const BIG = Array.from({ length: 300 }, (_, index) => `/projects/${index}/${'x'.repeat(1000)}`)
 
 function handlers(mobile: () => MobileService, calls: string[]): RpcHandlers {
@@ -27,6 +33,7 @@ function handlers(mobile: () => MobileService, calls: string[]): RpcHandlers {
       return { protocolVersion: PROTOCOL_VERSION, serverVersion: 'test', features: ['mobile'] }
     },
     'conversations.list': () => [],
+    'agentCalls.list': () => [CALL],
     'projects.recent': () => BIG,
     'conversations.messages': ({ id }) => [{
       sequence: 1, conversationId: id, stageId: '00000000-0000-4000-8000-000000000001',
@@ -203,6 +210,17 @@ describe('the phone link', () => {
     expect(calls).toHaveLength(3)
   })
 
+  it('carries delegation progress through the encrypted gateway to a view-only phone', async () => {
+    const { connection } = await pair(generateKeyPair())
+    expect(await connection.call('agentCalls.list', { id: CALL.parentId })).toEqual([CALL])
+    const changes: string[] = []
+    connection.on('agentCalls.changed', ({ call }) => changes.push(call.state))
+    server.broadcast('agentCalls.changed', { call: { ...CALL, state: 'completed', result: 'Reviewed' } })
+    await until(() => changes.length ? true : undefined)
+    expect(changes).toEqual(['completed'])
+    await expect(connection.call('agentCalls.cancel', { id: CALL.parentId, callId: CALL.id })).rejects.toMatchObject({ reason: 'mobile-not-allowed' })
+  })
+
   it('does not wait out an address that never answers before trying the next', async () => {
     // Accepts the connection and never answers it, like a home address tried from outside.
     const silent = createServer(() => {})
@@ -279,6 +297,38 @@ describe('the phone link', () => {
     await expect(connectMobile(options(base64Url.decode(code.psk)))).rejects.toBeInstanceOf(MobileConnectError)
     mobile.confirmPairing(pairing.id, 'operate')
     open.push(await right)
+  })
+
+  it('refuses system.hello once paired, so a view phone cannot switch to an operate device', async () => {
+    const { connection: operate } = await pair(generateKeyPair(), 'operate')
+    const { connection: viewer } = await pair(generateKeyPair(), 'view')
+    await expect(viewer.call('system.hello', {
+      protocolVersion: PROTOCOL_VERSION,
+      client: { kind: 'mobile', deviceId: operate.welcome.deviceId }
+    })).rejects.toMatchObject({ reason: 'mobile-not-allowed' })
+    await expect(viewer.call('system.hello', { protocolVersion: PROTOCOL_VERSION })).rejects.toMatchObject({ reason: 'mobile-not-allowed' })
+    await expect(viewer.call('conversations.interrupt', { id: '00000000-0000-4000-8000-000000000000' }))
+      .rejects.toMatchObject({ reason: 'mobile-not-allowed' })
+    expect(calls).toEqual([])
+    expect(await viewer.call('conversations.list', {})).toEqual([])
+  })
+
+  it('turns away a malformed upgrade URL without crashing the RPC server', async () => {
+    const statusLine = await new Promise<string>((resolve, reject) => {
+      let response = ''
+      const socket = connect(server.port, '127.0.0.1', () => {
+        socket.write('GET //: HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')
+      })
+      socket.on('data', (chunk) => { response += chunk.toString() })
+      socket.on('close', () => resolve(response.split('\r\n')[0] ?? ''))
+      socket.on('error', (error) => {
+        if (response) resolve(response.split('\r\n')[0] ?? '')
+        else reject(error)
+      })
+    })
+    expect(statusLine).toMatch(/^HTTP\/1\.1 401\b/)
+    const { connection } = await pair(generateKeyPair())
+    expect(await connection.call('conversations.list', {})).toEqual([])
   })
 
   it('tells a phone it was refused, and closes a revoked one', async () => {

@@ -24,6 +24,8 @@ export type CliTarget = {
   // The adapter's checked release, and the install of it by the package manager proven to own this CLI.
   checkedVersion?: string
   rollback?: CliCommand
+  // What to type in a terminal where no one command Antumi can run gets there.
+  manual?: string
 }
 export type CliTargetHost = {
   platform: NodeJS.Platform
@@ -50,8 +52,9 @@ export const cliTargetHost: CliTargetHost = {
 const Package = z.object({ name: z.string(), bin: z.union([z.string(), z.record(z.string(), z.string())]) })
 const BrewInfo = z.object({
   casks: z.array(z.object({ version: z.string(), installed: z.union([z.string(), z.array(z.string())]).nullable().optional() })).optional(),
-  formulae: z.array(z.object({ versions: z.object({ stable: z.string().nullable() }), installed: z.array(z.unknown()) })).optional()
+  formulae: z.array(z.object({ tap: z.string().nullable().optional(), versions: z.object({ stable: z.string().nullable() }), installed: z.array(z.unknown()) })).optional()
 })
+const Receipt = z.object({ source: z.object({ tap: z.string().nullable().optional() }).optional() })
 // The upgrade a user can paste into their own terminal; a path with spaces stays one argument.
 export function cliCommandText({ command, args }: CliCommand): string {
   return [command, ...args].map((part) => /[\s"']/.test(part) ? `"${part}"` : part).join(' ')
@@ -76,7 +79,12 @@ export function inside(candidate: string, parent: string, platform: NodeJS.Platf
 }
 export function desktopCli(file: string, platform: NodeJS.Platform): boolean {
   const normalized = file.replace(/\\/g, '/').toLowerCase()
-  return platform === 'darwin' ? /\.app\/contents\//.test(normalized) : platform === 'win32' && /\/(?:windowsapps|(?:chatgpt|codex)(?: desktop)?\/(?:app\/)?resources)\//.test(normalized)
+  return platform === 'darwin' ? /\.app\/contents\//.test(normalized) : platform === 'win32' && /\/(?:windowsapps|(?:chatgpt|codex)(?: desktop)?\/(?:app\/)?resources|zcode\/resources\/glm)\//.test(normalized)
+}
+
+function advertisesFlag(help: string, flag: string): boolean {
+  const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?:^|[\\s,|])${escaped}(?=$|[\\s,|=])`, 'm').test(help)
 }
 
 export async function resolveCliTarget(agent: AgentKind, environment: Environment, host: CliTargetHost = cliTargetHost): Promise<CliTarget | null> {
@@ -87,10 +95,12 @@ export async function resolveCliTarget(agent: AgentKind, environment: Environmen
   const canonical = await host.canonical(selected).catch(() => selected)
   const maintenance = adapterOf(agent).maintenance
   const managedOnly = Boolean(maintenance?.managedRuntime) && (!check.runtime?.active || check.runtime.active === 'managed-acp')
-  const version = managedOnly ? check.version : cliVersion(await host.run({ command: selected, args: ['--version'] }, agent).catch(() => ''))
+  const desktop = desktopCli(selected, host.platform) || desktopCli(canonical, host.platform)
+  // A desktop app's runtime may be a script only the app runs (ZCode's): detection already asked it.
+  const version = managedOnly || (desktop && check.version) ? check.version : cliVersion(await host.run({ command: selected, args: ['--version'] }, agent).catch(() => ''))
   const base = { agent, path: selected, version, ...(maintenance?.checkedVersion ? { checkedVersion: maintenance.checkedVersion } : {}) }
   const target = (channel: CliTarget['channel'], command: CliCommand | null, latestUrl: string | null, tagPrefix?: string): CliTarget => ({ ...base, channel, command, latestUrl, tagPrefix, identity: JSON.stringify({ selected, canonical, channel, command }) })
-  if (managedOnly || check.requiresStandaloneCli || desktopCli(selected, host.platform) || desktopCli(canonical, host.platform)) return target('desktop', null, null)
+  if (managedOnly || check.requiresStandaloneCli || desktop) return target('desktop', null, null)
   const packageName = maintenance?.packageName
   if (packageName) {
     const proofs: CliTarget[] = []
@@ -126,16 +136,30 @@ export async function resolveCliTarget(agent: AgentKind, environment: Environmen
   }
   const brew = maintenance?.brew
   if (brew && host.platform !== 'win32') {
-    try {
-      const prefix = await host.run({ command: 'brew', args: ['--prefix', ...(brew.cask ? ['--cask'] : []), brew.name] }, agent)
-      const root = await host.canonical(prefix.trim())
-      if (inside(canonical, root, host.platform)) {
-        const json = BrewInfo.parse(JSON.parse(await host.run({ command: 'brew', args: ['info', '--json=v2', ...(brew.cask ? ['--cask'] : ['--formula']), brew.name] }, agent)))
-        if (brew.cask ? Boolean(json.casks?.[0]?.installed) : Boolean(json.formulae?.[0]?.installed.length)) {
-          return target('homebrew', { command: 'brew', args: ['upgrade', brew.cask ? '--cask' : '--formula', brew.name] }, `https://formulae.brew.sh/api/${brew.cask ? 'cask' : 'formula'}/${brew.name}.json`)
+    // Short names: an installed formula answers to its own whichever tap it came from, and naming a
+    // tap not tapped here fails without tapping it.
+    for (const name of [brew.name, ...(brew.cask ? [] : brew.tap?.formulae ?? [])]) {
+      try {
+        const prefix = await host.run({ command: 'brew', args: ['--prefix', ...(brew.cask ? ['--cask'] : []), name] }, agent)
+        const root = await host.canonical(prefix.trim())
+        if (!inside(canonical, root, host.platform)) continue
+        const json = BrewInfo.parse(JSON.parse(await host.run({ command: 'brew', args: ['info', '--json=v2', ...(brew.cask ? ['--cask'] : ['--formula']), name] }, agent)))
+        if (brew.cask) {
+          if (json.casks?.[0]?.installed) return target('homebrew', { command: 'brew', args: ['upgrade', '--cask', name] }, `https://formulae.brew.sh/api/cask/${name}.json`)
+          continue
         }
-      }
-    } catch { /* No proven Homebrew installation. */ }
+        const formula = json.formulae?.[0]
+        if (!formula?.installed.length) continue
+        // brew info may describe homebrew/core's formula of that name rather than the tap's one that
+        // was installed; the keg's receipt says where it came from.
+        const tap = await host.read(paths.join(root, 'INSTALL_RECEIPT.json')).then((text) => Receipt.parse(JSON.parse(text)).source?.tap ?? null, () => null) ?? formula.tap ?? null
+        if (!tap || tap === 'homebrew/core') return target('homebrew', { command: 'brew', args: ['upgrade', '--formula', name] }, `https://formulae.brew.sh/api/formula/${name}.json`)
+        const own = brew.tap?.names.includes(tap) ? brew.tap : undefined
+        const successor = own?.replaced?.[name]
+        if (own && successor) return { ...target('homebrew', null, own.latestUrl), manual: `brew unlink ${name} && brew install ${own.names[0]}/${successor}` }
+        return target('homebrew', { command: 'brew', args: ['upgrade', '--formula', name] }, own && own.formulae.includes(name) ? own.latestUrl : null)
+      } catch { /* No proven Homebrew installation. */ }
+    }
   }
   const native = maintenance?.native
   if (native?.roots[host.platform]?.some((root) => inside(canonical, paths.join(host.home, root), host.platform))) {
@@ -149,7 +173,15 @@ export async function resolveCliTarget(agent: AgentKind, environment: Environmen
         const entry = line.trimStart()
         return command.test(entry.startsWith(prefix) ? entry.slice(prefix.length).trimStart() : entry)
       })
-      if (advertised) return target('native', { command: selected, args: [...native.args] }, native.latestUrl ?? null, native.tagPrefix)
+      if (advertised) {
+        let args = [...native.args]
+        const extra = native.extraArgs?.(version) ?? []
+        if (extra.length) {
+          const subHelp = await host.run({ command: selected, args: [subcommand, '--help'] }, agent).catch(() => '')
+          if (extra.every((flag) => advertisesFlag(subHelp, flag))) args = [...args, ...extra]
+        }
+        return target('native', { command: selected, args }, native.latestUrl ?? null, native.tagPrefix)
+      }
     }
   }
   return target('unknown', null, null)

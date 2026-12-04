@@ -1,0 +1,30 @@
+import type { AgentAdapter } from '../agent-adapter'
+import type { AcpDialect } from '../acp/acp-dialect'
+import { AcpDriver } from '../acp/acp-driver'
+
+const dialect: AcpDialect = {
+  name: 'MiniMax Code',
+  idPrefix: 'mcode',
+  permissionConfigId: 'permissionMode',
+  modes: { ask: 'default', auto: 'auto', bypass: 'bypassPermissions' },
+  preferResume: true,
+  formQuestions: true,
+  startNote: ({ extraDirs }) => extraDirs.length ? `此会话还包含以下项目，请按绝对路径访问：\n${extraDirs.join('\n')}` : null
+}
+
+export const mcode: AgentAdapter = {
+  kind: 'mcode',
+  createDriver: (stageId, options) => new AcpDriver(dialect, stageId, {
+    ...options, preferred: { ...options.preferred, permissionMode: options.preferred?.permissionMode ?? 'ask' }
+  }),
+  command: () => ({ command: 'mcode', args: ['acp'] }),
+  permissionModes: Object.keys(dialect.modes),
+  fallbackMode: 'ask',
+  session: { preassignedId: false, folderBound: true, nativeFork: 'none' },
+  mcpApproval: 'antumi',
+  optionsFromState: true,
+  maintenance: { packageName: '@minimax-ai/code' },
+  installation: (platform) => ({ agent: 'mcode', shell: platform === 'win32' ? 'powershell' : 'bash', command: 'npm install -g @minimax-ai/code' }),
+  installWithoutApplication: true,
+  discovery: { commands: ['mcode'], applications: {} }
+}

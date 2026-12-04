@@ -86,6 +86,17 @@ describe('InstalledAgentsSettings', () => {
     expect(render()).not.toContain('验证过')
   })
 
+  it('shows the terminal command beside an update Antumi cannot run, once, with no upgrade button', () => {
+    const command = 'brew unlink opencode && brew install anomalyco/tap/opencode-v2'
+    useCore.setState({ environment: check('opencode'), rpc: connection(['agent-cli-maintenance']), agentCli: { opencode: { ...initialAgentCliStatus('opencode'), currentVersion: '1.19.5', latestVersion: '2.4.4',
+      path: '/opt/homebrew/bin/opencode', channel: 'homebrew', availability: 'available', canUpgrade: false, checkedAt: 1, upgradeCommand: command } } })
+    const html = render()
+    expect(html).toContain('可更新至 2.4.4')
+    expect(html).toContain('当前无法在 Antumi 内升级，可在终端运行：')
+    expect(html.split(command.replace(/&/g, '&amp;')).length - 1).toBe(1)
+    expect(html).not.toContain('>升级<')
+  })
+
   it('keeps the account guidance for other agents', () => {
     useCore.setState({ environment: check('codex') })
     expect(render()).toContain('尚未确认登录状态')

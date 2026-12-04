@@ -38,4 +38,10 @@ export const antigravityAgyCliDialect: AcpDialect = {
   startNote: antigravityDialect.startNote
 }
 
+export const antigravityProviderDialect: AcpDialect = {
+  ...antigravityAgyCliDialect,
+  modes: { ask: 'default', acceptEdits: 'accept-edits', plan: 'plan' },
+  authMethod: 'gemini-api-key'
+}
+
 export const dialectForBackend = (backend?: string | null): AcpDialect => backend === 'agy-cli' ? antigravityAgyCliDialect : antigravityDialect

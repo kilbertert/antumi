@@ -67,6 +67,10 @@ import { ChatActivityStep } from './ChatActivityStep'
 
 type ToolItem = Extract<ChatItem, { kind: 'tool' }>
 const NO_ITEMS: ChatItem[] = []
+const NON_MUTATING_TOOLS: ReadonlySet<string> = new Set([
+  'Read', 'read', 'Grep', 'Glob', 'search', 'WebFetch', 'fetch',
+  'WebSearch', 'webSearch', 'imageView', 'TodoWrite', 'think'
+])
 const InvestigationPrompt = createContext<{ source: NonNullable<Conversation['source']>; title: string; messageKey: string } | null>(null)
 // Within this many pixels of the bottom, new output keeps the list scrolled to the end.
 const PINNED_SLACK = 48
@@ -919,7 +923,12 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
     () => items.filter((item): item is RequestItem => (item.kind === 'approval' || item.kind === 'question') && item.resolution === null),
     [items, getLocale()]
   )
-  const finishedCalls = useMemo(() => items.filter((item) => item.kind === 'tool' && item.status !== 'running').length, [items, getLocale()])
+  // Pure read/search/planning calls never change the working tree, so skip them when deciding
+  // whether the uncommitted-changes chip needs a git refresh.
+  const finishedCalls = useMemo(
+    () => items.filter((item) => item.kind === 'tool' && item.status !== 'running' && item.status !== 'denied' && (item.diffs.length > 0 || !NON_MUTATING_TOOLS.has(item.name))).length,
+    [items]
+  )
   // Each stage has one; the running stage's is the newest.
   const state = useMemo(() => items.findLast((item): item is Extract<ChatItem, { kind: 'state' }> => item.kind === 'state') ?? null, [items, getLocale()])
 
@@ -1168,10 +1177,10 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
       {variant !== 'compact' && <SelectionComment
         conversationId={id}
         container={list}
-        region=".chat-assistant"
+        region=".chat-assistant, .chat-user"
         sourceOf={(reply) => reply.closest<HTMLElement>('[data-entry-key]')?.dataset.entryKey ?? null}
         name="reply"
-        label={t('ConversationChat.commentOnThisReply')}
+        label={t('SelectionComment.selectedText')}
         hidden={contextMenu.open}
         onAdded={() => list.current?.closest('.chat-view')?.querySelector<HTMLElement>('.chat-input')?.focus()}
       />}

@@ -1,14 +1,13 @@
 import type { Preferences } from './preferences'
 
-export const APPEARANCE_SECTIONS = ['colors', 'chat', 'markdown', 'terminal', 'language'] as const
+export const APPEARANCE_SECTIONS = ['colors', 'chat', 'markdown', 'terminal'] as const
 export type AppearanceSection = typeof APPEARANCE_SECTIONS[number]
 
 const SECTION_PREFERENCES = {
   colors: ['theme', 'palette', 'backdropMode', 'backdropPreset', 'backdropScope', 'backdropOpacity', 'backdropBlur', 'backdropSurfaceOpacity', 'backdropGlassBlur', 'backdropFit'],
   chat: ['chatFontSize', 'chatLineHeight', 'chatParagraphSpacing', 'chatFont', 'chatFontFamily', 'chatCjkFontFamily', 'chatWidth', 'foldTurns'],
   markdown: ['markdownTheme'],
-  terminal: ['codeFontFamily', 'codeCjkFontFamily', 'terminalFontSize', 'terminalLineHeight', 'colorPrompt'],
-  language: ['language']
+  terminal: ['codeFontFamily', 'codeCjkFontFamily', 'terminalFontSize', 'terminalLineHeight', 'colorPrompt']
 } as const
 
 export function changedAppearancePreferences(current: Preferences, defaults: Preferences, section: AppearanceSection) {

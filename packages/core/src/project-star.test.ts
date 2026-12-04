@@ -1,7 +1,11 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ProjectStarIdentity } from '@antumi/protocol'
 import type { SourceCredential } from './source-provider'
-import { ProjectStar } from './project-star'
+import { ProjectStar, ghToken } from './project-star'
+import { writeTestNodeCommand } from './test-node-command'
 
 type Call = { path: string; method: string; token: string; signal: AbortSignal | null | undefined; redirect: string | undefined }
 type Reply = (call: Call) => Response
@@ -101,4 +105,18 @@ describe('project GitHub star', () => {
     expect(await h.service.check()).toEqual({ state: 'unavailable' })
     expect(h.calls).toHaveLength(0)
   })
+})
+
+describe('the gh token probe', () => {
+  it('closes stdin on a launcher that waits for the end of redirected input', async () => {
+    const bin = mkdtempSync(path.join(os.tmpdir(), 'antumi-star-probe-'))
+    try {
+      writeTestNodeCommand(bin, 'gh', "process.stdin.on('end', () => console.log('gho_probe')); process.stdin.resume()")
+      vi.stubEnv('PATH', bin)
+      expect(await ghToken(AbortSignal.timeout(10_000))).toBe('gho_probe')
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(bin, { recursive: true, force: true })
+    }
+  }, 15_000)
 })

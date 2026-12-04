@@ -24,13 +24,26 @@ export const getAntigravityRuntimeMode = (): AntigravityRuntimeMode => runtimeMo
 export function setAntigravityRuntimeMode(mode: AntigravityRuntimeMode): void { runtimeMode = mode }
 export const MANAGED_APP_DATA_DIR = 'antigravity-acp'
 export const AGY_CLI_APP_DATA_DIR = 'antigravity-cli-acp'
+export const AGY_CLI_STANDALONE_APP_DATA_DIR = 'antigravity-cli'
 export function defaultGeminiHome(): string {
   const home = process.env.GEMINI_HOME || path.join(os.homedir(), '.gemini')
   return home.startsWith('~/') ? path.join(os.homedir(), home.slice(2)) : home
 }
 export const effectiveGeminiHome = (home?: string): string => home ?? defaultGeminiHome()
+const canonicalHome = (home?: string): string => {
+  const resolved = path.resolve(effectiveGeminiHome(home))
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+export const isDefaultGeminiHome = (home?: string): boolean => home === undefined || canonicalHome(home) === canonicalHome(undefined)
 export const backendDataDir = (backend: AntigravityBackend, home?: string): string => path.join(effectiveGeminiHome(home), backend === 'agy-cli' ? AGY_CLI_APP_DATA_DIR : MANAGED_APP_DATA_DIR)
 export const agyCliTokenFile = (home?: string): string => path.join(backendDataDir('agy-cli', home), 'antigravity-oauth-token')
+export const standaloneAgyCliTokenFiles = (home?: string): readonly string[] => {
+  const root = effectiveGeminiHome(home)
+  return [
+    path.join(root, AGY_CLI_STANDALONE_APP_DATA_DIR, 'antigravity-oauth-token'),
+    path.join(root, 'jetski-standalone-oauth-token')
+  ]
+}
 export const antigravitySettingsFile = (backend: AntigravityBackend, home?: string): string => path.join(backendDataDir(backend, home), 'settings.json')
 export const antigravityMetaFile = (home?: string): string => path.join(effectiveGeminiHome(home), 'antigravity-acp-meta.json')
 export const ANTIGRAVITY_STRIPPED_ENV = [
@@ -41,8 +54,7 @@ export const ANTIGRAVITY_STRIPPED_ENV = [
 
 const accountLocks = new Map<string, Promise<unknown>>()
 export async function withAntigravityAccountLock<T>(home: string | undefined, task: () => Promise<T>): Promise<T> {
-  const resolved = path.resolve(effectiveGeminiHome(home))
-  const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  const key = canonicalHome(home)
   const previous = accountLocks.get(key) ?? Promise.resolve()
   const tail = previous.catch(() => {}).then(task)
   accountLocks.set(key, tail)

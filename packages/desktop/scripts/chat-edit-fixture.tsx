@@ -5,6 +5,7 @@ import { TaskChat } from '../src/renderer/src/components/TaskChat'
 import { saveComposerDraft } from '../src/renderer/src/composer-drafts'
 import { receiveChatItems, useChat } from '../src/renderer/src/chat-state'
 import { useCore } from '../src/renderer/src/core-store'
+import { usePanelShortcuts } from '../src/renderer/src/panel-shortcuts'
 import { backendAccess } from '../src/renderer/src/desktop-bridge'
 import { codexCommands } from '../../core/src/agents/codex/codex-commands'
 import '../src/renderer/src/styles.css'
@@ -59,7 +60,10 @@ const historic: ChatItem = {
 }
 function items(resumed = false): ChatItem[] {
   const withdrawn = localStorage.getItem('withdrawn')
-  return [historic, {
+  const replies: ChatItem[] = query.has('quote') ? [
+    { kind: 'assistant', id: 'reply', stageId, revision: 1, at: 2, text: 'First passage. Second passage.', streaming: false }
+  ] : []
+  return [historic, ...replies, {
     kind: 'state', id: 'state', stageId, revision: withdrawn || resumed ? 2 : 1, at: 2,
     queue: withdrawn || upload || leading || resume || query.has('copy') ? [] : [queue], models: [], permissionModes: [],
     permissionMode: null, model: null, effort: null, context: null, todos: [], activity: null, turnUsage: null, queued: null, steerable: false,
@@ -180,7 +184,7 @@ if (!leading && !resume && !query.has('reopen')) saveComposerDraft(id, {
   text: originalText, images: [image('a')], mentions: [reference(originalText, 'original.ts')], quotes: [originalQuote]
 })
 Object.assign(window, {
-  trace, finishResume: () => finishResume?.(), finishWithdrawal: () => finishWithdrawal?.(), coreError: () => useCore.getState().error,
+  trace, browserOpen: () => useCore.getState().browserPanelOpen, finishResume: () => finishResume?.(), finishWithdrawal: () => finishWithdrawal?.(), coreError: () => useCore.getState().error,
   completeTurn: () => useCore.setState({ conversations: { [id]: { ...conversation, chat: interrupt === 'next-turn' ? { turn: 'running', interruptTurnKey: 'turn-b' } : { turn: 'idle' } } } }),
   finishStop: () => finishStop?.(),
   finishUpload: () => {
@@ -190,6 +194,7 @@ Object.assign(window, {
   }
 })
 function CurrentChat() {
+  usePanelShortcuts()
   const current = useCore((state) => state.conversations[id])
   return <ConversationChat conversation={current} />
 }

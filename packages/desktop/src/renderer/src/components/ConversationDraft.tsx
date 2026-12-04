@@ -3,7 +3,7 @@ import { mergeComposerImages } from '../browser-context'
 import { useShortcutLabel } from '../keyboard-shortcuts'
 import { getLocale, t, tr } from '../i18n'
 import { useEffect, useMemo, useState } from 'react'
-import { agentDescriptor, ChatPermissionMode, type AgentKind, type AgentProfile, type ChatCatalog, type ConversationConfiguration } from '@antumi/protocol'
+import { agentDescriptor, ChatPermissionMode, needsCatalogForMode, resolveDefaultPermissionMode, type AgentKind, type AgentProfile, type ChatCatalog, type ConversationConfiguration } from '@antumi/protocol'
 import { closeConversationDraft, perform, reusableAgentAccount, reusableAgentProfile, selectConversation, switchDraftMode, type DraftCarry, useChatImagesSupported, useChatOptionsSupported, useConversationWorktreesSupported, useCore, useDiscussionModelProvidersSupported, useDiscussionsSupported, useFileMentionsSupported, usePastedTextSupported, useSourceInvestigateSupported, useStartBranchSupported } from '../core-store'
 import { keepHeldPastes, lostPastes, useComposerFiles } from '../composer-files'
 import { OtherProjectsHint } from './OtherProjectsHint'
@@ -23,14 +23,14 @@ import { useChatCommandMenu } from './ChatCommandMenu'
 import { useChatMentionMenu } from './ChatMentionMenu'
 import { MentionField, useMentionedText } from './ChatMentionField'
 import { messageReferences, writeMentionedText } from '../chat-mentions'
-import { defaultStartMode, effortLabel, modeOptions, modeTone, startModes, useAgentBackend } from './ChatOptionsBar'
+import { defaultStartMode, effortLabel, globalPermissionModeLabel, modeDescription, modeLabel, modeOptions, modeTone, startModes, useAgentBackend } from './ChatOptionsBar'
 import { ChatModelPicker, ChatPicker, modelMeta } from './ChatPicker'
 import { AgentIcon, CloseIcon, EnterIcon, ExternalIcon, SourceIcon } from './icons'
 import { ProjectPicker } from './ProjectPicker'
 import { DraftBranchPicker, useNonGitProjects, useProjectBranches } from './DraftBranchPicker'
 import { composerDraft, EMPTY_DRAFT, saveComposerDraft } from '../composer-drafts'
 import { inboxKey, investigationMode, rememberInvestigationProjects } from '../source-inboxes'
-import { rememberedPick, type DraftChoice } from '../draft-choices'
+import { draftChoiceFor, providerChoiceKey, rememberedPick, type DraftChoice } from '../draft-choices'
 import { catalogKey, providerFor } from '../model-provider-choice'
 import { ProviderPicker } from './ProviderPicker'
 import { AccountPicker } from './AccountPicker'
@@ -55,6 +55,50 @@ export function resolveDraftModel(picks: DraftPicks, agent: AgentKind | null, pr
   const selectedModel = pick.model && (!catalog || catalog.models.some((each) => each.id === pick.model)) ? pick.model : null
   const modelId = selectedModel ?? catalog?.models.find((each) => each.isDefault)?.id ?? null
   return { pick, selectedModel, modelId }
+}
+
+export type DraftPermissionResolution = {
+  mode: ChatPermissionMode | null
+  // Non-null when the global default permission mode is not offered by the agent (after its catalog
+  // settled where relevant) and the draft fell back to that agent's default mode.
+  fallbackFrom: ChatPermissionMode | null
+}
+
+export function resolveDraftPermissionMode(input: {
+  agent: AgentKind | null
+  offeredModes: readonly ChatPermissionMode[]
+  profile: AgentProfile | null
+  issue: boolean
+  reused: boolean
+  explicitMode: ChatPermissionMode | undefined
+  rememberedMode: ChatPermissionMode | undefined
+  investigationMode: ChatPermissionMode | null
+  globalDefault: ChatPermissionMode | null | undefined
+  catalogLoading: boolean
+  backend?: string | null
+  onProvider?: boolean
+}): DraftPermissionResolution {
+  const { agent, offeredModes, profile, issue, reused, explicitMode, rememberedMode, investigationMode: reading, globalDefault, catalogLoading, backend, onProvider } = input
+  if (!agent) return { mode: null, fallbackFrom: null }
+  if (profile?.capability === 'readOnly') return { mode: agentDescriptor(agent).readOnlyMode, fallbackFrom: null }
+  if (explicitMode !== undefined) {
+    return {
+      mode: offeredModes.includes(explicitMode) ? explicitMode : (issue ? reading : null) ?? defaultStartMode(agent, offeredModes),
+      fallbackFrom: null
+    }
+  }
+  if (issue) return { mode: reading ?? defaultStartMode(agent, offeredModes), fallbackFrom: null }
+  if (reused) {
+    const mode = rememberedMode && offeredModes.includes(rememberedMode) ? rememberedMode : defaultStartMode(agent, offeredModes)
+    return { mode, fallbackFrom: null }
+  }
+  if (globalDefault) {
+    const resolved = resolveDefaultPermissionMode(agent, globalDefault, offeredModes)
+    const waitingCatalog = catalogLoading && needsCatalogForMode(agent, globalDefault, backend, Boolean(onProvider))
+    return { mode: resolved.mode, fallbackFrom: resolved.fallback && !waitingCatalog ? globalDefault : null }
+  }
+  const mode = rememberedMode && offeredModes.includes(rememberedMode) ? rememberedMode : defaultStartMode(agent, offeredModes)
+  return { mode, fallbackFrom: null }
 }
 
 // A new conversation while chats are the default: the agent and projects are picked on the page,
@@ -148,12 +192,6 @@ export function ConversationDraft() {
   const width = usePreferences((s) => s.chatWidth)
   const typeface = useChatTypeface()
   const chatCommands = useCore((s) => s.chatCommands)
-  const discoveredCommands = useAgentCommands(agent ? {
-    agent, projectPaths, ...(profile ? { profileId: profile.id } : {}),
-    ...(providerId ? { modelProvider: providerId } : {}),
-    ...(pickedAccount ? { account: pickedAccount } : {})
-  } : null, commandQuery(text) !== null)
-  const commandEntries = useMemo(() => [...antumiEntries(chatCommands, projectPaths), ...agentEntries(discoveredCommands.commands ?? [])], [chatCommands, projectPaths, discoveredCommands.commands, getLocale()])
 
   const provider = providerOf(agent)
   const key = agent ? providerId ? `${agent}|${providerId}|${provider?.revision ?? 'missing'}` : agent : null
@@ -167,23 +205,62 @@ export function ConversationDraft() {
   }, [agent, key, provider, providerId, rpc, optionsSupported, catalogs])
 
   const catalog = key ? catalogs[key] : null
-  // A page starts where the agent was last started from it; a provider's models are its own.
+  // A page starts where the agent (and its picked provider, if any) was last started from it.
   const draftChoices = usePreferences((s) => s.draftChoices)
-  const remembered = agent && !providerId && !profile ? draftChoices[agent] : undefined
+  const providerDraftChoices = usePreferences((s) => s.providerDraftChoices)
+  const rememberedProvider = provider?.id ?? null
+  const remembered = agent && !profile && (!providerId || rememberedProvider)
+    ? draftChoiceFor(agent, rememberedProvider, draftChoices, providerDraftChoices)
+    : undefined
   const { pick, selectedModel, modelId } = resolveDraftModel(picks, agent, providerId, profile, remembered, catalog)
   const model = catalog?.models.find((each) => each.id === modelId)
   const efforts = model?.efforts ?? []
   // A mode the model or settings no longer allow falls back to that agent's available default.
-  const activeBackend = useAgentBackend(agent)
-  const offeredModes = agent ? startModes(agent, model, activeBackend) : []
-  const chosenMode = agent ? modes[agent] ?? (issue || analysis ? undefined : remembered?.mode) : undefined
+  const activeBackend = useAgentBackend(agent, Boolean(provider))
+  const offeredModes = agent ? startModes(agent, model, activeBackend, Boolean(provider)) : []
   const investigationModes = usePreferences((s) => s.investigationModes)
   const reading = agent && (issue || analysis) ? investigationMode(agent, offeredModes, analysis ? undefined : investigationModes[agent]) : null
-  const mode = profile?.capability === 'readOnly' && agent ? agentDescriptor(agent).readOnlyMode : agent ? (chosenMode && offeredModes.includes(chosenMode) ? chosenMode : reading ?? defaultStartMode(agent, offeredModes)) : null
+  const globalDefaultPermission = useCore((s) => s.chatSettings?.defaultPermissionMode)
+  const { mode, fallbackFrom } = resolveDraftPermissionMode({
+    agent,
+    offeredModes,
+    profile,
+    issue: Boolean(issue || analysis),
+    reused: Boolean(initial),
+    explicitMode: agent ? modes[agent] : undefined,
+    rememberedMode: remembered?.mode,
+    investigationMode: reading,
+    globalDefault: globalDefaultPermission,
+    catalogLoading: Boolean(agent && optionsSupported && catalog === undefined),
+    backend: activeBackend,
+    onProvider: Boolean(provider)
+  })
+  const currentModeDescription = agent && mode ? modeDescription(agent, mode) : null
+  const permissionNote = agent && optionsSupported && mode
+    ? fallbackFrom
+      ? {
+          tone: 'fallback' as const,
+          text: currentModeDescription
+            ? t('ConversationDraft.defaultPermissionFallbackWithDescription', { requested: globalPermissionModeLabel(fallbackFrom), agent: agentLabel(agent), actual: modeLabel(agent, mode), description: currentModeDescription })
+            : t('ConversationDraft.defaultPermissionFallback', { requested: globalPermissionModeLabel(fallbackFrom), agent: agentLabel(agent), actual: modeLabel(agent, mode) })
+        }
+      : (mode === 'acceptEdits' || mode === 'auto' || mode === 'bypass') && currentModeDescription
+        ? {
+            tone: mode === 'bypass' ? ('bypass' as const) : undefined,
+            text: t('ConversationDraft.permissionModeSummary', { mode: modeLabel(agent, mode), description: currentModeDescription })
+          }
+        : null
+    : null
   const effort = pick.effort && (!catalog || efforts.includes(pick.effort)) ? pick.effort : null
   // The agent will work in the first project picked.
   const mentionMenu = useChatMentionMenu({ value, setText, setValue, roots: projectPaths, cwd: projectPaths[0] ?? null, agent, draft: { profileId: profile?.id, permissionMode: mode ?? undefined, ...startOptions() } })
-  const commandMenu = useChatCommandMenu({ text, entries: commandEntries, agentLabel: agent ? agentLabel(agent) : '', input: mentionMenu.inputProps.input, completeOnly: true, loading: discoveredCommands.loading, sendCommand: () => {} })
+  const discoveredCommands = useAgentCommands(agent ? {
+    agent, projectPaths, ...(profile ? { profileId: profile.id } : {}),
+    ...(providerId ? { modelProvider: providerId } : {}),
+    ...(pickedAccount ? { account: pickedAccount } : {})
+  } : null, commandQuery(text, mentionMenu.caret, value.mentions) !== null)
+  const commandEntries = useMemo(() => [...antumiEntries(chatCommands, projectPaths), ...agentEntries(discoveredCommands.commands ?? [])], [chatCommands, projectPaths, discoveredCommands.commands, getLocale()])
+  const commandMenu = useChatCommandMenu({ text, caret: mentionMenu.caret, mentions: value.mentions, entries: commandEntries, agentLabel: agent ? agentLabel(agent) : '', input: mentionMenu.inputProps.input, completeOnly: true, loading: discoveredCommands.loading, sendCommand: () => {} })
   // An issue's note goes with the conversation's start, so a long paste in it stays text.
   const files = useComposerFiles({
     conversationId: null, cwd: projectPaths[0] ?? null, input: mentionMenu.inputProps.input, setValue, addImages: attached.add,
@@ -202,7 +279,13 @@ export function ConversationDraft() {
     return modelText(models.find((each) => each.id === id))
   }
   const remember = (choice: DraftChoice) => {
-    if (agent && !providerId && !profile) setPreference('draftChoices', { ...draftChoices, [agent]: { ...draftChoices[agent], ...choice } })
+    if (!agent || profile) return
+    if (rememberedProvider) {
+      const route = providerChoiceKey(agent, rememberedProvider)
+      setPreference('providerDraftChoices', { ...providerDraftChoices, [route]: { ...providerDraftChoices[route], ...choice } })
+    } else if (!providerId) {
+      setPreference('draftChoices', { ...draftChoices, [agent]: { ...draftChoices[agent], ...choice } })
+    }
   }
   const choose = (next: { model?: string; effort?: string }) => {
     if (!pickKey) return
@@ -385,8 +468,9 @@ export function ConversationDraft() {
                 aria-label={t('ConversationDraft.firstMessage')}
                 placeholder={!agent ? t('ConversationDraft.chooseAnAgentAboveFirst') : issue ? t('ConversationDraft.additionalInstructionsOptionalEnterToInvestigate', { send: sendHint }) : t('ConversationDraft.sendTheFirstMessageToEnterToSend', { value1: profile?.name ?? agentLabel(agent), send: sendHint })}
                 onPasteCapture={(event) => {
-                  if (imagesSupported && !busy) attached.handlers.onPaste(event)
+                  commandMenu.onPaste(event.clipboardData.getData('text/plain'))
                   files.onPasteCapture(event)
+                  if (!event.defaultPrevented && imagesSupported && !busy) attached.handlers.onPaste(event)
                 }}
                 onKeyDownCapture={(event) => {
                   if (commandMenu.onKeyDown(event) || mentionMenu.onKeyDown(event) || !sendsMessage(event)) return
@@ -398,9 +482,13 @@ export function ConversationDraft() {
                 {(imagesSupported || files.picksFiles) && <ChatAddMenu disabled={busy} onAdd={attached.add} onFiles={files.picksFiles ? files.addPicked : undefined} />}
                 {agent && (
                   <ProviderPicker agent={agent} value={providerId} hideWhenLocalOnly disabled={busy || Boolean(profile)} onChange={(next) => {
-                    // Models differ between accounts, so what was picked for the old one goes.
+                    // Models and remembered modes differ between accounts and providers.
                     setProviderId(next)
                     setPicks({})
+                    setModes((current) => {
+                      const { [agent]: _dropped, ...rest } = current
+                      return rest
+                    })
                   }} />
                 )}
                 {agent && !providerId && (
@@ -417,6 +505,7 @@ export function ConversationDraft() {
                       placeholder={t('ChatHandoff.permissionMode')}
                       options={modeOptions(agent, offeredModes)}
                       tone={modeTone(mode)}
+                      title={currentModeDescription ?? undefined}
                       disabled={busy || profile?.capability === 'readOnly'}
                       onChange={(value) => {
                         const picked = ChatPermissionMode.safeParse(value)
@@ -457,6 +546,11 @@ export function ConversationDraft() {
                 </button>
               </div>
             </div>
+            {permissionNote && (
+              <p className="chat-draft-permission-note" data-tone={permissionNote.tone} role={permissionNote.tone ? 'status' : undefined}>
+                {permissionNote.text}
+              </p>
+            )}
           </div>
         </div>
       </div>

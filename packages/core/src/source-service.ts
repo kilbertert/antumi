@@ -333,6 +333,13 @@ export class SourceService {
     })
   }
 
+  // An instance's settings as saved over the provider's defaults, for the integrations that reuse
+  // its credential (the GitLab instance a token is for); never returned by RPC.
+  instanceSettings(id: string, instance: string): SourceSettings | null {
+    const provider = this.providers.find((entry) => entry.id === id)
+    return provider ? { ...(this.configured(provider, instance)?.settings ?? this.defaults(provider)) } : null
+  }
+
   saveSettings(params: RpcParsedParams<'sources.saveSettings'>) {
     return this.track(params.provider, () => this.saveSettingsInner(params))
   }

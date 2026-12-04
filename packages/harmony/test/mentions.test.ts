@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { AGENT_KINDS, agentDescriptor } from '@antumi/protocol'
-import { agentPicks, expandSaved, filePicks, placePick, rankPicks, readsPathMentions, savedCommands, squadPicks, squadText, triggerAt } from '../entry/src/main/ets/model/mentions'
+import { agentPicks, commandPicks, expandSaved, filePicks, placePick, rankPicks, pathText, readsPathMentions, savedCommands, squadPicks, squadText, triggerAt } from '../entry/src/main/ets/model/mentions'
 import type { Suggestion } from '../entry/src/main/ets/model/mentions'
 
 // The phone's @ and / as the desktop's composer has them (chat-mentions.ts, chat-commands.ts).
@@ -14,12 +14,28 @@ describe('the HarmonyOS @ and / menus', () => {
     // Chinese runs straight into it; an address is no mention.
     expect(triggerAt('看看@READ', 7)).toEqual({ kind: 'mention', start: 2, end: 7, query: 'READ' })
     expect(triggerAt('mail me@host', 12)).toBeNull()
-    // The caret inside the word: it runs to the word's end.
-    expect(triggerAt('@abc def', 2)).toEqual({ kind: 'mention', start: 0, end: 4, query: 'a' })
-    // A / only opens the input, and only while nothing else follows.
+    // Only the part before the caret is replaced.
+    expect(triggerAt('@abc def', 2)).toEqual({ kind: 'mention', start: 0, end: 2, query: 'a' })
+    // Command and skill lookups preserve following text.
     expect(triggerAt('/rev', 4)).toEqual({ kind: 'command', start: 0, end: 4, query: 'rev' })
-    expect(triggerAt('/review the diff', 7)).toBeNull()
-    expect(triggerAt('see /tmp', 8)).toBeNull()
+    expect(triggerAt('/review the diff', 7)?.query).toBe('review')
+    expect(triggerAt('see /tmp', 8)).toEqual({ kind: 'command', start: 4, end: 8, query: 'tmp' })
+    expect(triggerAt('see /tmp/re', 11)).toBeNull()
+    expect(placePick('请看@然后继续', triggerAt('请看@然后继续', 3)!, 'a.ts')).toEqual({ text: '请看 a.ts 然后继续', caret: 8 })
+  })
+
+  it('keeps prefix-only skills at the start and inserts consecutive inline skills before existing prose', () => {
+    const inline = { name: 'check', description: '', argumentHint: null, skill: true, inline: true }
+    const prefix = { name: 'skill:review', description: '', argumentHint: null, skill: true }
+    const commands = [inline, prefix, { ...prefix, name: 'compact', skill: false }]
+    expect(commandPicks(triggerAt('/', 1)!, commands, []).map((pick) => pick.name)).toEqual(['check', 'skill:review', 'compact'])
+    const text = '/check 再用 /ch复核'
+    const range = triggerAt(text, text.indexOf('复'))!
+    const picks = commandPicks(range, commands, [])
+    expect(picks.map((pick) => pick.name)).toEqual(['check'])
+    expect(placePick(text, range, picks[0]!.text).text).toBe('/check 再用 /check 复核')
+    const twice = '请看 a.ts @然后继续'
+    expect(placePick(twice, triggerAt(twice, twice.indexOf('@') + 1)!, 'b.ts').text).toBe('请看 a.ts b.ts 然后继续')
   })
 
   it('ranks names that start with the query first, then names and details with it', () => {
@@ -35,6 +51,7 @@ describe('the HarmonyOS @ and / menus', () => {
     ]
     expect(filePicks(found, 'claude', '/w/app').map((each) => each.text)).toEqual(['@src/main.ts', '@"/w/api/my docs/"'])
     expect(filePicks(found, 'codex', '/w/app').map((each) => [each.name, each.detail, each.text])).toEqual([['main.ts', 'src', 'src/main.ts'], ['my docs/', '', '`/w/api/my docs/`']])
+    expect(pathText('/review', null, false, 'codex')).toBe('`/review`')
     const trigger = triggerAt('fix @ma please', 7)!
     expect(placePick('fix @ma please', trigger, '@src/main.ts')).toEqual({ text: 'fix @src/main.ts please', caret: 17 })
     // A pick into text that runs straight into the word (Chinese) is set apart from it.
@@ -57,6 +74,9 @@ describe('the HarmonyOS @ and / menus', () => {
       { description: 'nameless', prompt: 'x' }
     ], ['/w/app'])
     expect(saved.map((each) => each.name)).toEqual(['review', 'ship'])
+    const local = { name: 'local', description: '', prompt: 'Local', projectPath: 'C:\\code' }
+    expect(savedCommands([local], ['C:\\code\\repo'])).toHaveLength(1)
+    expect(savedCommands([local], ['C:\\'])).toHaveLength(0)
     expect(expandSaved('/review the login page', saved)).toBe('Review the login page carefully')
     expect(expandSaved('/Ship', saved)).toBe('Ship it')
     expect(expandSaved('/compact', saved)).toBeNull()

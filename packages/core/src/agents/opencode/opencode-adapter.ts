@@ -5,9 +5,10 @@ import { Rejection } from '../../rejection'
 import type { AgentAdapter, AgentStage } from '../agent-adapter'
 import { clearMcpReadyFile, mcpReadyFile, mcpReadyWithin, mcpServerReporting } from '../mcp-ready-file'
 import { OPENCODE_MODES, OpenCodeAcp } from './opencode-acp'
-import { detectOpenCode, opencodeCatalog, opencodeInstallation, requireOpenCode } from './opencode-cli'
+import { detectOpenCode, opencodeCatalog, opencodeCompatible, opencodeInstallation, requireOpenCode } from './opencode-cli'
 import { PROVIDER_KEY_ENV, PROVIDER_MARK_ENV } from '../../provider-launch'
 import { opencodeConfig, opencodeProviderModels } from './opencode-config'
+import { opencodeMcpToolName } from './opencode-dialect'
 import { opencodeRewind } from './opencode-rewind'
 
 const readyFile = (stage: AgentStage) => mcpReadyFile(stage, 'opencode')
@@ -25,7 +26,23 @@ export const opencode: AgentAdapter = {
     return [path.join(config, 'skill'), path.join(config, 'skills'), ...claude, path.join(os.homedir(), '.agents', 'skills')]
   },
   transcripts: opencodeTranscripts(),
-  maintenance: { packageName: '@opencode/cli', brew: { name: 'opencode', cask: false }, native: { roots: { darwin: ['.opencode/bin'], linux: ['.opencode/bin'] }, args: ['upgrade'], latestUrl: 'https://registry.npmjs.org/@opencode/cli/latest' } },
+  maintenance: {
+    packageName: '@opencode/cli',
+    // OpenCode's own tap, sst/tap before it moved, keeps opencode on 1.x and ships 2.x as opencode-v2,
+    // which conflicts with it.
+    brew: {
+      name: 'opencode',
+      cask: false,
+      tap: { names: ['anomalyco/tap', 'sst/tap'], formulae: ['opencode-v2'], latestUrl: 'https://registry.npmjs.org/@opencode/cli/latest', replaced: { opencode: 'opencode-v2' } }
+    },
+    native: {
+      roots: { darwin: ['.opencode/bin'], linux: ['.opencode/bin'] },
+      args: ['upgrade'],
+      // OpenCode 1.x's `upgrade` stays on 1.x unless `--major` is passed to migrate to 2.x.
+      extraArgs: (version) => version !== null && !opencodeCompatible(version) ? ['--major'] : [],
+      latestUrl: 'https://registry.npmjs.org/@opencode/cli/latest'
+    }
+  },
   createDriver: (stageId, options) => new OpenCodeAcp(stageId, options),
   // Extra projects and a vault it may write go in the ACP session's additionalDirectories, and
   // Antumi's MCP servers in its mcpServers (AcpDriver); the rest rides in its config.
@@ -51,6 +68,7 @@ export const opencode: AgentAdapter = {
   // Its agents allow every tool unless the user's config says otherwise, Antumi's terminal tools
   // among them, so Antumi asks in the chat.
   mcpApproval: 'antumi',
+  mcpToolName: opencodeMcpToolName,
   catalog: opencodeCatalog,
   detect: detectOpenCode,
   installation: opencodeInstallation,

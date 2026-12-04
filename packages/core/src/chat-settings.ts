@@ -2,7 +2,7 @@ import { AgentProxySettings, DEFAULT_AGENT_PROXY_SETTINGS, validateAgentProxySet
 import { Rejection } from './rejection'
 import path from 'node:path'
 import { z } from 'zod'
-import { AGENT_KINDS, ChatSettings, DEFAULT_WORKTREE_CLEAN_DAYS, KnowledgeBase, TitleNaming, UnattendedMode, freshBackends } from '@antumi/protocol'
+import { AGENT_KINDS, ChatPermissionMode, ChatSettings, DEFAULT_WORKTREE_CLEAN_DAYS, KnowledgeBase, TitleNaming, UnattendedMode, freshBackends } from '@antumi/protocol'
 import { readJsonIfExists, writePrivateJson } from '@antumi/protocol/node'
 
 // Suggestions on, as in Claude Code itself; a title summed up after the first turn, since the first
@@ -20,6 +20,7 @@ const DEFAULTS = {
   titleNaming: 'first',
   titleModels: {},
   unattendedMode: 'acceptEdits',
+  defaultPermissionMode: null,
   agentBackends: {},
   maxConcurrentAgents: 20,
   agentConcurrency: Object.fromEntries(AGENT_KINDS.map((kind) => [kind, DEFAULT_AGENT_CONCURRENCY])),
@@ -44,6 +45,7 @@ const Saved = z.object({
   titleNaming: TitleNaming.catch(DEFAULTS.titleNaming),
   titleModels: ChatSettings.shape.titleModels.unwrap().catch(DEFAULTS.titleModels),
   unattendedMode: UnattendedMode.catch(DEFAULTS.unattendedMode),
+  defaultPermissionMode: ChatPermissionMode.nullable().catch(DEFAULTS.defaultPermissionMode),
   agentBackends: ChatSettings.shape.agentBackends.unwrap().catch(DEFAULTS.agentBackends),
   maxConcurrentAgents: ChatSettings.shape.maxConcurrentAgents.unwrap().catch(DEFAULTS.maxConcurrentAgents),
   agentConcurrency: ChatSettings.shape.agentConcurrency.unwrap().catch(DEFAULTS.agentConcurrency),
@@ -114,6 +116,7 @@ export class ChatSettingsStore {
       titleNaming: patch.titleNaming ?? this.settings.titleNaming,
       titleModels: patch.titleModels ?? this.settings.titleModels,
       unattendedMode: patch.unattendedMode ?? this.settings.unattendedMode,
+      defaultPermissionMode: patch.defaultPermissionMode === undefined ? this.settings.defaultPermissionMode : patch.defaultPermissionMode,
       agentBackends: { ...this.settings.agentBackends, ...patch.agentBackends },
       maxConcurrentAgents: patch.maxConcurrentAgents ?? this.settings.maxConcurrentAgents,
       agentConcurrency: { ...this.settings.agentConcurrency, ...patch.agentConcurrency },

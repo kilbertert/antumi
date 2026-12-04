@@ -1,17 +1,18 @@
 package app.antumi.android
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
-import app.antumi.push.TaskReviewNotices
+import app.antumi.push.PairedNotices
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class AntumiAndroidModule : Module() {
     companion object {
-        const val OPEN_CONVERSATION_NOTICE = TaskReviewNotices.OPEN_NOTICE
+        const val OPEN_CONVERSATION_NOTICE = PairedNotices.OPEN_NOTICE
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -19,7 +20,7 @@ class AntumiAndroidModule : Module() {
     private var serviceOwner: Int? = null
     private var tappedNotice: String? = null
     private val notices by lazy { ConversationNotices(requireNotNull(appContext.reactContext).applicationContext) }
-    private val taskReviews by lazy { TaskReviewNotices(requireNotNull(appContext.reactContext).applicationContext) }
+    private val taskReviews by lazy { PairedNotices(requireNotNull(appContext.reactContext).applicationContext) }
 
     private fun noticeToken(intent: Intent?) = notices.token(intent) ?: taskReviews.token(intent)
 
@@ -70,7 +71,7 @@ class AntumiAndroidModule : Module() {
             notices.showFailure(computer, pairedAt, conversation, channel, body, id)
         }.runOnQueue(expo.modules.kotlin.functions.Queues.MAIN)
         AsyncFunction("showTaskReview") { computer: String, pairedAt: Double, task: String, channel: String, id: String ->
-            if (notices.allowed(channel)) taskReviews.show(computer, pairedAt, task, id, ConversationNotices.CHANNEL)
+            if (notices.allowed(channel)) taskReviews.showTask(computer, pairedAt, task, id, ConversationNotices.CHANNEL)
         }.runOnQueue(expo.modules.kotlin.functions.Queues.MAIN)
         AsyncFunction("clearNotices") { computer: String, conversation: String ->
             notices.clear(computer, conversation)
@@ -79,6 +80,14 @@ class AntumiAndroidModule : Module() {
             val token = tappedNotice ?: noticeToken(appContext.currentActivity?.intent)
             tappedNotice = null
             token?.let { notices.take(it) ?: taskReviews.take(it) }
+        }.runOnQueue(expo.modules.kotlin.functions.Queues.MAIN)
+
+        AsyncFunction("installUpdate") { contentUri: String ->
+            val activity = requireNotNull(appContext.currentActivity)
+            activity.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(Uri.parse(contentUri), "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
         }.runOnQueue(expo.modules.kotlin.functions.Queues.MAIN)
 
         OnNewIntent { intent ->

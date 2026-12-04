@@ -1,3 +1,4 @@
+import { connect } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { BridgeLink, type BridgeLinkState } from './bridge-link'
@@ -73,6 +74,30 @@ describe('the bridge', () => {
 
   it('refuses a phone before its socket opens while its computer is away', async () => {
     const { address } = await bridge()
+    const { socket } = phone(address)
+    const status = await new Promise<number>((resolve) => {
+      socket.on('unexpected-response', (_request, response) => resolve(response.statusCode ?? 0))
+      socket.on('open', () => resolve(101))
+    })
+    expect(status).toBe(404)
+  })
+
+  it('refuses a malformed upgrade URL with 400 and stays up', async () => {
+    const { address } = await bridge()
+    const port = Number(address.split(':')[1])
+    const statusLine = await new Promise<string>((resolve, reject) => {
+      let response = ''
+      const socket = connect(port, '127.0.0.1', () => {
+        socket.write('GET //: HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')
+      })
+      socket.on('data', (chunk) => { response += chunk.toString() })
+      socket.on('close', () => resolve(response.split('\r\n')[0] ?? ''))
+      socket.on('error', (error) => {
+        if (response) resolve(response.split('\r\n')[0] ?? '')
+        else reject(error)
+      })
+    })
+    expect(statusLine).toBe('HTTP/1.1 400 Bad Request')
     const { socket } = phone(address)
     const status = await new Promise<number>((resolve) => {
       socket.on('unexpected-response', (_request, response) => resolve(response.statusCode ?? 0))

@@ -99,9 +99,12 @@ function fromCodex(raw: unknown, codexHome: string): FoundMcpServer | null {
   return { source: 'codex', name, transport: { type: 'http', url: transport.url, headers: transport.http_headers ?? {} }, problem: null }
 }
 
-const runCodex = async () => {
+export const runCodex = async () => {
   const launch = planLaunch('codex', ['mcp', 'list', '--json'], os.homedir(), process.env)
-  const { stdout } = await promisify(execFile)(launch.file, launch.args, { env: launch.env, timeout: 15_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true })
+  const pending = promisify(execFile)(launch.file, launch.args, { env: launch.env, timeout: 15_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true })
+  // Read-only probes have no input. Some Windows launchers wait for EOF before exiting.
+  pending.child.stdin?.end()
+  const { stdout } = await pending
   return stdout
 }
 

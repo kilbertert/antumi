@@ -102,6 +102,12 @@ describe('diffCounts', () => {
   it('counts added and removed lines, not the file headers', () => {
     expect(diffCounts([{ patch: '--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-old\n+new\n+more' }, { patch: '' }])).toEqual({ added: 2, removed: 1 })
   })
+
+  it('counts removed -- comments and added ++ lines inside numbered and bare hunks', () => {
+    expect(diffCounts([{ patch: '--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n--- filter\n-select 1\n+++keep\n+select 2' }])).toEqual({ added: 2, removed: 2 })
+    expect(diffCounts([{ patch: '@@\n--- filter\n+++keep' }])).toEqual({ added: 1, removed: 1 })
+    expect(diffCounts([{ patch: '+one\n+++two\n+---' }])).toEqual({ added: 3, removed: 0 })
+  })
 })
 
 describe('workedFor', () => {

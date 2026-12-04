@@ -1,0 +1,88 @@
+import type { AgentCliInstallation, ChatCatalog } from '@antumi/protocol'
+import type { AccountSupport, AgentAdapter } from '../agent-adapter'
+import { AcpDriver } from '../acp/acp-driver'
+import { probeChatCatalog } from '../../chat-catalog'
+import { codebuddy } from '../codebuddy/codebuddy-adapter'
+import { requireCodebuddy } from '../codebuddy/codebuddy-cli'
+import { codebuddyAccounts } from '../codebuddy/codebuddy-account'
+import { codebuddyHome } from '../codebuddy/codebuddy-transcripts'
+import { prepareWorkbuddyHome } from './workbuddy-account-home'
+import { workbuddyHomes, workbuddyTranscripts } from './workbuddy-transcripts'
+import { workbuddyDialect } from './workbuddy-dialect'
+import { workbuddyOrigin } from './workbuddy-credits'
+import { renewalDue, sessionEnded } from './workbuddy-signin'
+
+// Session creation lists its models, each with the credits it costs, without sending anything to the model.
+// The models are the account's: asked as the account the agent runs as (its folder, its login or key, its site), since the CLI lists
+// none for one it is not signed in as.
+export async function workbuddyCatalog(cwd: string, account?: { id: string; home?: string; env?: Record<string, string> }): Promise<ChatCatalog | null> {
+  return probeChatCatalog(new AcpDriver(workbuddyDialect, 'catalog', { cwd, extraDirs: [], resume: null }), { command: await requireCodebuddy(), args: ['--acp'], ...(account?.env ? { env: account.env } : {}) }, cwd, undefined, 'workbuddy')
+}
+
+// The published CodeBuddy Code CLI, on npm for macOS, Linux and Windows alike (it needs Node.js 18 or later). The WorkBuddy
+// app's own bundle carries only a reduced build that starts for the app alone, so it is not run.
+export function workbuddyInstallation(platform: NodeJS.Platform): AgentCliInstallation {
+  return { agent: 'workbuddy', shell: platform === 'win32' ? 'powershell' : 'bash', command: 'npm install -g @tencent-ai/codebuddy-code' }
+}
+
+// WorkBuddy is CodeBuddy Code under its own name: the same command, folders, sessions and API-key accounts, a dialect that
+// reads each model's credit multiplier, and the words of an account out of credits.
+// What of CodeBuddy's adapter is CodeBuddy's own and not WorkBuddy's: the sessions its terminal kept, and the sign-in it
+// reads (one for the whole machine, CodeBuddy's). Left out here, so neither is taken for WorkBuddy's.
+const { transcripts: _terminalSessions, signedIn: _codebuddySignIn, ...shared } = codebuddy
+
+// The same folders and API keys as CodeBuddy's, and the login of the WorkBuddy account run on as WorkBuddy's own app does: its access
+// token as the agent's auth token, no key, and the app's own client headers. The agent sends its own User-Agent; that one is left alone.
+const EDITION_ENV: Record<string, string> = { international: '', china: 'internal' }
+export const workbuddyAccounts: AccountSupport = {
+  ...codebuddyAccounts,
+  // No account of the user's own: the CLI's own sign-in is CodeBuddy's.
+  own: false,
+  credits: { origin: workbuddyOrigin, renewalDue, sessionEnded },
+  // Its sessions are the WorkBuddy app's for its site (workbuddy-account-home.ts); the user's own account has no folder of its own.
+  prepare: (home, account) => prepareWorkbuddyHome(home, account?.edition ?? 'china', { homes: workbuddyHomes(), codebuddy: codebuddyHome(), ownSessions: account?.sessions() ?? [] }),
+  loginToken: (accessToken, edition, headers) => ({
+    CODEBUDDY_AUTH_TOKEN: accessToken,
+    CODEBUDDY_API_KEY: '',
+    CODEBUDDY_INTERNET_ENVIRONMENT: EDITION_ENV[edition] ?? '',
+    CODEBUDDY_CUSTOM_HEADERS: Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'user-agent').map(([name, value]) => `${name}: ${value}`).join('\n')
+  })
+}
+
+// The plugins installed in WorkBuddy's own store (workbuddy-plugins.ts), set by core at its start: each start loads them as plugin folders.
+// None until core says where the store is.
+let plugins: { dirs(): Promise<string[]> } | null = null
+// The account an imported session of a site continues on, set by core, which knows the accounts.
+let accountOfSite: ((edition: string) => string | null) | null = null
+export function setWorkbuddyAccountOfSite(resolve: ((edition: string) => string | null) | null): void {
+  accountOfSite = resolve
+}
+export function setWorkbuddyPlugins(store: { dirs(): Promise<string[]> } | null): void {
+  plugins = store
+}
+
+export const workbuddy: AgentAdapter = {
+  ...shared,
+  kind: 'workbuddy',
+  // The WorkBuddy app's own sessions, of both its builds, offered for import; each continues on an account of its site.
+  transcripts: workbuddyTranscripts(undefined, (edition) => accountOfSite?.(edition) ?? null),
+  accounts: workbuddyAccounts,
+  // WorkBuddy has no sign-in of the user's own to read: its accounts are API keys, which core judges by the key held, and
+  // the one without a key is not signed in.
+  signedIn: async (home) => home === undefined ? false : null,
+  createDriver: (stageId, options) => new AcpDriver(workbuddyDialect, stageId, options),
+  permissionModes: Object.keys(workbuddyDialect.modes),
+  catalog: workbuddyCatalog,
+  installation: workbuddyInstallation,
+  launch: {
+    ...shared.launch!,
+    // Its installed plugins, as plugin folders; none for a locked-down start, and none when the store cannot say.
+    prepare: async (stage, mcp, launch) => {
+      const base = await shared.launch!.prepare(stage, mcp, launch)
+      const dirs = launch.lockdown || !plugins ? [] : await plugins.dirs().catch(() => [])
+      return dirs.length ? { ...base, args: [...(base.args ?? []), ...dirs.flatMap((dir) => ['--plugin-dir', dir])] } : base
+    }
+  },
+  // The same CLI finds and runs both: either name on PATH is it.
+  discovery: { commands: ['codebuddy', 'cbc'], applications: {} }
+}

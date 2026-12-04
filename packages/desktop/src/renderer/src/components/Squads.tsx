@@ -18,6 +18,8 @@ import { effortLabel } from './ChatOptionsBar'
 import { ChatPicker } from './ChatPicker'
 import { Segmented } from './SettingsControls'
 import { SidebarPinnedAgents } from './SidebarPinnedAgents'
+import { ListSearch } from './ListSearch'
+import { narrowList, searchNeedle } from '../list-search'
 
 const MAX_MEMBERS = 5
 const LEADER_DUTY = () => t('Squads.readOnlyLeaderBreaksDownWorkAssignsMembers')
@@ -67,7 +69,9 @@ function SquadList() {
   const archived = all.filter((squad) => squad.archivedAt !== null)
   const [tab, setTab] = useState<Tab>('active')
   const tabsId = useId()
-  const shown = tab === 'archived' ? archived : all.filter((squad) => squad.archivedAt === null)
+  const [query, setQuery] = useState('')
+  const shown = narrowList(all, tab, query)
+  const searching = searchNeedle(query) !== ''
   // Read once a render: the cards say how long ago each changed.
   const now = Date.now()
   return (
@@ -76,11 +80,12 @@ function SquadList() {
         <span id={tabsId} className="visually-hidden">{t('RoutinesSection.show')}</span>
         <Segmented labelId={tabsId} value={tab} options={[{ value: 'active', label: t('Squads.inUse', { value1: all.length - archived.length }) }, { value: 'archived', label: t('Squads.archived', { value1: archived.length }) }]} onChange={setTab} />
       </div>
-      {tab === 'archived' && shown.length === 0 ? <p className="worktrees-empty muted">{t('Squads.noArchivedSquads')}</p> : (
+      <ListSearch label={t('Squads.search')} hint={t('ListSearch.byNameOrDescription')} value={query} onChange={setQuery} />
+      {searching && shown.length === 0 ? <p className="worktrees-empty muted">{t('Squads.noSearchMatches', { query: query.trim() })}</p> : tab === 'archived' && shown.length === 0 ? <p className="worktrees-empty muted">{t('Squads.noArchivedSquads')}</p> : (
         <ul className="squad-cards">
           {shown.map((squad) => <SquadCard key={squad.id} squad={squad} now={now} />)}
           {/* The header's button again, where the eye ends up: with none yet, it is the page. */}
-          {tab === 'active' && (
+          {tab === 'active' && !searching && (
             <li>
               <button type="button" className="squad-card squad-card-new" onClick={() => selectSquad(null, true)}>{tr('Squads.newSquad', { value1: <span className="squad-card-plus"><PlusIcon /></span>, value2: <span className="squad-card-new-hint">{t('Squads.preFillLeaderDeveloperReviewerRoles')}</span> })}</button>
             </li>

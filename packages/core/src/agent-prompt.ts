@@ -1,10 +1,15 @@
 import path from 'node:path'
+import { isMemoryNoteParagraph } from './agent-memory-note'
+import { PLAN_NOTE } from './plan-replies'
 import {
+  AGENT_CALL_TOOLS,
+  SQUAD_CALL_TOOLS,
   isFinished,
   knowledgeBaseKind,
   shortTaskId,
   taskPrompt,
   todoToolName,
+  MEMORY_NOTE_TOOL,
   untrustedSource,
   type KnowledgeBase,
   type SnapshotImagePath,
@@ -224,6 +229,50 @@ export function startNote({ knowledgeBase, todos, instructions }: { knowledgeBas
 }
 
 const USER_TODO_NOTE = `回复里列出要用户之后去做的事时（上线前要做的、要用户去验证或配置的、要和别人对齐的、这一轮做不完留到以后的），用 Antumi 的 ${todoToolName('add')} 工具把它们记成这条会话的待办，用户会在 Antumi 里逐项勾掉；记之前用 ${todoToolName('list')} 看看是否已经记过，用户说某件事办完了就用 ${todoToolName('check')} 勾掉。你这一轮自己要做的步骤不要记。`
+
+// What a conversation that may call other agents is told of calling them. tool: each tool by the name its model sees it under (for
+// some agents no longer the tool's own). memoryTool: the tool that keeps a note for an agent, where there is one.
+export function agentCallsNote(tool: (name: string) => string, memoryTool: string | null): string {
+  return `用户用 @ 点名智能体时，先查找对应智能体并委派，不要自行代替它回答。需要其他专业智能体协助时，可用 Antumi 的 ${tool(AGENT_CALL_TOOLS.list)} 查找可调用的智能体（用户配置的，以及本机可直接调用的外部智能体），再用 ${tool(AGENT_CALL_TOOLS.dispatch)} 委派具体子任务（说明目标、必要背景、文件范围和交付要求）。这是独立子会话，不自动继承聊天历史。只读委派和 workspace: worktree 的开发委派派出即开始，在主会话目录里改文件的开发委派等这一轮结束才开始；派出只读审阅后，别再改派给它看的那些文件，等它的结果回来。结果都在这一轮结束后交回，Antumi 会自动继续当前会话，所以派完没有别的事就结束回合。用 ${tool(AGENT_CALL_TOOLS.status)} 查看进度；不要反复轮询。在主会话目录里改文件的开发活能按目录拆开、互不重叠时，派成几个开发委派，各自用 scope 写明能改的目录（包括它运行的命令会写到的目录），它们会同时进行；不传 scope 的开发委派占整个项目，只能一个一个来。${memoryTool ? `用户对某个智能体的工作提出今后也适用的要求或纠正时，用 ${tool(memoryTool)} 记进它的记忆：这些话是在这里说的，它自己听不到。` : ''}跨很多目录、彼此不重叠的机械性改动，可以拆成几个 workspace: worktree 的开发委派同时做：先把自己的改动提交，派出后可以继续做不相关的事，但别改派出去的那些文件；结果回来后合并各个分支（git merge），解决冲突，重新跑检查。`
+}
+
+// Likewise for calling a team.
+export function teamCallsNote(tool: (name: string) => string): string {
+  return `用户 @团队（含 antumi://squad/<id> 引用）时，用 ${tool(SQUAD_CALL_TOOLS.list)} 查找准确团队，再用 ${tool(SQUAD_CALL_TOOLS.dispatch)} 交给该团队，不代替团队完成。指令须带必要背景、项目范围和验收标准。团队在独立任务工作区开发，按当前授权直接执行。派出后结束回合，结果会自动交回；收到有效提交后检查主工作区并在当前授权内合并、解决冲突和重新验证，不自动 push 或接受任务。`
+}
+
+// What a message sent over ACP, which has no system prompt, carries ahead of the user's words: Antumi's start note (its paragraphs:
+// the role, the calls to agents and teams, the memory, the knowledge base, the to-dos) and the plan-mode note, each followed by a
+// blank line. A reader of the agent's own record (an imported session) takes them off, so the user's message is the user's. Only
+// whole paragraphs that are one of these notes come off, and only from the start: what the user wrote is never touched, even when it
+// quotes one of them.
+export function withoutStartNote(text: string): string {
+  const isNote = (paragraph: string) => isCallsNote(paragraph) || paragraph === USER_TODO_NOTE || paragraph === PLAN_NOTE || isMemoryNoteParagraph(paragraph) || KNOWLEDGE_BASE_NOTE.test(paragraph) || ROLE_NOTE.test(paragraph)
+  let rest = text
+  for (;;) {
+    const end = rest.indexOf('\n\n')
+    if (end < 0) return rest
+    const paragraph = rest.slice(0, end)
+    // A role's instructions may run over several paragraphs: the note is the role's, through the paragraph before the next known one.
+    if (ROLE_NOTE.test(paragraph)) {
+      const next = rest.slice(end + 2).split('\n\n').findIndex((each) => isNote(each) && !ROLE_NOTE.test(each))
+      if (next < 0) return rest
+      rest = rest.slice(end + 2).split('\n\n').slice(next).join('\n\n')
+      continue
+    }
+    if (!isNote(paragraph)) return rest
+    rest = rest.slice(end + 2)
+  }
+}
+// A calls note, whatever names its tools were given: the note with its tool names written as any names.
+function isCallsNote(paragraph: string): boolean {
+  const named = (note: string) => new RegExp(`^${note.split(TOOL_SLOT).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\w.:-]+')}$`).test(paragraph)
+  const slot = () => TOOL_SLOT
+  return named(agentCallsNote(slot, null)) || named(agentCallsNote(slot, MEMORY_NOTE_TOOL)) || named(teamCallsNote(slot))
+}
+const TOOL_SLOT = '\u0000tool\u0000'
+const KNOWLEDGE_BASE_NOTE = /^用户的 (?:Obsidian|Markdown) 知识库在 .+。仅在用户要求时写入；/
+const ROLE_NOTE = /^你是用户配置的智能体「[^」\n]+」。\n/
 
 // Where the user's notes are and how to treat them.
 export function knowledgeBaseNote(base: KnowledgeBase): string {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { TaskReviewNotice } from '@antumi/protocol'
+import type { ChatPermissionMode, TaskReviewNotice } from '@antumi/protocol'
 import type { TaskCreationLink, TaskWriteLink } from './task-store'
 import type { AgentProfile } from '@antumi/protocol'
 import { stat } from 'node:fs/promises'
@@ -56,6 +56,7 @@ import type { AttachmentStore } from './attachment-store'
 import type { ConversationService, HandoffChoice, ModelChoice, TaskChatLaunch } from './conversation-service'
 import type { ProjectRegistry } from './project-registry'
 import { needsSlug } from './branch-slug'
+import { readerMode } from './agent-profile-service'
 import { Rejection } from './rejection'
 import { fileDiff, repoChanges } from './task-changes'
 import type { TaskPatch, TaskStore } from './task-store'
@@ -638,7 +639,7 @@ export class TaskService {
     }
     if (this.squads?.busy(task.id)) throw new Rejection('squad-busy')
     if (task.conversationId && this.delegationBusy?.(task.conversationId)) throw new Rejection('agent-call-writing', '请先等待委派工作结束')
-    return this.changed(this.save(task.id, { status }))
+    return this.changed(this.save(task.id, { status, awaitingInput: false }))
   }
 
   // Core accepting a task in review whose work was finished elsewhere (its issue closed by someone
@@ -650,7 +651,7 @@ export class TaskService {
     if (this.isLaunching(task.id)) throw new Rejection('run-in-progress')
     if (this.squads?.busy(task.id)) throw new Rejection('squad-busy')
     if (task.conversationId && this.delegationBusy?.(task.conversationId)) throw new Rejection('agent-call-writing', '请先等待委派工作结束')
-    return this.changed(this.save(task.id, { status: 'done' }, false))
+    return this.changed(this.save(task.id, { status: 'done', awaitingInput: false }, false))
   }
 
   // For "wrong approach, start over", in place: the agent stops, the work so far goes on a branch of
@@ -738,7 +739,9 @@ export class TaskService {
       const modeBlocker = checkStartMode(dependencies, permissionMode)
       if (modeBlocker) throw new Rejection(modeBlocker)
       if (permissionMode === 'bypass' && !allowBypass && unattended !== 'bypass') throw new Rejection('chat-option-invalid', '全部放行需要先在设置中开启')
-      await chats.validateStartOptions(agent, { ...launch, permissionMode: coordinator ? agentDescriptor(agent).readOnlyMode : permissionMode }, provider)
+      // A leader coordinates in its run's mode, held to that by its brief (see readerMode).
+      const chatMode = coordinator ? readerMode(agent, permissionMode, Boolean(allowBypass)) : permissionMode
+      await chats.validateStartOptions(agent, { ...launch, permissionMode: chatMode }, provider)
       if (!unattended) {
         const saved = this.store.update(task.id, { launch: { ...launch, permissionMode } })
         hooks?.onLaunchSaved?.(saved.launch)
@@ -799,8 +802,8 @@ export class TaskService {
       }
       const started = await this.startTaskChat(task, agent, {
         cwd: workspace.cwd, extraDirs: workspace.extraDirs, referenceDirs: workspace.referenceDirs, planOnly: false, session: coordinator && resume ? 'resume' : 'new', readable: images.readable,
-        allowBypass: coordinator ? false : unattended === 'bypass' || allowBypass, ...launch,
-        permissionMode: coordinator ? agentDescriptor(agent).readOnlyMode : permissionMode, workspaceReadOnly: Boolean(coordinator), profile,
+        allowBypass: unattended === 'bypass' || allowBypass, ...launch,
+        permissionMode: chatMode, workspaceReadOnly: Boolean(coordinator), readOnlyByInstruction: Boolean(coordinator), profile,
         // A leader going on from its planning reads its brief first, in a handoff if it moved.
         deferOpening: Boolean(coordinator && (resume || initial)),
         ...(coordinator && resume ? { opening: { text: leaderStartPrompt(task, workspace, dependencies, this.previousAttempt(task), images.prompt, task.plan, coordinator), imageIds } } : {})
@@ -1115,7 +1118,7 @@ export class TaskService {
     return this.changed(this.store.update(id, { plan }))
   }
 
-  async resumeSquadLeader(id: string, _allowBypass?: boolean, opening?: SquadOpeningHooks & {
+  async resumeSquadLeader(id: string, leader?: { permissionMode: ChatPermissionMode; allowBypass: boolean }, opening?: SquadOpeningHooks & {
     setupWorktrees: readonly string[]
     coordinator: string
     handoffPath: string | null
@@ -1148,8 +1151,9 @@ export class TaskService {
         const started = await this.startTaskChat(task, agent, {
           cwd: workspace.cwd, extraDirs: workspace.extraDirs, referenceDirs: workspace.referenceDirs, planOnly: false,
           readable: handoffPath ? [...images.readable, handoffPath] : images.readable,
-          workspaceReadOnly: true, session: 'resume', allowBypass: false,
-          ...(initial ? { ...task.launch, permissionMode: agentDescriptor(agent).readOnlyMode } : {}),
+          // In its run's mode, by its brief alone; with no run to go by, fenced as it always was.
+          workspaceReadOnly: true, readOnlyByInstruction: Boolean(leader), session: 'resume', allowBypass: leader?.allowBypass ?? false,
+          ...(initial ? { ...task.launch, permissionMode: leader?.permissionMode ?? agentDescriptor(agent).readOnlyMode } : leader ? { permissionMode: leader.permissionMode } : {}),
           ...(opening?.profile ? { profile: opening.profile } : {}),
           deferOpening: Boolean(opening),
           ...(prompt && !handoffPath ? { opening: { text: prompt, imageIds } } : {})

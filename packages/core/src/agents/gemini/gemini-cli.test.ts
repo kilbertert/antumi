@@ -52,6 +52,43 @@ describe('Gemini CLI', () => {
     expect(await geminiSignedIn()).toBe(true)
   })
 
+  it.skipIf(process.platform !== 'darwin')('uses the exported zsh API key for detection, model discovery and launch', async () => {
+    vi.stubEnv('GEMINI_API_KEY', undefined)
+    vi.stubEnv('UNRELATED_SECRET', undefined)
+    vi.stubEnv('SHELL', '/bin/zsh')
+    vi.stubEnv('ZDOTDIR', root)
+    vi.stubEnv('PATH', `${root}:${process.env.PATH ?? ''}`)
+    await settings('gemini-api-key')
+    const command = path.join(root, 'gemini')
+    await writeFile(command, `#!${process.execPath}
+if (process.argv.includes('--version')) {
+  console.log('0.66.0')
+  process.exit()
+}
+if (process.env.GEMINI_API_KEY !== 'shell-key' || process.env.UNRELATED_SECRET) process.exit(1)
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method } = JSON.parse(line)
+  const result = method === 'initialize'
+    ? { protocolVersion: 1 }
+    : { sessionId: 'fixture', models: { currentModelId: 'fixture-model', availableModels: [{ modelId: 'fixture-model', name: 'Fixture' }] } }
+  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
+})
+`, { mode: 0o755 })
+    const rc = path.join(root, '.zshrc')
+    await writeFile(rc, 'GEMINI_API_KEY=shell-key\n')
+    expect(await detectGemini(root, process.platform)).toMatchObject({ status: 'ok', signedIn: false })
+    await writeFile(rc, "echo 'Welcome back'\nexport GEMINI_API_KEY=shell-key UNRELATED_SECRET=unrelated\n")
+    expect(await detectGemini(root, process.platform)).toMatchObject({ status: 'ok', signedIn: true })
+    expect(await geminiCatalog(root)).toMatchObject({ models: [{ id: 'fixture-model' }] })
+    const stage = { sessionsRoot: root, conversationId: 'c', stageId: 's', planOnly: false }
+    const launch = { providerSessionId: null, resume: false, handoffPath: null, extraProjects: [] }
+    expect(await gemini.launch!.prepare(stage, undefined, launch)).toEqual({ command, env: { GEMINI_API_KEY: 'shell-key' } })
+    expect(process.env.GEMINI_API_KEY).toBeUndefined()
+
+    vi.stubEnv('GEMINI_API_KEY', 'backend-key')
+    expect(await gemini.launch!.prepare(stage, undefined, launch)).toEqual({ command, env: { GEMINI_API_KEY: 'backend-key' } })
+  })
+
   it('uses argv for directories with shell characters, supports installation and continues by handoff', () => {
     const command = gemini.command({ providerSessionId: 'old', resume: true, handoffPath: '/handoff.md', extraProjects: ['/other project;$(echo nope)'], references: ['/ref'], knowledgeBase: { path: '/vault', write: false } })
     expect(command).toEqual({ command: 'gemini', args: ['--acp', '--skip-trust', '--include-directories', '/other project;$(echo nope)', '--include-directories', '/ref', '--include-directories', '/vault'] })

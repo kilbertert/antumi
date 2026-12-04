@@ -17,6 +17,7 @@
   /* Fills are translucent so they layer on any surface: a wash for hover and quiet boxes, a
      second step for pressed and selected. */
   --surface-muted: light-dark(rgb(0 0 0 / 4%), rgb(255 255 255 / 6%));
+  --scrim: light-dark(rgb(0 0 0 / 38%), rgb(0 0 0 / 56%));
   --fill: light-dark(rgb(0 0 0 / 3%), rgb(255 255 255 / 6%));
   --fill-2: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 10%));
   --palette-border: light-dark(#eeeeee, #1a1a1a);
@@ -2508,10 +2509,6 @@ button.task-tag:hover {
 .menu:has(.project-choice-name) { width: 340px; min-width: min(280px, calc(100vw - 16px)); max-width: calc(100vw - 16px); }
 .project-choice-name { min-width: 0; max-width: 52%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-copy-badge { flex-shrink: 0; padding: 0 4px; border-radius: var(--radius-xs); background: var(--fill-2); color: var(--text-muted); font-size: 11px; line-height: 16px; white-space: nowrap; }
-.project-copies-toggle { color: var(--text-muted); font-size: 12px; }
-.project-copies-toggle > svg { width: 12px; height: 12px; }
-.project-copies-toggle[aria-expanded='true'] > svg { transform: rotate(90deg); }
-.project-copies-count { margin-left: auto; }
 
 .menu-item-title {
   flex: 1;
@@ -3853,6 +3850,7 @@ div.inspector-empty > p { margin: 0 0 8px; }
 
 /* What a mouse selection offers, floating by where it ended. */
 .terminal-frame { position: relative; }
+.terminal-frame[hidden] { display: none; }
 .terminal-selection-action {
   position: absolute;
   z-index: 2;
@@ -8534,8 +8532,8 @@ div.inspector-empty > p { margin: 0 0 8px; }
 
 .chat-input-card .chat-images { padding: 10px 12px 0; }
 
-/* Passages quoted into the next message: a quiet card each, above the text, with a line for what
-   the user says about it. */
+/* Passages quoted into the next message: a quiet card each, above the text, with what the user
+   says about it on a line below the passage, in the body's colour so it reads apart from it. */
 .chat-quotes {
   display: grid;
   gap: 6px;
@@ -8568,34 +8566,46 @@ div.inspector-empty > p { margin: 0 0 8px; }
   flex: 1;
   min-width: 0;
   display: grid;
-  gap: 2px;
 }
 
 .chat-quote-text {
-  display: -webkit-box;
   margin: 0;
   overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  text-overflow: ellipsis;
   color: var(--text-muted);
   font-size: var(--chat-font-small);
   line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
 .chat-quote-note {
   width: 100%;
-  padding: 2px 0;
+  padding: 0;
   border: 0;
   outline: none;
   background: transparent;
   color: var(--text);
   font: inherit;
   font-size: var(--chat-font-small);
+  line-height: 1.5;
 }
 
 .chat-quote-note::placeholder { color: var(--text-3); }
+
+.chat-quote-add-note {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: var(--chat-font-small);
+  cursor: pointer;
+}
+
+.chat-quote-add-note:hover { background: var(--fill-2); color: var(--text); }
 
 .chat-quote-remove {
   flex-shrink: 0;
@@ -8667,6 +8677,23 @@ div.inspector-empty > p { margin: 0 0 8px; }
   font: 12px var(--mono);
   cursor: pointer;
 }
+
+.selection-quote-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--fill);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--chat-font-small);
+  cursor: pointer;
+}
+.selection-quote-action:hover { background: var(--fill-2); }
+.selection-quote-action kbd { color: var(--text-muted); font-size: inherit; }
 
 .selection-comment-save:hover { background: var(--fill-2); color: var(--text); }
 
@@ -8877,11 +8904,6 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-picker-item .chat-picker-icon { height: 1lh; margin: 0; }
 .chat-picker-item .chat-picker-icon .agent-mark { width: 16px; height: 16px; }
 .chat-picker svg { flex-shrink: 0; width: 14px; height: 14px; opacity: 0.7; }
-.chat-picker[data-tone='plan'] { color: var(--status-running); }
-.chat-picker[data-tone='bypass'] { color: var(--danger); }
-.chat-picker[data-tone='warning'] { color: var(--warning); }
-/* An agent picked to hand the chat to: the next send goes to it. */
-.chat-picker[data-tone='handoff'] { color: var(--accent); font-weight: 600; }
 /* Beside the task's buttons: a button's height, edge and type. */
 .chat-picker:is([data-size='large'], [data-size='field']) { max-width: 280px; height: 32px; padding: 0 8px 0 12px; gap: 6px; border: 1px solid var(--border-2); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: 13px; }
 .chat-picker:is([data-size='large'], [data-size='field']):hover:not(:disabled),
@@ -8889,6 +8911,11 @@ div.inspector-empty > p { margin: 0 0 8px; }
 /* A labelled field: the form's width, the value at the start and the arrow at the end, as an input. */
 .chat-picker[data-size='field'] { width: 100%; max-width: none; justify-content: space-between; }
 .chat-picker[data-size='field'] .chat-picker-value { flex: 1; text-align: left; }
+.chat-picker[data-tone='plan'] { color: var(--status-running); }
+.chat-picker[data-tone='bypass'] { color: var(--danger); }
+.chat-picker[data-tone='warning'] { color: var(--warning); }
+/* An agent picked to hand the chat to: the next send goes to it. */
+.chat-picker[data-tone='handoff'] { color: var(--accent); font-weight: 600; }
 
 .chat-picker-heading {
   padding: 4px 8px 2px;
@@ -9222,6 +9249,9 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-draft-issue { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 4px 4px 4px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); font-size: 13px; }
 .chat-draft-issue-title { min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .chat-draft-projects { flex-wrap: wrap; font-size: 12px; }
+.chat-draft-permission-note { margin: 6px 4px 0; color: var(--text-muted); font-size: 12px; line-height: 1.45; }
+.chat-draft-permission-note[data-tone='fallback'] { color: var(--warning); }
+.chat-draft-permission-note[data-tone='bypass'] { color: var(--danger); }
 /* Opens into the page: below it is only the input and the window's edge. */
 .chat-draft-projects .menu { top: auto; bottom: calc(100% + 4px); }
 .chat-draft-worktree { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); cursor: pointer; }
@@ -9337,6 +9367,8 @@ div.inspector-empty > p { margin: 0 0 8px; }
   .chat-changes-review,
   .chat-approve-hint,
   .chat-approve-command-more,
+  .chat-approve-document-head,
+  .chat-approve-document-more,
   .chat-command-hint,
   .chat-command-keys,
   .chat-command-option-description,
@@ -9428,6 +9460,62 @@ div.inspector-empty > p { margin: 0 0 8px; }
   mask-image: linear-gradient(to bottom, black 55%, transparent);
 }
 .chat-approve-command-more { display: block; margin: 0 0 6px 12px; font-size: 12px; }
+
+/* A file write or edit waiting for approval: summary first, long content collapsed until opened,
+   scrolling within a capped box so the approval options stay in view. */
+.chat-approve-document {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  overflow: hidden;
+}
+.chat-approve-document-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 12px;
+  font-size: 12px;
+}
+.chat-approve-document-path {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-approve-document-meta {
+  flex-shrink: 0;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.chat-approve-document-more {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 12px;
+}
+.chat-approve-document-body {
+  margin: 0;
+  max-height: min(220px, 26vh);
+  padding: 8px 12px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+  font: 12px/1.6 var(--mono);
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-approve-document-body[data-diff] { padding: 0; }
+.chat-approve-document-body[data-diff] .diff-view { width: max-content; min-width: 100%; overflow-x: visible; border: 0; border-radius: 0; }
+.chat-view .chat-request[data-document] .chat-approve-footer {
+  position: sticky;
+  bottom: -12px;
+  margin: 4px -12px -12px;
+  padding: 8px 12px 12px;
+  background: var(--surface);
+}
 
 /* A file the agent asked to show, framed where it asked: a head naming it, then the page itself,
    tall enough to read and draggable taller. */
@@ -10659,6 +10747,8 @@ summary.agent-group-head:focus-visible { outline: 2px solid var(--focus); outlin
 .task-board-column[data-status='review'] { --column-tint: color-mix(in srgb, var(--status-review) 8%, transparent); }
 .task-board-column[data-status='done'] { --column-tint: color-mix(in srgb, var(--status-done) 6%, transparent); }
 .task-board-column[data-status='abandoned'] { --column-tint: color-mix(in srgb, var(--status-abandoned) 8%, transparent); }
+.task-board-column[data-drop-allowed] { outline: 2px dashed var(--border-2); outline-offset: -4px; }
+.task-board-column[data-drop-target] { outline-color: var(--focus); }
 .task-board-column-title { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; flex-shrink: 0; margin: 0 -20px; height: 40px; padding: 0 12px; border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: linear-gradient(var(--column-tint), var(--column-tint)), var(--surface); font-size: 12px; font-weight: 600; }
 .task-board-column-title .count { font-weight: 400; color: var(--text-3); }
 .task-board-column-empty { display: grid; place-items: center; height: 64px; margin: 0; border: 1px dashed var(--border-2); border-radius: var(--radius-lg); font-size: 12px; color: var(--text-3); }
@@ -10668,6 +10758,9 @@ summary.agent-group-head:focus-visible { outline: 2px solid var(--focus); outlin
 .task-card { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow); cursor: pointer; }
 .task-card:hover, .task-card[data-menu-open] { border-color: var(--border-2); background: linear-gradient(var(--fill), var(--fill)), var(--surface); }
 .task-card:focus-within { border-color: var(--border-2); }
+.task-card[draggable='true'] { cursor: grab; }
+.task-card[draggable='true']:active { cursor: grabbing; }
+.task-card[draggable='true'][data-dragging] { opacity: 0.5; }
 .task-card[data-fresh] { animation: task-card-arrive 1.2s ease-out; }
 @keyframes task-card-arrive { from { background: var(--fill-2); } }
 
@@ -11236,6 +11329,7 @@ button.squad-member-main { cursor: pointer; }
 .squad-run-heading > .muted { flex: 1 1 8em; min-width: 0; font-size: 12px; }
 .squad-run-heading > .button, .squad-run-heading > .chat-picker { align-self: center; }
 .squad-run-heading > .chat-picker { margin-left: auto; }
+.squad-run-note { margin: 0; font-size: 12px; }
 .squad-members { list-style: none; margin: 0 -8px; padding: 0; display: flex; flex-direction: column; }
 .squad-member { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; width: 100%; padding: 8px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .squad-member:hover:not(:disabled) { background: var(--fill); }
@@ -11405,7 +11499,7 @@ button.squad-member-main { cursor: pointer; }
 .confirm-dialog-icon svg { width: 18px; height: 18px; }
 .confirm-dialog-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 1px; }
 .confirm-dialog-text h2 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
-.confirm-dialog-text p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-muted); white-space: pre-line; overflow-wrap: anywhere; }
+.confirm-dialog-text p { max-height: 50vh; overflow-y: auto; margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-muted); white-space: pre-line; overflow-wrap: anywhere; }
 .confirm-dialog-option { display: flex; align-items: flex-start; gap: 8px; margin-top: 4px; font-size: 13px; line-height: 1.5; }
 .confirm-dialog-option input { margin: 3px 0 0; flex: none; accent-color: var(--accent); }
 .confirm-dialog-footer { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
@@ -11925,8 +12019,8 @@ button.squad-member-main { cursor: pointer; }
 .contact-author-report textarea { width: 100%; resize: vertical; font-family: var(--mono); font-size: 12px; }
 .contact-author-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .contact-author-actions > span { flex: 1 1 160px; font-size: 12px; }
-.error-toast { pointer-events: auto; flex-wrap: wrap; }
-.error-toast .toast-message { flex: 1 1 160px; }
+.error-toast { pointer-events: auto; }
+.error-toast .toast-message { flex: 1 1 auto; }
 
 /* One wallpaper stage per window; region shells never repaint the wallpaper. */
 :root[data-backdrop]:not([data-window='request-popup']) .app {
@@ -11979,7 +12073,7 @@ button.squad-member-main { cursor: pointer; }
 
 :root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) :is(.chat-input-card, .chat-intervention, .button:not(.primary, .ghost), .stepper, .chat-picker:is([data-size='large'], [data-size='field']), .settings .settings-card, .settings .settings-search .input, .task-card, .overview-panel, .dashboard-panel, .dashboard-kpi, .squad-card, .todo-group, .task-row[aria-current='true']) { background: var(--surface-elevated); }
 :root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) .settings .settings-card .settings-card { background: transparent; }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) :is(.conversation-header, .file-diff-header, .session-import-list-actions, .session-import-actions, .git-history-columns, .source-updates-footer, .chat-plan .chat-approve-footer, .chat-picker-efforts, .chat-command-keys, .task-board-column-title) {
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) :is(.conversation-header, .file-diff-header, .session-import-list-actions, .session-import-actions, .git-history-columns, .source-updates-footer, .chat-plan .chat-approve-footer, .chat-view .chat-request[data-document] .chat-approve-footer, .chat-picker-efforts, .chat-command-keys, .task-board-column-title) {
   background: var(--surface-sticky);
   backdrop-filter: blur(max(var(--backdrop-glass-blur, 12px), 12px));
 }

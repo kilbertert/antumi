@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { ConversationSearchHit, ProjectFileMatch } from '@antumi/protocol'
+import { useOccludesBrowser } from '../browser-occlusion'
 import { closeSearch, selectConversation, selectDiscussion, selectTask, useCore, useFilesScope } from '../core-store'
 import { revealFilesFolder, showResolvedFile } from '../file-actions'
 import { requestChatFind } from '../chat-find-requests'
@@ -61,7 +62,10 @@ function useFileMatches(query: string, wanted: boolean, roots: readonly string[]
 }
 
 export function SearchPalette({ initial }: { initial: SearchCategory }) {
+  useOccludesBrowser()
   const dialog = useRef<HTMLDialogElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const scrollSelection = useRef(false)
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<SearchCategory>(initial)
   const [selected, setSelected] = useState(0)
@@ -104,7 +108,16 @@ export function SearchPalette({ initial }: { initial: SearchCategory }) {
 
   const rows = sections.flatMap((section) => section.entries)
   const recent = !needle && category === 'all'
-  useEffect(() => { setSelected(0) }, [needle, category])
+  const active = rows.length ? Math.min(selected, rows.length - 1) : -1
+  useEffect(() => {
+    scrollSelection.current = false
+    setSelected(0)
+  }, [needle, category])
+  useEffect(() => {
+    if (!scrollSelection.current || active < 0) return
+    scrollSelection.current = false
+    list.current?.querySelector(`#search-palette-${active}`)?.scrollIntoView({ block: 'nearest' })
+  }, [active])
 
   const choose = (entry: SearchEntry | undefined) => {
     if (!entry) return
@@ -151,7 +164,7 @@ export function SearchPalette({ initial }: { initial: SearchCategory }) {
         placeholder={t(category === 'files' && roots.length === 0 ? 'FilesPanel.openAConversationWithAProject' : 'SearchPalette.placeholder')}
         aria-label={t('SearchPalette.label')}
         aria-controls="search-palette-list"
-        aria-activedescendant={rows[selected] ? `search-palette-${selected}` : undefined}
+        aria-activedescendant={active >= 0 ? `search-palette-${active}` : undefined}
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return
@@ -160,10 +173,16 @@ export function SearchPalette({ initial }: { initial: SearchCategory }) {
             moveCategory(event.shiftKey ? -1 : 1)
           } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault()
-            if (rows.length) setSelected((at) => (at + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length)
+            if (rows.length) {
+              const next = (active + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length
+              if (next !== active) {
+                scrollSelection.current = true
+                setSelected(next)
+              }
+            }
           } else if (event.key === 'Enter') {
             event.preventDefault()
-            choose(rows[selected])
+            choose(active >= 0 ? rows[active] : undefined)
           }
         }}
       />
@@ -172,14 +191,18 @@ export function SearchPalette({ initial }: { initial: SearchCategory }) {
       {SEARCH_CATEGORIES.map((each) => <button key={each} type="button" role="tab" aria-selected={each === category} className="search-palette-tab"
         onMouseDown={(event) => event.preventDefault()} onClick={() => setCategory(each)}>{t(CATEGORY_LABEL[each])}</button>)}
     </div>
-    <div id="search-palette-list" className="search-palette-list" role="listbox" aria-label={t('SearchPalette.label')}>
+    <div ref={list} id="search-palette-list" className="search-palette-list" role="listbox" aria-label={t('SearchPalette.label')}>
       {sections.map((section) => <section key={section.kind} className="search-palette-section">
         {(recent || category === 'all') && <h3 className="search-palette-heading">{recent ? t('SearchPalette.recent') : t(CATEGORY_LABEL[section.kind])}</h3>}
         {section.entries.map((entry) => {
           index += 1
           const at = index
-          return <div key={`${entry.kind}/${entry.id}`} id={`search-palette-${at}`} role="option" aria-selected={at === selected}
-            className="search-palette-row" onMouseMove={() => setSelected(at)} onClick={() => choose(entry)}>
+          return <div key={`${entry.kind}/${entry.id}`} id={`search-palette-${at}`} role="option" aria-selected={at === active}
+            className="search-palette-row" onMouseMove={(event) => {
+              if (event.movementX === 0 && event.movementY === 0) return
+              scrollSelection.current = false
+              setSelected(at)
+            }} onClick={() => choose(entry)}>
             <span className="search-palette-icon">{icon(entry)}</span>
             <span className="search-palette-title">{entry.title}</span>
             {entry.detail && <span className="search-palette-detail muted" title={entry.detail}>{entry.detail}</span>}

@@ -43,6 +43,8 @@ export interface AcpDialect {
   // Its modes are the session's standard ones, switched with session/set_mode; a configOptions entry
   // of the mode category only mirrors them under values of its own (Hermes' edit-approval policy).
   readonly sessionModes?: boolean
+  // A separate config option controls tool approval; session modes only select an interaction style.
+  readonly permissionConfigId?: string
   // When an agent has no native readOnly mode, lock read-only stages to this mode (typically
   // 'ask') and automatically deny file-write permission requests in Antumi instead.
   readonly readOnlyMode?: ChatPermissionMode
@@ -61,6 +63,8 @@ export interface AcpDialect {
   formApproval?(params: unknown): { tool: string; title: string; detail: string | null; field: string; allow: string; allowForSession?: string; deny: string } | null
   // Its question forms say nothing of their own ("Fill in the form"): each field's title is its question.
   readonly formFieldTitles?: boolean
+  // The suffix of a form field that takes a question's custom answer.
+  readonly formOtherSuffix?: string
   // The words for a failed prompt, from the detail its error carries (data.message or data.details).
   promptError?(detail: string): string
   // Its adapter puts the start note in its system prompt at launch, so none goes ahead of a message.
@@ -84,6 +88,9 @@ export interface AcpDialect {
   readonly ownMcpOnCommand?: boolean
   // The auth method Antumi starts the agent with; an agent naming others is signed in elsewhere.
   readonly authMethod?: string
+  // A model's cost and window where its agent puts them in the model's own _meta (WorkBuddy's credits), rather than as
+  // costRate and contextWindow: what to show of it, or null where the _meta says nothing.
+  modelMeta?(meta: unknown): { costRate: string | null; contextWindow: number | null }
   // A request listing models with their reasoning levels, which the session config may leave out.
   readonly models?: { method: string; parse(result: unknown): AcpModel[] | null }
   // The tool a call runs, where its input or the name it gives (an extension) says more than its

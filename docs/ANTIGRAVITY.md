@@ -14,7 +14,7 @@ Antumi 通过 ACP 接入 Antigravity，兼容 **agy 原生 ACP** 和 **独立 An
 
 已有安装默认保留「独立 ACP Server」，避免静默迁移；全新安装默认「自动」。选择保存在聊天设置的 `agentBackends.antigravity`。全局运行时切换仅对新建会话生效，已有会话默认沿用上一阶段所绑定的后端；若原后端不可用则直接报错提示，不会自动回退到另一后端或静默触发摘要 Handoff。所选后端未安装时，仍可在该行切回其他后端。
 
-两种后端均使用 设置 → 账号 中的 Antigravity 账号池。`agy-cli` 的凭据和会话保存在各自 Gemini home 下的 `<home>/antigravity-cli-acp/`，通过 `--gemini-dir` 指定隔离目录，并设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，不访问系统 Keyring，也不读写 `~/.gemini/antigravity-cli/`。
+两种后端均使用 设置 → 账号 中的 Antigravity 账号池。`agy-cli` 的凭据和会话保存在各自 Gemini home 下的 `<home>/antigravity-cli-acp/`，通过 `--gemini-dir` 指定隔离目录，并设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，不访问系统 Keyring，也不改写 `~/.gemini/antigravity-cli/`。若本机账号在 Antumi 中尚未登录，且本机已有独立 `agy` CLI 的文件登录凭据（`~/.gemini/antigravity-cli/antigravity-oauth-token` 或旧版 `~/.gemini/jetski-standalone-oauth-token`），使用 `agy 原生 ACP` 时会自动识别其登录状态与额度，并在首次加载模型目录或发起会话时只读复制到 `<home>/antigravity-cli-acp/` 后直接使用；独立 `agy` 仅存在系统钥匙串中的登录不会跨进程读取，仍需在 Antumi 内登录一次。
 
 凭据只在登录或切换后端时显式同步，以经过验证的 Google `sub` 确认账号身份；身份冲突时拒绝静默覆盖。额度检查严格只读，不同步或改写凭据。
 
@@ -45,7 +45,7 @@ Antumi 通过 ACP 接入 Antigravity，兼容 **agy 原生 ACP** 和 **独立 An
 - Antumi 启动服务时设置 `AGY_ACP_FORCE_FILE_STORAGE=1`，登录凭据存在 `~/.gemini/antigravity-acp/acp_token.json`（权限 0600），而不是 macOS 钥匙串。原因是读钥匙串里别的程序存的条目，每次都会弹授权框，而读用量需要凭据。所以在 Zed、JetBrains 里登录过的账号（存在钥匙串里）在 Antumi 里还要再登录一次。外部智能体 的「已登录」就是查这个文件。
 - 没登录时，Antumi 不去探测模型目录，免得没人操作就弹出登录页。模型列表要等第一次对话打开会话后才有。
 
-独立 ACP Server 的本机账号使用默认的 `GEMINI_HOME`（`~/.gemini`），读取用户自己的全局规则（`~/.gemini/GEMINI.md` 等）和 `~/.gemini/config/mcp_config.json`。原生 ACP 使用上文的隔离运行目录；两个后端的会话目录分别保存，仅通过只读历史扫描统一展示。
+独立 ACP Server 的本机账号使用默认的 `GEMINI_HOME`（`~/.gemini`），读取用户自己的全局规则（`~/.gemini/GEMINI.md` 等）和 `~/.gemini/config/mcp_config.json`。原生 ACP 使用上文的隔离运行目录，并在本机账号未单独登录时自动复用已有独立 `agy` CLI 的文件凭据（不修改原目录，添加的多账号槽位保持隔离）；两个后端的会话目录分别保存，仅通过只读历史扫描统一展示。
 
 ## 多账号
 
@@ -80,7 +80,8 @@ Antumi 会根据当前运行时返回的 ACP `configOptions` 动态展示可用�
 - `agy` 原生 ACP 的「全部放行」（`bypass`）通过官方启动参数 `--dangerously-skip-permissions` 实现，需经会话 `allowBypass` 显式授权，仅作用于当前子进程，不改写 `settings.json` 或其他账号配置。因为 `agy` 同一进程内切换 `mode` 不会撤销该启动参数，在回合空闲时进入或退出「全部放行」会自动重启 `agy` 进程并通过 `session/resume` 续接同一会话，确保退出后权限审批真实恢复。
 - `agy` 原生 ACP 运行时会按实际返回的 `configOptions` 动态展示 `default / accept-edits / auto / plan`；独立 ACP Server 不支持 `auto` 与 `plan`。
 - 跨后端继续历史会话时，若原会话保存的权限模式不被目标后端支持，会自动回退到「逐项确认」（`ask`）。
-- 两种后端均支持只读工作阶段（团队队长、只读成员与只读委派）：会话锁定在 `default` 模式，Antumi 自动拒绝文件写入类权限请求，命令仍走审批确认。`agy` 原生 ACP 同时支持团队「先和队长规划」和「直接开始」；独立 ACP Server 因没有原生 `plan` 模式，担任队长时自动走「直接开始」。群聊成员以「逐项确认」运行。Antigravity 仍不支持无人值守的定时任务和例程。
+- 两种后端均支持只读工作阶段（团队队长、只读成员与只读委派）：会话锁定在 `default` 模式，Antumi 自动拒绝文件写入类权限请求，命令仍走审批确认。群聊成员以「逐项确认」运行。Antigravity 仍不支持无人值守的定时任务和例程。
+- Antigravity 担任队长时，两种后端均默认「直接开始」。实测 `agy` 原生 ACP 1.5.21 在规划模式下写好实现计划后结束回合，未发送计划审批请求。
 
 ## 用量额度
 
@@ -100,6 +101,17 @@ Antumi 会根据当前运行时返回的 ACP `configOptions` 动态展示可用�
 - 正在等待权限审批或问题回答时，暂时不能插话，请先回答；如果审批请求与插话交错，agy 会以 `-32603` 拒绝插话，原 prompt 继续负责这一轮。普通会话的这条消息会排到回合结束后；仅面向当前回合的委派插话会明确提示未发送。
 - 插话与原 prompt 的自然结束在传输中交错时，新 prompt 可能紧接着执行。Antumi 仍等它完成才交回结果，所有更新保留在同一轮。空闲时普通发送会开启新一轮，仅面向当前回合的插话则拒绝发送。
 - **独立 ACP Server（agy_acp_server 1.4.1）**不支持插话，运行中 `steerable: false`。它同样没有声明 `_meta.steering`；`session/steer` 返回方法不存在，`_session/steering` 虽返回 `null` 也不能证明支持。工具执行和文字输出期间并发发送第二个 `session/prompt` 均触发 `Concurrent receive_steps() calls are not supported on this connection.`，并输出连接丢失消息，因此 Antumi 不向它发送并发 prompt。
+
+## 模型服务商（Gemini API）
+
+在「设置 → 模型服务商」中填写 Gemini API 地址后，Antigravity 会话可直接走自定义 Gemini 服务或兼容中转站（需要本机安装 `agy`，服务商会话始终使用 `agy-cli` 后端）：
+
+- **地址与鉴权**：可填根地址（如 `https://generativelanguage.googleapis.com`）或带 `/v1`、`/v1beta`、`/models` 后缀的地址，Antumi 自动归一化；支持 `x-goog-api-key`（默认）和 `Authorization: Bearer` 两种鉴权方式，并支持「跟随 Antigravity 代理」或「直连（绕过代理）」。
+- **本地兼容转发（`gemini-relay`）**：每个服务商阶段由 daemon 启动独立的回环转发进程（仅监听 `127.0.0.1` 随机端口并校验每阶段随机 Token），`agy` 与用户 MCP 服务器不接触真实上游密钥；core 或桌面端重启不会打断正在进行的会话。转发层同时负责：
+  - 按配置附加鉴权头、自定义请求头与代理策略；
+  - 将 `agy 1.5.22` 工具回传中 `functionResponse` 错标为 `role: "model"` 的轮次修正为 `role: "user"`，避免兼容中转站忽略工具结果导致循环调用；
+  - 流式过滤上游 SSE 注释保活行（如 `: PING`），避免 `google-genai-sdk` 报 `invalid stream chunk`。
+- **模型 ID 与权限模式边界**：`agy acp --stdio` 在 `gemini-api-key` 模式下目前只接受其内置的 Gemini 模型 ID（如 `gemini-4-neon`、`gemini-4-carbon`、`gemini-3.8-flash`、`gemini-3.1-pro` 等），且不开放 `auto`（「自动判断」）模式，服务商会话仅提供 `ask` / `acceptEdits` / `plan` / `bypass`。
 
 ## 已知边界
 

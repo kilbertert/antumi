@@ -88,14 +88,45 @@ export function subagentBrief(input: string | null): { kind: string | null; prom
   return { kind: null, prompt: input }
 }
 
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
+
 // Lines added and removed across a call's diffs, from the patches themselves.
+// Inside a hunk, every +/- counts — even removed `-- comment` lines (`--- comment`).
 export function diffCounts(diffs: readonly Pick<ChatDiff, 'patch'>[]): { added: number; removed: number } {
   let added = 0
   let removed = 0
   for (const diff of diffs) {
+    if (!diff.patch) continue
+    let oldLeft = 0
+    let newLeft = 0
+    let bareHunk = false
     for (const line of diff.patch.split('\n')) {
-      if (line.startsWith('+') && !line.startsWith('+++')) added++
-      else if (line.startsWith('-') && !line.startsWith('---')) removed++
+      const header = HUNK_HEADER.exec(line)
+      if (header) {
+        oldLeft = header[2] === undefined ? 1 : Number(header[2])
+        newLeft = header[4] === undefined ? 1 : Number(header[4])
+        bareHunk = false
+        continue
+      }
+      if (line === '@@') {
+        oldLeft = 0
+        newLeft = 0
+        bareHunk = true
+        continue
+      }
+      if (oldLeft > 0 || newLeft > 0) {
+        if (line.startsWith('+') && newLeft > 0) { added++; newLeft-- }
+        else if (line.startsWith('-') && oldLeft > 0) { removed++; oldLeft-- }
+        else if ((line.startsWith(' ') || line === '') && oldLeft > 0 && newLeft > 0) { oldLeft--; newLeft-- }
+        continue
+      }
+      if (bareHunk) {
+        if (line.startsWith('+')) added++
+        else if (line.startsWith('-')) removed++
+        continue
+      }
+      if (line.startsWith('+') && !line.startsWith('+++ ')) added++
+      else if (line.startsWith('-') && !line.startsWith('--- ')) removed++
     }
   }
   return { added, removed }

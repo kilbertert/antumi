@@ -55,6 +55,7 @@ export const SshBackendProblem = z.discriminatedUnion('kind', [
   // No key ssh could log in with and no prompt to ask for one.
   z.object({ kind: z.literal('ssh-auth'), detail: z.string() }),
   z.object({ kind: z.literal('ssh-unreachable'), detail: z.string() }),
+  z.object({ kind: z.literal('ssh-shared-storage'), filesystem: z.string() }),
   z.object({ kind: z.literal('os'), os: z.string() }),
   // systemd kills a user's processes when their last session ends, and this user does not linger:
   // the backend would go with the connection.

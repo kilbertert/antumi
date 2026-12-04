@@ -1,7 +1,7 @@
 import { SupportActions } from './ContactAuthor'
 import { t, tr } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
-import { agentSupportsPlan, ChatPermissionMode, checkSquadStart, squadModes, squadReadOnlyIssues, type SquadPlanRef, type Task } from '@antumi/protocol'
+import { agentSupportsSquadPlanning, ChatPermissionMode, checkSquadStart, squadModes, squadReadOnlyIssues, type SquadPlanRef, type Task } from '@antumi/protocol'
 import { dismissError, openChatWhileStarting, perform, selectSquad, useCore } from '../core-store'
 import { useOccludesBrowser } from '../browser-occlusion'
 import { reasonText } from '../labels'
@@ -65,8 +65,10 @@ export function SquadLaunchDialog({ task, onSingle }: { task: Task; onSingle(): 
   const resolvedSquad = squad ? { ...squad, members: resolveSquadRoster(squad, profiles) } : null
   const leader = resolvedSquad?.members.find((member) => member.id === resolvedSquad.leaderId) ?? null
   const leaderBackend = useAgentBackend(leader?.agent ?? null)
-  const leaderCanPlan = leader ? agentSupportsPlan(leader.agent, leaderBackend) : true
+  const leaderCanPlan = leader ? agentSupportsSquadPlanning(leader.agent, leaderBackend) : true
   const planning = leaderPlans && leaderCanPlan && planFirst
+  const planTitle = <b>{t('SquadLaunchDialog.planWithTheLeaderFirst')}</b>
+  const planDetail = <span className="muted">{t(leaderCanPlan ? 'SquadLaunchDialog.theLeaderReadsCodeAndDiscussesThePlan' : 'SquadLaunchDialog.leaderPlanUnsupported')}</span>
   const modes = resolvedSquad ? squadModes(resolvedSquad, true) : []
   const readOnlyIssue = resolvedSquad ? squadReadOnlyIssues(resolvedSquad)[0] ?? null : null
   const mode = modes.includes(requested) ? requested : modes[0] ?? 'ask'
@@ -99,7 +101,10 @@ export function SquadLaunchDialog({ task, onSingle }: { task: Task; onSingle(): 
       </fieldset>
       {leaderPlans && (
         <fieldset className="squad-launch-ways" disabled={starting}>
-          <label><input type="radio" name="squad-launch-way" disabled={!leaderCanPlan} checked={leaderCanPlan && planFirst} onChange={() => setPlanFirst(true)} /><span>{tr('SquadLaunchDialog.recommended', { value1: <b>{t('SquadLaunchDialog.planWithTheLeaderFirst')}</b>, value2: <span className="muted">{t(leaderCanPlan ? 'SquadLaunchDialog.theLeaderReadsCodeAndDiscussesThePlan' : 'SquadLaunchDialog.leaderPlanUnsupported')}</span> })}</span></label>
+          <label>
+            <input type="radio" name="squad-launch-way" disabled={!leaderCanPlan} checked={leaderCanPlan && planFirst} onChange={() => setPlanFirst(true)} />
+            <span>{leaderCanPlan ? tr('SquadLaunchDialog.recommended', { value1: planTitle, value2: planDetail }) : <>{planTitle}{planDetail}</>}</span>
+          </label>
           <label><input type="radio" name="squad-launch-way" checked={!leaderCanPlan || !planFirst} onChange={() => setPlanFirst(false)} /><span><b>{t('SquadLaunchDialog.startDirectly')}</b><span className="muted">{t('SquadLaunchDialog.theLeaderBreaksDownTaskDetailsAndAssigns')}</span></span></label>
         </fieldset>
       )}

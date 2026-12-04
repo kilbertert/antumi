@@ -29,6 +29,7 @@ export function diffRows(patch: string): DiffRow[] {
   let newLine = 0
   let oldLeft = 0
   let newLeft = 0
+  let bareHunk = false
   for (const text of patch.split('\n')) {
     const header = HUNK.exec(text)
     if (header) {
@@ -37,6 +38,14 @@ export function diffRows(patch: string): DiffRow[] {
       oldLeft = header[2] === undefined ? 1 : Number(header[2])
       newLine = Number(header[3])
       newLeft = header[4] === undefined ? 1 : Number(header[4])
+      bareHunk = false
+      rows.push({ text, kind: 'diff-hunk', hunk: null, oldLine: null, newLine: null })
+      continue
+    }
+    if (text === '@@') {
+      oldLeft = 0
+      newLeft = 0
+      bareHunk = true
       rows.push({ text, kind: 'diff-hunk', hunk: null, oldLine: null, newLine: null })
       continue
     }
@@ -55,6 +64,9 @@ export function diffRows(patch: string): DiffRow[] {
       newLine++
       oldLeft--
       newLeft--
+    } else if (bareHunk) {
+      const kind = text.startsWith('+') ? 'diff-add' : text.startsWith('-') ? 'diff-del' : text.startsWith('\\') ? 'diff-meta' : 'diff-context'
+      rows.push({ text, kind, hunk: null, oldLine: null, newLine: null })
     } else {
       rows.push({ text, kind: text.startsWith('\\') ? 'diff-meta' : lineClass(text), hunk: null, oldLine: null, newLine: null })
     }

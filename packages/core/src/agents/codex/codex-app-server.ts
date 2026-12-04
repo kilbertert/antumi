@@ -11,7 +11,7 @@ import { ChatItems, clip, type UsageLimitHit } from '../../chat-items'
 import { ChatQueue } from '../../chat-queue'
 import { StageState } from '../../chat-stage-state'
 import { Rejection } from '../../rejection'
-import { codexCommand, codexCommands, commandRequest, requestText, type CodexSkill } from './codex-commands'
+import { codexCommand, codexCommands, codexMessageSkills, commandRequest, requestText, type CodexSkill } from './codex-commands'
 import { offeredCommand } from '../../agent-commands'
 import { windowOf } from './codex-usage'
 import { mergeUsageReports, type UsageReport } from '../../usage-source'
@@ -552,7 +552,7 @@ export class CodexAppServer implements ChatDriver {
   private modelsRequested = false
   private configRequested = false
   private skillsRequested = false
-  private skills: CodexSkill[] = []
+  private skills: CodexSkill[] | null = null
   private catalog: ModelEntry[] = []
   // The model config.toml names, which a thread runs when none is chosen, over the catalog's default.
   private configModel: string | null = null
@@ -666,7 +666,8 @@ export class CodexAppServer implements ChatDriver {
   }
 
   ready(): boolean {
-    return this.threadId !== null && !this.exited
+    // A draft may already name a skill before this stage's own list arrives.
+    return this.threadId !== null && !this.exited && (!this.skillsRequested || this.skills !== null)
   }
 
   failure(): string | null {
@@ -712,26 +713,22 @@ export class CodexAppServer implements ChatDriver {
   send(text: string, images: readonly ChatImageFile[] = [], references?: readonly ChatReference[]): ChatOutgoing {
     if (!this.ready() || !this.threadId) throw new Rejection('chat-starting', 'the agent is still starting')
     if (this.turn) throw new Rejection('chat-busy', 'the agent is still working on the last message')
-    const command = this.options.lockdown || hasLeadingChatReference(text, references) ? null : codexCommand(text, this.skills)
+    const command = this.options.lockdown || hasLeadingChatReference(text, references) ? null : codexCommand(text, this.skills ?? [])
     if (command && command.kind !== 'skill') {
       if (images.length > 0) throw new Rejection('chat-command-images', `/${command.kind} takes no images`)
       const frame = commandRequest(command, `antumi-turn-${this.turns + 1}`, this.threadId)
       return { wire: frame, logged: frame }
     }
-    const skill = command?.kind === 'skill' ? { type: 'skill', name: command.skill.name, path: command.skill.path } : null
-    const frame = this.turnStart(this.threadId, text, this.chosen.permissionMode, images, skill)
+    const frame = this.turnStart(this.threadId, text, this.chosen.permissionMode, images, references)
     return { wire: frame, logged: frame }
   }
 
   // Into the running turn with turn/steer, which names the turn so a message meant for one that has
   // just ended is refused rather than starting another.
-  steer(text: string, images: readonly ChatImageFile[] = []): ChatOutgoing {
+  steer(text: string, images: readonly ChatImageFile[] = [], references?: readonly ChatReference[]): ChatOutgoing {
     if (!this.threadId || !this.turn?.turnId) throw new Rejection('chat-starting', 'the turn has not started yet')
     if (!this.canSteer()) throw new Rejection('chat-no-steer', 'this turn takes no message into it')
-    const input = [
-      ...(text || images.length === 0 ? [{ type: 'text', text, text_elements: [] }] : []),
-      ...images.map((image) => ({ type: 'localImage', path: image.path }))
-    ]
+    const input = this.turnInput(text, images, references)
     const frame = { id: `antumi-steer-${this.steers + 1}`, method: 'turn/steer', params: { threadId: this.threadId, input, expectedTurnId: this.turn.turnId } }
     return { wire: frame, logged: frame, answered: true }
   }
@@ -740,12 +737,17 @@ export class CodexAppServer implements ChatDriver {
     return Boolean(this.turn?.turnId && this.turn.steerable)
   }
 
-  private turnStart(threadId: string, text: string, permissionMode: string | undefined, images: readonly ChatImageFile[] = [], skill: unknown = null): unknown {
-    const input = [
+  private turnInput(text: string, images: readonly ChatImageFile[], references: readonly ChatReference[] = []) {
+    const skills = this.options.lockdown ? [] : codexMessageSkills(text, this.skills ?? [], references)
+    return [
       ...(text || images.length === 0 ? [{ type: 'text', text, text_elements: [] }] : []),
-      ...(skill ? [skill] : []),
+      ...skills.map(({ name, path }) => ({ type: 'skill', name, path })),
       ...images.map((image) => ({ type: 'localImage', path: image.path }))
     ]
+  }
+
+  private turnStart(threadId: string, text: string, permissionMode: string | undefined, images: readonly ChatImageFile[] = [], references?: readonly ChatReference[]): unknown {
+    const input = this.turnInput(text, images, references)
     return {
       id: `antumi-turn-${this.turns + 1}`,
       method: 'turn/start',
@@ -978,7 +980,7 @@ export class CodexAppServer implements ChatDriver {
       queued: this.queue.first,
       queue: this.queue.view,
       steerable: false,
-      commands: this.options.lockdown ? [] : codexCommands(this.skills),
+      commands: this.options.lockdown ? [] : codexCommands(this.skills ?? []),
       models,
       model: this.model,
       // A thread on its model's default effort reports none.
@@ -1116,7 +1118,7 @@ export class CodexAppServer implements ChatDriver {
     } else if (method === 'config/read') {
       this.configModel = ConfigRead.safeParse(frame.result).data?.config.model ?? null
     } else if (method === 'skills/list') {
-      if (!error) this.skills = this.skillEntries(frame.result)
+      if (!error || this.skills === null) this.skills = this.skillEntries(frame.result)
     } else if (method && TURN_METHODS.has(method)) {
       const turn = TurnEvent.safeParse(frame.result)
       if (turn.success && this.turn && !this.turn.turnId && !this.endedTurns.has(turn.data.turn.id)) this.turn.turnId = turn.data.turn.id

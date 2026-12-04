@@ -42,6 +42,8 @@ export type Connection = {
   channelTools?: { conversationId: string }
   // Ends the connection from core's side, as when its phone is revoked.
   close?(): void
+  // What the client said it reads beyond the protocol version (system.hello `reads`).
+  reads?: ReadonlySet<string>
 }
 
 // Holds a connection, for good, to the tools of one conversation opened for a chat platform's
@@ -74,7 +76,12 @@ export type RpcServer = {
 }
 
 function tokenMatches(url: string | undefined, token: string): boolean {
-  const given = new URL(url ?? '/', 'ws://localhost').searchParams.get('token') ?? ''
+  let given: string
+  try {
+    given = new URL(url ?? '/', 'ws://localhost').searchParams.get('token') ?? ''
+  } catch {
+    return false
+  }
   const a = Buffer.from(given)
   const b = Buffer.from(token)
   return a.length === b.length && timingSafeEqual(a, b)
@@ -113,7 +120,7 @@ export function startRpcServer(options: {
       return errorFrame(id, RPC_ERROR.methodNotFound, `unknown method ${method}`)
     }
     // Before any handler: a phone's request that its device may not make never reaches one.
-    if (connection.mobile && method !== 'system.hello' && !mobileMayCall(method, connection.mobile.access)) {
+    if (connection.mobile && !mobileMayCall(method, connection.mobile.access)) {
       return errorFrame(id, RPC_ERROR.rejected, `${method} is not available on this phone`, 'mobile-not-allowed')
     }
     if (connection.channelTools && !CHANNEL_TOOLS_METHODS.has(method)) {

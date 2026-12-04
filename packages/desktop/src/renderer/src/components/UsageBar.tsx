@@ -1,6 +1,7 @@
 import { getLocale, t, tr } from '../i18n'
 import { useCallback, useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { useOccludesBrowser } from '../browser-occlusion'
 import {
   AGENT_KINDS,
   accountUsage,
@@ -345,6 +346,7 @@ function UsageCard({ usage, accounts, accountLabel, now, advice, alternative, sh
   onSpend: (requestId: string, creditId?: string) => void
   onSpendingChange: (spending: Spending | null) => void
 }) {
+  useOccludesBrowser()
   const left = Math.max(8, Math.min(anchor.left, window.innerWidth - CARD_WIDTH - 8))
   const display = usePreferences((s) => s.usageDisplay)
   // Read against its time mark, a meter's fill shows the pace at a glance.
@@ -360,6 +362,7 @@ function UsageCard({ usage, accounts, accountLabel, now, advice, alternative, sh
       id={id}
       ref={cardRef}
       role="dialog"
+      data-non-modal=""
       aria-label={t('UsageBar.usageQuota', { value1: agentLabel(usage.agent) })}
       className="usage-card"
       style={{ left, bottom, width: CARD_WIDTH }}

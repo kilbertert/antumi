@@ -803,6 +803,17 @@ export class Session {
     }
   }
 
+  draftCompletionsSupported(): boolean {
+    return this.canOperate() && this.hasFeature('mobile-draft-completions')
+  }
+
+  async draftCompletions(agent: string, projects: string[], provider: string | null, mode: string, kind: string, query: string): Promise<JsonRecord | null> {
+    if (!this.draftCompletionsSupported()) return null
+    const params: JsonRecord = { agent: agent, projectPaths: projects, permissionMode: mode, kind: kind, query: query }
+    if (provider !== null) params['modelProvider'] = provider
+    return recordOrNull(await this.look('mobile.draftCompletions', params))
+  }
+
   // The conversation's files and folders whose names match, for @.
   searchFiles(id: string, query: string): Promise<JsonValue | null> {
     return this.look('conversations.searchFiles', { id: id, query: query })

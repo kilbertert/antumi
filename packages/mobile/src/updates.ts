@@ -1,10 +1,12 @@
 import * as Application from 'expo-application'
 import * as Device from 'expo-device'
+import { fetch } from 'expo/fetch'
 import { PROJECT_GITHUB_REPOSITORY } from '@antumi/protocol'
 import { z } from 'zod'
 import { create } from 'zustand'
 import { releaseApk } from './release-apk'
 import { loadUpdateCheck, saveUpdateCheck, type UpdateCheck } from './storage'
+import { GitHubResponseError } from './update-failure'
 
 // The app is not in a store: a newer APK is a GitHub release tagged mobile-v<version>, one APK per
 // architecture (release-apk.ts).
@@ -33,7 +35,10 @@ export function currentVersion(): string {
 // null when this is the newest; throws when GitHub cannot be asked.
 export async function checkForUpdate(): Promise<Update | null> {
   const response = await fetch(`https://api.github.com/repos/${PROJECT_GITHUB_REPOSITORY}/releases?per_page=30`, { headers: { Accept: 'application/vnd.github+json' } })
-  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  if (!response.ok) {
+    const rateLimited = response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after'))
+    throw new GitHubResponseError(response.status, rateLimited)
+  }
   const releases = z.array(Release).parse(await response.json())
   for (const release of releases) {
     if (release.draft || !release.tag_name.startsWith('mobile-v')) continue

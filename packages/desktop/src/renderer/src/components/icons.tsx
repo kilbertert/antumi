@@ -4,6 +4,7 @@ import deepseekMark from '../assets/deepseek.svg'
 import antigravityMark from '../assets/antigravity.svg'
 import geminiMark from '../assets/gemini-cli.svg'
 import codebuddyMark from '../assets/codebuddy.svg'
+import workbuddyMark from '../assets/workbuddy.svg'
 import codeartsMark from '../assets/codearts.svg'
 
 // Line icons on a 20px grid; they take the button's text color.
@@ -253,6 +254,16 @@ function CodeBuddyMark() {
   )
 }
 
+// WorkBuddy's own logo (assets.workbuddy.cn/.../logo.svg, the site's favicon), kept unaltered but for its ids, which carry a
+// prefix so they do not collide with another mark's on the page; in its own SVG document, as CodeBuddy's is.
+function WorkBuddyMark() {
+  return (
+    <svg className="agent-mark" viewBox="0 0 40 40" aria-hidden="true">
+      <image href={workbuddyMark} width="40" height="40" />
+    </svg>
+  )
+}
+
 // CodeArts' logo from Huawei Cloud's CodeArts web console (codearts-logo.svg), kept unaltered; the
 // viewBox keeps its drawing and leaves out the empty tile around it.
 function CodeArtsMark() {
@@ -290,7 +301,12 @@ function HermesMark() {
   )
 }
 
-const AGENT_MARKS = { claude: ClaudeMark, codex: CodexMark, cursor: CursorMark, opencode: OpenCodeMark, pi: PiMark, dsh: DeepSeekMark, antigravity: AntigravityMark, zcode: ZCodeMark, kimi: KimiMark, gemini: GeminiMark, codebuddy: CodeBuddyMark, codearts: CodeArtsMark, trae: TraeMark, omp: OmpMark, hermes: HermesMark } satisfies Record<AgentKind, () => ReactElement>
+// MiniMax Code's mark in the Agent Client Protocol registry (minimax-code.svg).
+function MiniMaxMark() {
+  return <svg className="agent-mark" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M2 3h3l3 5 3-5h3v10h-2V6.5l-4 6-4-6V13H2V3Z" /></svg>
+}
+
+const AGENT_MARKS = { claude: ClaudeMark, codex: CodexMark, cursor: CursorMark, opencode: OpenCodeMark, pi: PiMark, dsh: DeepSeekMark, antigravity: AntigravityMark, zcode: ZCodeMark, kimi: KimiMark, gemini: GeminiMark, codebuddy: CodeBuddyMark, codearts: CodeArtsMark, trae: TraeMark, omp: OmpMark, hermes: HermesMark, workbuddy: WorkBuddyMark, mcode: MiniMaxMark } satisfies Record<AgentKind, () => ReactElement>
 
 export function AgentIcon({ agent }: { agent: AgentKind | null }) {
   if (agent === null) return <NoAgentMark />
@@ -791,6 +807,17 @@ export function SlidersIcon() {
       <path d="M6.5 3v7.5M6.5 14.5V17M13.5 3v2.5M13.5 9.5V17" />
       <circle cx="6.5" cy="12.5" r="2" />
       <circle cx="13.5" cy="7.5" r="2" />
+    </svg>
+  )
+}
+
+// Solar Linear Tuning 2: general settings, apart from the gear of Settings itself.
+export function TuningIcon() {
+  return (
+    <svg {...solarStroked}>
+      <circle cx="9.5" cy="17" r="3" />
+      <circle cx="14.5" cy="7" r="3" />
+      <path d="M15 17h7M9 7H2M2 17h2M22 7h-2" />
     </svg>
   )
 }

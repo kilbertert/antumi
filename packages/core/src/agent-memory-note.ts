@@ -24,6 +24,11 @@ const SAVING_NOTE = `你有一份由 Antumi 保存的记忆：记下的内容，
 
 // One entry on its line, with the id its agent names it by and where it applies. An entry is kept
 // as one line; what would close the fence is written so that it does not.
+// Whether a paragraph of a start note is one of the memory note's own: its list of notes, or one of its two fixed paragraphs.
+export function isMemoryNoteParagraph(paragraph: string): boolean {
+  return (paragraph.startsWith(`${OPEN}\n`) && paragraph.endsWith(`\n${CLOSE}`)) || paragraph === REFERENCE_NOTE || paragraph === SAVING_NOTE
+}
+
 export function memoryLine(memory: Pick<AgentMemory, 'id' | 'project' | 'text'>): string {
   return `[${memory.id}] (${memory.project === null ? '通用' : '本项目'}) ${memory.text.replace(/\s*[\r\n]+\s*/g, ' ').replace(CLOSING_TAG, '<\\/$1')}`
 }

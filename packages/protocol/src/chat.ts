@@ -14,6 +14,15 @@ import { ModelMetering, SmallModelCost } from './model-cost'
 export const ChatTurnActivity = z.enum(['idle', 'running', 'awaiting'])
 export type ChatTurnActivity = z.infer<typeof ChatTurnActivity>
 
+// Antumi's names for how freely an agent may act; each agent maps them onto its own settings and
+// offers the ones it has. Cursor maps ask to Agent, plan to Plan and readOnly to native Ask;
+// these names do not imply an OS sandbox. Others: ask: confirm each call · acceptEdits: file edits go through (Codex:
+// on-request) · plan: read and plan only · auto: the agent's own judgement · readOnly: a read-only
+// sandbox · bypass: nothing asked, nothing sandboxed.
+export const CHAT_PERMISSION_MODES = ['ask', 'acceptEdits', 'plan', 'auto', 'readOnly', 'bypass'] as const
+export const ChatPermissionMode = z.enum(CHAT_PERMISSION_MODES)
+export type ChatPermissionMode = z.infer<typeof ChatPermissionMode>
+
 // How far a scheduled run may go, with nobody there to answer: carefully, in each agent's own mode
 // for that (its descriptor's unattendedModes; the value keeps the name it had when that meant
 // accepting edits), or with nothing asked and nothing sandboxed.
@@ -35,6 +44,10 @@ export const ChatSettings = z.object({
   // Desktop's lightweight model choices, mirrored for background title requests without a window.
   titleModels: z.partialRecord(AgentKind, z.string().trim().min(1).max(200)).optional(),
   unattendedMode: UnattendedMode.optional(),
+  // The permission mode new ordinary conversations start in when the chosen agent supports it;
+  // null keeps each agent's existing default rule. Nullable so a client can clear it through a
+  // partial update. Older cores omit it.
+  defaultPermissionMode: ChatPermissionMode.nullable().optional(),
   // The backend new conversations of an agent with several run on, or auto (agent-backend.ts).
   // Older cores omit it.
   agentBackends: z.partialRecord(AgentKind, z.string().trim().min(1).max(40)).optional(),
@@ -123,15 +136,6 @@ export const ApprovalChoice = z.object({
 })
 export type ApprovalChoice = z.infer<typeof ApprovalChoice>
 
-// Antumi's names for how freely an agent may act; each agent maps them onto its own settings and
-// offers the ones it has. Cursor maps ask to Agent, plan to Plan and readOnly to native Ask;
-// these names do not imply an OS sandbox. Others: ask: confirm each call · acceptEdits: file edits go through (Codex:
-// on-request) · plan: read and plan only · auto: the agent's own judgement · readOnly: a read-only
-// sandbox · bypass: nothing asked, nothing sandboxed.
-export const CHAT_PERMISSION_MODES = ['ask', 'acceptEdits', 'plan', 'auto', 'readOnly', 'bypass'] as const
-export const ChatPermissionMode = z.enum(CHAT_PERMISSION_MODES)
-export type ChatPermissionMode = z.infer<typeof ChatPermissionMode>
-
 export const TaskLaunchOptions = z.object({
   permissionMode: ChatPermissionMode.optional(),
   // null resets a previous task stage's choice to the agent/model default.
@@ -185,7 +189,9 @@ export const ChatCommand = z.object({
   // The driver's argument restriction, independent of the hint it displays.
   argumentMode: z.enum(['none', 'single', 'any']).optional(),
   // A command of its own, or one of its skills. Older cores leave it out.
-  kind: z.enum(['command', 'skill']).optional()
+  kind: z.enum(['command', 'skill']).optional(),
+  // The driver can attach this skill anywhere in the message alongside other skills.
+  inline: z.boolean().optional()
 })
 export type ChatCommand = z.infer<typeof ChatCommand>
 
@@ -210,7 +216,9 @@ export const ChatQuestion = z.object({
   header: z.string(),
   question: z.string(),
   options: z.array(z.object({ id: z.string().optional(), label: z.string(), description: z.string().nullable() })),
-  multiSelect: z.boolean()
+  multiSelect: z.boolean(),
+  // ACP forms can require a choice or put free text in a field of its own.
+  freeTextField: z.union([z.literal(false), z.string()]).optional()
 })
 export type ChatQuestion = z.infer<typeof ChatQuestion>
 
@@ -307,7 +315,7 @@ export const ChatItem = z.discriminatedUnion('kind', [
     kind: z.literal('question'),
     requestId: z.string(),
     questions: z.array(ChatQuestion),
-    // Question id to the chosen labels.
+    // Question id to the answers, with separate free-text fields for forms that supply them.
     answers: z.record(z.string(), z.array(z.string())).nullable(),
     resolution: z.enum(['answered', 'cancelled']).catch('cancelled').nullable(),
     // Asked in passing (Codex's async questions): the agent works on, and the answer reaches it as

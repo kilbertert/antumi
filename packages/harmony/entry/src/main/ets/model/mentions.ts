@@ -1,6 +1,16 @@
 import { recordOrNull, recordsOf, textOf, textOrNull } from '../link/json'
 import type { JsonValue } from '../link/json'
 
+// A slash command the agent offers in its chat, or one of its skills.
+export interface AgentCommand {
+  name: string
+  description: string
+  // What it takes after its name, or null when it takes nothing.
+  argumentHint: string | null
+  skill: boolean
+  inline?: boolean
+}
+
 // What an @ or a / at the caret in the input offers, as the desktop's composer has them
 // (chat-mentions.ts, chat-commands.ts): files and folders of the conversation's projects, the
 // agents and teams it may call, the agent's own commands and skills, the user's own commands. A
@@ -16,7 +26,7 @@ export function readsPathMentions(agent: string): boolean {
 }
 
 // The @word or /word the caret is in, and where it runs: an @ not right after a letter, digit, dot
-// or dash (me@host is no mention; 看看@README is one), a / only opening the input.
+// or dash (me@host is no mention; 看看@README is one), a / at the start or following whitespace.
 export interface Trigger {
   // mention or command
   kind: string
@@ -26,14 +36,13 @@ export interface Trigger {
 }
 
 export function triggerAt(text: string, caret: number): Trigger | null {
-  const before = text.slice(0, caret)
-  const command = /^\/(\S*)$/.exec(before)
-  if (command !== null && !/\s/.test(text.slice(caret))) return { kind: 'command', start: 0, end: text.length, query: command[1] }
-  const mention = /(?:^|[^\w.-])@(\S*)$/.exec(before)
-  if (mention === null) return null
-  const query = mention[1]
-  const rest = /^\S*/.exec(text.slice(caret))
-  return { kind: 'mention', start: caret - query.length - 1, end: caret + (rest !== null ? rest[0].length : 0), query: query }
+  const end = Math.max(0, Math.min(caret, text.length))
+  const before = text.slice(0, end)
+  const command = /(?:^|\s)\/([^\s/]*)$/.exec(before)
+  const match = command ?? /(?:^|[^\w.-])@(\S*)$/.exec(before)
+  if (match === null) return null
+  const query = match[1] ?? ''
+  return { kind: command === null ? 'mention' : 'command', start: end - query.length - 1, end: end, query: query }
 }
 
 export interface Suggestion {
@@ -79,7 +88,9 @@ export function pathText(path: string, relative: string | null, directory: boole
   const written = directory ? `${shown}/` : shown
   const spaced = /\s/.test(written)
   if (readsPathMentions(agent)) return spaced ? `@"${written}"` : `@${written}`
-  return spaced ? `\`${written}\`` : written
+  // A bare root file could otherwise run as a slash command in the phone's plain-text input.
+  const slashWord = /^\/[^\s/]+$/.test(written)
+  return spaced || slashWord ? `\`${written}\`` : written
 }
 
 // A team's mention: the link core reads as that team (antumi://squad/<id>), labelled @name.
@@ -104,6 +115,13 @@ export function placePick(text: string, trigger: Trigger, inserted: string): Pla
   return { text: lead + inserted + spaced, caret: lead.length + inserted.length + 1 }
 }
 
+export function placeSuggestion(text: string, trigger: Trigger, pick: Suggestion): Placed {
+  if (pick.kind === 'saved' && !pick.takesArguments && trigger.start === 0 && trigger.end === text.length) {
+    return { text: pick.text, caret: pick.text.length }
+  }
+  return placePick(text, trigger, pick.text)
+}
+
 // A saved command's prompt with what followed its name in place of $ARGUMENTS, or after it.
 export function expandPrompt(prompt: string, args: string): string {
   const typed = args.trim()
@@ -118,6 +136,25 @@ export interface SavedCommand {
   projectPath: string | null
 }
 
+export function commandPicks(trigger: Trigger, offered: AgentCommand[], saved: SavedCommand[]): Suggestion[] {
+  const leading = trigger.start === 0
+  const picks: Suggestion[] = []
+  if (leading) {
+    for (const command of saved) {
+      const takes = command.prompt.indexOf('$ARGUMENTS') >= 0
+      picks.push({ kind: 'saved', name: command.name, detail: command.description || command.prompt.split('\n')[0] || '',
+        text: takes ? `/${command.name}` : command.prompt, takesArguments: takes })
+    }
+  }
+  for (const command of offered) {
+    if (leading || (command.skill && command.inline)) {
+      picks.push({ kind: command.skill ? 'skill' : 'command', name: command.name, detail: command.description,
+        text: `/${command.name}`, takesArguments: command.skill || command.argumentHint !== null })
+    }
+  }
+  return rankPicks(picks, trigger.query)
+}
+
 // The user's own commands, offered where their project matches (or everywhere without one).
 export function savedCommands(value: JsonValue | null, projectPaths: string[]): SavedCommand[] {
   const out: SavedCommand[] = []
@@ -126,7 +163,10 @@ export function savedCommands(value: JsonValue | null, projectPaths: string[]): 
     const prompt = textOrNull(record['prompt'])
     if (name === null || prompt === null) continue
     const project = textOrNull(record['projectPath'])
-    if (project !== null && !projectPaths.some((root: string) => root === project || root.startsWith(`${project}/`) || project.startsWith(`${root}/`))) continue
+    if (project !== null) {
+      const base = project.replace(/[\\/]+$/, '')
+      if (!projectPaths.some((folder: string) => folder === base || folder.startsWith(base + '/') || folder.startsWith(base + '\\'))) continue
+    }
     out.push({ name: name, description: textOf(record['description'], ''), prompt: prompt, projectPath: project })
   }
   return out
@@ -137,7 +177,7 @@ export function savedCommands(value: JsonValue | null, projectPaths: string[]): 
 export function expandSaved(text: string, commands: SavedCommand[]): string | null {
   const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim())
   if (match === null) return null
-  const name = match[1].toLowerCase()
+  const name = (match[1] ?? '').toLowerCase()
   const command = commands.find((each: SavedCommand) => each.name.toLowerCase() === name)
   return command === undefined ? null : expandPrompt(command.prompt, match[2] ?? '')
 }
@@ -179,7 +219,7 @@ export function squadPicks(value: JsonValue | null): Suggestion[] {
     const squad = recordOrNull(record['squad'])
     const id = squad === null ? null : textOrNull(squad['id'])
     const name = squad === null ? null : textOrNull(squad['name'])
-    if (id === null || name === null) continue
+    if (id === null || name === null || textOrNull(record['reason']) !== null) continue
     out.push({ kind: 'squad', name: name, detail: textOf(squad!['description'], ''), text: squadText(id, name), takesArguments: false })
   }
   return out

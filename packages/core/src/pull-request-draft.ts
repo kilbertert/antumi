@@ -13,6 +13,8 @@ const MAX_TASK = 6_000
 const MAX_TEMPLATE = 8_000
 const MAX_TITLE = 256
 const TEMPLATE_FILES = ['.github/pull_request_template.md', '.github/PULL_REQUEST_TEMPLATE.md', 'pull_request_template.md', 'docs/pull_request_template.md']
+// GitLab's default merge request template.
+const GITLAB_TEMPLATE_FILES = ['.gitlab/merge_request_templates/Default.md', '.gitlab/merge_request_templates/default.md']
 
 export type PullRequestContext = {
   title: string
@@ -24,7 +26,7 @@ export type PullRequestContext = {
   stat: string
   template: string | null
   rules: string | null
-  // The GitHub issue the task was imported from, in this repo, as a closing line.
+  // The GitHub or GitLab issue the task was imported from, in this repo, as a closing line.
   fixes: string | null
   // The task's pull requests in its other repos, to point at.
   related: string[]
@@ -32,9 +34,17 @@ export type PullRequestContext = {
 
 export type PullRequestDraft = { title: string; body: string }
 
-// The closing keyword GitHub reads, only for an issue of the very repository the pull request is
-// in; one elsewhere would be closed by a merge it has nothing to do with.
+// The closing keyword the host reads, only for an issue of the very repository the pull request is
+// in; one elsewhere would be closed by a merge it has nothing to do with. A GitLab issue's key is
+// its project's full path and number (group/sub/project#12).
 export function fixesLine(source: Task['source'], repo: PullRequestRepo): string | null {
+  if (repo.host === 'gitlab') {
+    if (source?.provider !== 'gitlab') return null
+    const match = /^([^#\s]+)#(\d+)$/.exec(source.key)
+    if (!match) return null
+    const [, path = '', number = ''] = match
+    return path.toLowerCase() === `${repo.owner}/${repo.name}`.toLowerCase() ? `Closes ${path}#${number}` : null
+  }
   if (source?.provider !== 'github') return null
   const match = /^([^/#\s]+)\/([^/#\s]+)#(\d+)$/.exec(source.key)
   if (!match) return null
@@ -52,13 +62,13 @@ export async function pullRequestContext(dir: string, task: Pick<Task, 'title' |
     since ? git(dir, ['diff', '--stat', '--no-color', `${since}...HEAD`]).catch(() => '') : Promise.resolve('')
   ])
   let template: string | null = null
-  for (const file of TEMPLATE_FILES) {
+  for (const file of host.host === 'gitlab' ? [...GITLAB_TEMPLATE_FILES, ...TEMPLATE_FILES] : TEMPLATE_FILES) {
     const text = (await readFile(path.join(root, file), 'utf8').catch(() => '')).trim()
     if (text) { template = text.slice(0, MAX_TEMPLATE); break }
   }
   let rules: string | null = null
   for (const file of RULE_FILES) {
-    rules = rulesSection(await readFile(path.join(root, file), 'utf8').catch(() => ''), /pull request|\bPRs?\b|合并请求/i)
+    rules = rulesSection(await readFile(path.join(root, file), 'utf8').catch(() => ''), /pull request|merge request|\b[PM]Rs?\b|合并请求/i)
     if (rules) break
   }
   return {

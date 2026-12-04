@@ -25,6 +25,10 @@ export type AgentDescriptor = {
   backendNames?: Readonly<Record<string, string>>
   // What it ran on before it had a choice: a stage that recorded none, and an install from then.
   legacyBackend?: string
+  // Backend used whenever this agent runs on a model provider, overriding the active native runtime.
+  providerBackend?: string
+  // Modes available when running on a model provider, where they differ from backendModes/startModes.
+  providerModes?: readonly ChatPermissionMode[]
   defaultStartMode: ChatPermissionMode
   // What it runs in as a member of a group chat: it reads the projects and answers in words, and
   // changes nothing. A conversation opened to look into an inbox issue starts in it too.
@@ -39,6 +43,8 @@ export type AgentDescriptor = {
   capabilities: {
     // False when a stage required to keep its workspace read-only cannot start. Unset means supported.
     readOnly?: boolean
+    // False when its plan mode cannot offer a plan for approval and handoff to a team.
+    squadPlanning?: boolean
     // Runs with nobody there: schedules and routines.
     unattended: boolean
     // Can run with nothing asked and nothing sandboxed, where the user allows it.
@@ -76,6 +82,13 @@ export type AgentDescriptor = {
   // service (capabilities.accounts). only: the accounts added to the user's own are all of this
   // kind, as its sign-in is one for the whole machine.
   accountKeys?: { editions: readonly { id: string; label: string }[]; only: boolean; hint: string }
+  // Reads each account's credits with a token the user gives it (WorkBuddy's), and may claim the day's check-in on the sites
+  // that have one: the editions of accountKeys whose service has a check-in.
+  accountCredits?: { checkinEditions: readonly string[] }
+  // What its conversations make with the account they run as, spending that account's credits: tools only its own conversations get.
+  accountMedia?: readonly ('image' | 'video')[]
+  // Has plugin marketplaces of its own, browsed and installed from in Settings → Accounts.
+  accountPlugins?: true
   // Its file tools reach only the primary project: it gets at the others, a task's reference
   // projects among them, through commands alone. Clients say so where it is given several.
   primaryOnlyFiles?: boolean

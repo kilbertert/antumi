@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Squad, SquadRun, type Conversation } from '@antumi/protocol'
-import { clockText, memberProgress, orderedWorks, workHeadline } from './squad-progress'
+import { clockText, memberProgress, membersOffMode, orderedWorks, workHeadline } from './squad-progress'
 
 const id = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`
 const squad = Squad.parse({ id: id(1), name: 'Delivery', leaderId: id(2), archivedAt: null, createdAt: 0, updatedAt: 0, members: [
@@ -39,6 +39,14 @@ describe('a squad run at a glance', () => {
     expect(ended.map((member) => member.state)).toEqual(['idle', 'running', 'idle'])
   })
 
+  it('names develop work under way that its agent goes on in another of the team\'s modes', () => {
+    const options = (n: number, permissionMode: string): Conversation => ({ ...conversation(n, null), chatOptions: { permissionMode, model: null, effort: null } })
+    expect(membersOffMode(run, { [id(22)]: options(22, 'acceptEdits'), [id(23)]: options(23, 'bypass') })).toEqual([{ member: squad.members[1], mode: 'acceptEdits' }])
+    expect(membersOffMode(run, { [id(22)]: options(22, 'ask') })).toEqual([])
+    // A plan the agent entered on its own is no mode of the team's.
+    expect(membersOffMode(run, { [id(22)]: options(22, 'plan') })).toEqual([])
+    expect(membersOffMode({ ...run, state: 'review' }, { [id(22)]: options(22, 'acceptEdits') })).toEqual([])
+  })
   it('puts what goes on first, then what ended, the latest first', () => {
     const { open, ended } = orderedWorks(run.works)
     expect(open.map((each) => each.id)).toEqual([id(31), id(32)])

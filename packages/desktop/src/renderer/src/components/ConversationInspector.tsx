@@ -10,7 +10,7 @@ import { pathShortener, usePlans } from '../chat-state'
 import { clearInspectorFile, setConversationInspectorOpen, setConversationInspectorTab, showConversationPlan, showInspectorFile, useCore } from '../core-store'
 import { ProjectGroups, ProjectRow, useProjectHeads } from './BranchStatus'
 import { ChatPlanView } from './ChatPlan'
-import { ChangedFiles, CommitList, FileDiffView, GIT_TABS, InspectorPanel, useFocusCount, type InspectorTab } from './Inspector'
+import { ChangedFiles, CommitList, fetchFolderChanges, FileDiffView, GIT_TABS, InspectorPanel, useFocusCount, type InspectorTab } from './Inspector'
 import { TodoPanel } from './TodoPanel'
 import { useConversationTodos, useTodosShown } from '../conversation-todos'
 import { projectName } from './ProjectPicker'
@@ -31,7 +31,7 @@ export function useFolderChanges(id: string | null, updatedAt: number, refreshCo
   useEffect(() => {
     if (!rpc || id === null) return
     let current = true
-    void rpc.call('conversations.changes', { id })
+    void fetchFolderChanges(rpc, id)
       .catch(() => [])
       .then((found) => {
         if (current) setChanges({ id, changes: found })

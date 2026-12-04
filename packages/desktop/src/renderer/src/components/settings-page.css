@@ -40,6 +40,8 @@
 .settings .settings-card { padding: 0 16px; border: 1px solid var(--border-2); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--bg) 45%, var(--surface)); }
 .settings-section-tabs { padding: 14px 0; border-bottom: 1px solid var(--border); }
 .settings-section-tabs .segmented { width: fit-content; max-width: 100%; flex-wrap: wrap; }
+.notification-settings-tabs { margin-bottom: 24px; }
+.notification-settings-tabs button[aria-selected='true'] { background: var(--accent-bg); color: var(--accent); font-weight: 500; }
 .settings .settings-card .settings-card { padding: 0; border: 0; border-radius: 0; background: transparent; }
 .settings .settings-card > .settings-note:first-child { padding-top: 14px; }
 .settings .settings-card > p.muted:only-child { margin: 0; padding: 14px 0; }
@@ -81,7 +83,6 @@
 .appearance-preview-window[data-comparing] { border-style: dashed; }
 .settings .appearance-preview-window[data-section='terminal'] .appearance-preview-chat { display: none; }
 .appearance-preview-window[data-section='chat'] .appearance-preview-terminal,
-.appearance-preview-window[data-section='language'] .appearance-preview-terminal { display: none; }
 .appearance-preview-window[data-section='terminal'] .appearance-preview-terminal { padding: 24px 20px; border-top: 0; }
 .appearance-preview-terminal .appearance-preview-code { margin-top: 24px; line-height: inherit; font-family: inherit; }
 .appearance-preview-code code { font-family: inherit; }
@@ -357,6 +358,18 @@
 .account-add-fields { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; max-width: 100%; }
 .account-add-fields select.input { width: auto; min-width: 0; max-width: 100%; }
 .account-sign-in-link { display: flex; align-items: center; gap: 8px; }
+.account-sign-in-link:has(> p) { flex-wrap: wrap; justify-content: flex-end; }
+.account-sign-in-link > p { flex-basis: 100%; margin: 0; max-width: none; text-align: right; }
+.account-sign-in-link a.button { text-decoration: none; }
+.account-entry > .account-sign-in-link { justify-content: flex-start; margin-top: 12px; }
+.account-entry > .account-sign-in-link > p { text-align: left; }
+.account-add-browser { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; min-width: 0; max-width: 100%; }
+.settings-inline-check { display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px; color: var(--text-muted); font-size: 13px; white-space: nowrap; }
+.workbuddy-plugins .chat-command-actions .input[type="search"] { flex: 1 1 auto; min-width: 0; }
+.workbuddy-plugin-list { max-height: 480px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.workbuddy-plugin-list > li + li { border-top: 1px solid var(--border); }
+.workbuddy-plugin-list .settings-row-label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.workbuddy-plugin-list .account-remove-confirm { margin: 0 0 14px; }
 .account-add .account-add-note { align-self: stretch; margin: 0; padding: 8px 0 0; text-align: right; max-width: 560px; margin-left: auto; }
 .account-key-form { flex-wrap: wrap; }
 .account-key-form select.input { width: auto; }

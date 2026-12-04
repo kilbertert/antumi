@@ -581,6 +581,8 @@ export const MIGRATIONS = [
    ALTER TABLE discussion_posts ADD COLUMN reply_to TEXT;
    CREATE UNIQUE INDEX discussion_opening_post ON discussion_posts(discussion_id) WHERE initial = 1;`,
   `ALTER TABLE conversations ADD COLUMN project_group_path TEXT;`,
+  // A read-only member no mode fences (Conversation.readOnlyByInstruction).
+  `ALTER TABLE conversations ADD COLUMN read_only_by_instruction INTEGER NOT NULL DEFAULT 0;`,
   `CREATE TABLE IF NOT EXISTS requirements (id TEXT PRIMARY KEY, provider TEXT NOT NULL, instance TEXT NOT NULL,
      source_key TEXT NOT NULL, binding TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL,
      UNIQUE(provider, instance, binding, source_key));
@@ -754,20 +756,28 @@ export class TaskStore {
       version = 51
     }
     // Fork builds on 0.21.8 used versions 76-77 for requirements tables before upstream used them
-    // for squad_calls and source_writes; rewind to 75 so upstream 76-104 run and idempotent fork
-    // migrations finish at 106.
+    // for squad_calls and source_writes; rewind to 75 so upstream 76-105 run and idempotent fork
+    // migrations finish at 107.
     if ((version === 76 || version === 77)
       && this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requirements'").get()
       && !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'squad_calls'").get()) {
       version = 75
     }
     // Fork builds on 0.22.3-beta.1 used versions 98-99 for requirements tables before upstream used
-    // them for source investigation columns; rewind to 97 so upstream 98-104 run and idempotent
-    // fork migrations finish at 106.
+    // them for source investigation columns; rewind to 97 so upstream 98-105 run and idempotent
+    // fork migrations finish at 107.
     if ((version === 98 || version === 99)
       && this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requirements'").get()
       && !this.db.prepare("SELECT 1 FROM pragma_table_info('tasks') WHERE name = 'source_investigation_conversation_id'").get()) {
       version = 97
+    }
+    // Fork builds on 0.22.3 used versions 105-106 for requirements tables before upstream used 105
+    // for read_only_by_instruction; rewind to 104 so upstream 105 runs and idempotent fork
+    // migrations finish at 107.
+    if ((version === 105 || version === 106)
+      && this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requirements'").get()
+      && !this.db.prepare("SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'read_only_by_instruction'").get()) {
+      version = 104
     }
     MIGRATIONS.slice(version).forEach((sql, offset) => {
       this.transaction(() => {

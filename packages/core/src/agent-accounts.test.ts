@@ -7,6 +7,7 @@ import { AgentAccountStore, type AccountDeps } from './agent-accounts'
 import { agentCliAccess } from './agent-cli-access'
 import * as adapters from './agents'
 import type { CredentialRecord } from './credential-store'
+import type { Session } from './agents/workbuddy/workbuddy-signin'
 import { UsageService } from './usage-service'
 import type { UsageReading } from './usage-source'
 import { writeTestNodeCommand } from './test-node-command'
@@ -86,12 +87,445 @@ describe('AgentAccountStore', () => {
     const accounts = store()
     await accounts.load()
     expect(accounts.list()).toMatchObject({
-      accounts: [{ id: 'default', agent: 'claude', signedIn: false }, { id: 'default', agent: 'codex', signedIn: false }, { id: 'default', agent: 'antigravity', signedIn: false }, { id: 'default', agent: 'codebuddy' }, { id: 'default', agent: 'trae' }],
-      active: { claude: 'default', codex: 'default', antigravity: 'default', codebuddy: 'default', trae: 'default' },
+      accounts: [{ id: 'default', agent: 'claude', signedIn: false }, { id: 'default', agent: 'codex', signedIn: false }, { id: 'default', agent: 'antigravity', signedIn: false }, { id: 'default', agent: 'codebuddy' }, { id: 'default', agent: 'trae' }, { id: 'default', agent: 'workbuddy', signedIn: false }],
+      active: { claude: 'default', codex: 'default', antigravity: 'default', codebuddy: 'default', trae: 'default', workbuddy: 'default' },
       autoSwitch: true
     })
     expect(await accounts.launch('claude')).toEqual({ id: 'default', env: null })
     expect(await accounts.launch('cursor')).toBeNull()
+  })
+
+  it('moves off a WorkBuddy account that is out of credits to the other site\'s account, with no balance reading to go by', async () => {
+    vi.stubEnv('CODEBUDDY_CONFIG_DIR', path.join(root, 'own-codebuddy'))
+    const kept = new Map<string, CredentialRecord>()
+    const credentials = {
+      get: (provider: string, instance: string) => kept.get(`${provider}/${instance}`) ?? null,
+      set: async (provider: string, instance: string, record: CredentialRecord) => { kept.set(`${provider}/${instance}`, record) },
+      delete: async (provider: string, instance: string) => { kept.delete(`${provider}/${instance}`) }
+    }
+    const accounts = new AgentAccountStore(path.join(root, 'agent-accounts.json'), path.join(root, 'agent-accounts'), {
+      signIn: async () => ({ id: 'sign-in' } as unknown as Terminal), waitForExit: async () => 0, accountChanged: () => {},
+      changed: () => {}, newId: () => ids.shift() ?? 'extra', signOut: async () => {}, credentials
+    })
+    await accounts.load()
+    const cn = (await accounts.add('workbuddy', '国内', { apiKey: 'cn-key', edition: 'china' })).account.id
+    const intl = (await accounts.add('workbuddy', 'Intl', { apiKey: 'intl-key', edition: 'international' })).account.id
+    const third = (await accounts.add('workbuddy', '国内备用', { apiKey: 'cn2-key', edition: 'china' })).account.id
+    await accounts.activate('workbuddy', cn)
+    // The CLI states no balance: the account that ran out has no reading, nor has the one it moves to. It goes to the one
+    // that has rested longest, and never to the user's own, which holds no key.
+    const first = accounts.switchFrom('workbuddy', cn, [], NOW)
+    expect([intl, third]).toContain(first)
+    expect(accounts.activeOf('workbuddy')).toBe(first)
+    // The next one that runs out moves on again, and the account that ran out first is not asked again while another rests.
+    const second = accounts.switchFrom('workbuddy', first!, [], NOW + 1)
+    expect(second).not.toBe(first)
+    expect(second).not.toBe('default')
+    expect([cn, intl, third]).toContain(second)
+    // A conversation that left the account itself keeps the account it is on.
+    expect(accounts.switchFrom('workbuddy', cn, [], NOW + 2)).toBe(second)
+    // Switching is the user's to turn off.
+    await accounts.setAutoSwitch(false)
+    expect(accounts.switchFrom('workbuddy', second!, [], NOW + 3)).toBeNull()
+    await settled(accounts)
+  })
+
+  it('moves a WorkBuddy account on to the one with credits left once its balance is read as used up', async () => {
+    vi.stubEnv('CODEBUDDY_CONFIG_DIR', path.join(root, 'own-codebuddy'))
+    const kept = new Map<string, CredentialRecord>()
+    const credentials = {
+      get: (provider: string, instance: string) => kept.get(`${provider}/${instance}`) ?? null,
+      set: async (provider: string, instance: string, record: CredentialRecord) => { kept.set(`${provider}/${instance}`, record) },
+      delete: async (provider: string, instance: string) => { kept.delete(`${provider}/${instance}`) }
+    }
+    const accounts = new AgentAccountStore(path.join(root, 'agent-accounts.json'), path.join(root, 'agent-accounts'), {
+      signIn: async () => ({ id: 'sign-in' } as unknown as Terminal), waitForExit: async () => 0, accountChanged: () => {},
+      changed: () => {}, newId: () => ids.shift() ?? 'extra', signOut: async () => {}, credentials
+    })
+    await accounts.load()
+    const spent = (await accounts.add('workbuddy', 'A', { apiKey: 'a-key', edition: 'china' })).account.id
+    const empty = (await accounts.add('workbuddy', 'B', { apiKey: 'b-key', edition: 'china' })).account.id
+    const full = (await accounts.add('workbuddy', 'C', { apiKey: 'c-key', edition: 'international' })).account.id
+    await accounts.activate('workbuddy', spent)
+    const credits = (account: string, usedPercent: number): AgentUsage => ({
+      agent: 'workbuddy', account, status: 'ok', plan: 'Pro', error: null, updatedAt: NOW, resetCredits: null,
+      windows: [{ kind: 'monthly', model: null, usedPercent, windowMinutes: 43200, resetsAt: null }]
+    })
+    // The balances read: one spent, one spent too, one with room. It goes to the one with room, and not to either spent account.
+    const readings = [credits(spent, 100), credits(empty, 100), credits(full, 20)]
+    expect(accounts.switchFrom('workbuddy', spent, readings, NOW)).toBe(full)
+    expect(accounts.activeOf('workbuddy')).toBe(full)
+    // All spent: it stays, and waits.
+    expect(accounts.switchFrom('workbuddy', full, [credits(spent, 100), credits(empty, 100), credits(full, 100)], NOW)).toBeNull()
+    // An account read as spent is moved off by the reading alone, with no turn having run into it.
+    await accounts.activate('workbuddy', empty)
+    accounts.observeUsage([credits(spent, 100), credits(empty, 100), credits(full, 10)], NOW)
+    expect(accounts.activeOf('workbuddy')).toBe(full)
+    await settled(accounts)
+  })
+
+  // The browser sign-in, with the service stood in for by what the test hands the store: no account, no network.
+  describe('WorkBuddy browser sign-in', () => {
+    const SITE_HEADERS = { 'X-Product': 'SaaS', 'X-IDE-Type': 'WorkBuddy', 'X-IDE-Version': '5.9.3' }
+    const session = (n: number, over: Partial<Session> = {}): Session => ({ access: `acc-${n}`, refresh: `ref-${n}`, expires: Date.now() + 28 * 86_400_000, refreshExpiresAt: Date.now() + 30 * 86_400_000, domain: 'www.workbuddy.cn', uid: 'u-9', enterpriseId: '', name: '小明', ...over })
+    const make = async (flow: Partial<NonNullable<AccountDeps['browserSignIn']>> = {}) => {
+      vi.stubEnv('CODEBUDDY_CONFIG_DIR', path.join(root, 'own-codebuddy'))
+      const kept = new Map<string, CredentialRecord>()
+      const credentials = {
+        get: (provider: string, instance: string) => kept.get(`${provider}/${instance}`) ?? null,
+        set: async (provider: string, instance: string, record: CredentialRecord) => { kept.set(`${provider}/${instance}`, record) },
+        delete: async (provider: string, instance: string) => { kept.delete(`${provider}/${instance}`) }
+      }
+      const browserSignIn = { begin: vi.fn(async () => ({ url: 'https://www.workbuddy.cn/login?state=s1', state: 's1' })), complete: vi.fn(async () => session(1)), renew: vi.fn(async (_edition: string, current: Session) => session(Number(current.access.slice(4)) + 1)), headers: () => SITE_HEADERS, ...flow }
+      const accounts = store({ credentials, browserSignIn })
+      await accounts.load()
+      const cn = (await accounts.add('workbuddy', '国内', { apiKey: 'wb-key', edition: 'china' })).account.id
+      return { accounts, kept, browserSignIn, cn }
+    }
+    const done = async (accounts: AgentAccountStore, id: string) => { for (let i = 0; i < 50 && accounts.browserSignInState('workbuddy', id).state === 'waiting'; i++) await new Promise((resolve) => setTimeout(resolve, 2)) }
+
+    it('gives the page to open, and keeps the session it signs in as the account’s own, with the official client’s headers on its reads', async () => {
+      const { accounts, kept, browserSignIn, cn } = await make()
+      expect(await accounts.beginBrowserSignIn('workbuddy', cn)).toEqual({ url: 'https://www.workbuddy.cn/login?state=s1' })
+      expect(browserSignIn.begin).toHaveBeenCalledWith('china')
+      await done(accounts, cn)
+      expect(accounts.browserSignInState('workbuddy', cn)).toEqual({ state: 'done', error: null })
+      expect(accounts.creditsAuth('workbuddy', cn)).toEqual({ origin: 'https://copilot.tencent.com', token: 'acc-1', userId: 'u-9', client: SITE_HEADERS })
+      expect(accounts.list().accounts.find((account) => account.id === cn)).toMatchObject({ credits: true, creditsFrom: 'browser' })
+      expect(readFileSync(path.join(root, 'agent-accounts.json'), 'utf8')).not.toContain('acc-1')
+      expect([...kept.values()].some((record) => record.payload.refresh === 'ref-1')).toBe(true)
+    })
+
+    it('says why a sign-in did not finish, and keeps nothing of it', async () => {
+      const { accounts, kept, cn } = await make({ complete: async () => { throw new Error('WorkBuddy 登录超时，请重新开始') } })
+      await accounts.beginBrowserSignIn('workbuddy', cn)
+      await done(accounts, cn)
+      expect(accounts.browserSignInState('workbuddy', cn)).toEqual({ state: 'failed', error: 'WorkBuddy 登录超时，请重新开始' })
+      expect(accounts.creditsAuth('workbuddy', cn)).toBeNull()
+      expect(kept.size).toBeGreaterThan(0) // the account's key only
+      const withoutId = await make({ complete: async () => session(1, { uid: '' }) })
+      await withoutId.accounts.beginBrowserSignIn('workbuddy', withoutId.cn)
+      await done(withoutId.accounts, withoutId.cn)
+      expect(withoutId.accounts.browserSignInState('workbuddy', withoutId.cn).state).toBe('failed')
+      expect(withoutId.accounts.creditsAuth('workbuddy', withoutId.cn)).toBeNull()
+    })
+
+    it('lets a newer sign-in take the place of one still waiting, and lets only that one save', async () => {
+      const finish: Array<(value: Session) => void> = []
+      const { accounts, cn } = await make({ complete: () => new Promise<Session>((resolve) => finish.push(resolve)) })
+      await accounts.beginBrowserSignIn('workbuddy', cn)
+      await accounts.beginBrowserSignIn('workbuddy', cn)
+      finish[0]!(session(1, { uid: 'old' }))
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      expect(accounts.creditsAuth('workbuddy', cn)).toBeNull()
+      expect(accounts.browserSignInState('workbuddy', cn).state).toBe('waiting')
+      finish[1]!(session(2, { uid: 'new' }))
+      await done(accounts, cn)
+      expect(accounts.creditsAuth('workbuddy', cn)).toMatchObject({ token: 'acc-2', userId: 'new' })
+    })
+
+    it('renews a session once when it is due, and keeps the tokens the renewal gave', async () => {
+      const { accounts, browserSignIn, cn } = await make()
+      await accounts.beginBrowserSignIn('workbuddy', cn)
+      await done(accounts, cn)
+      await accounts.renewCredits('workbuddy', cn, Date.now())
+      expect(browserSignIn.renew).not.toHaveBeenCalled()
+      const late = Date.now() + 28 * 86_400_000
+      await Promise.all([accounts.renewCredits('workbuddy', cn, late), accounts.renewCredits('workbuddy', cn, late)])
+      expect(browserSignIn.renew).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(browserSignIn.renew).mock.calls[0]![1]).toMatchObject({ access: 'acc-1', refresh: 'ref-1', uid: 'u-9' })
+      expect(accounts.creditsAuth('workbuddy', cn)).toMatchObject({ token: 'acc-2' })
+    })
+
+    it('signs the account out when WorkBuddy says its sign-in is gone, says so on the account, and does not ask again', async () => {
+      const gone = Object.assign(new Error('WorkBuddy：invalid_grant（401）'), { refused: true })
+      const renew = vi.fn(async (_edition: string, _session: Session, _now: number): Promise<Session> => { throw gone })
+      const { accounts, cn } = await make({ renew })
+      const id = (await accounts.add('workbuddy', null, undefined, undefined, 'china')).account.id
+      await accounts.beginBrowserSignIn('workbuddy', id)
+      await done(accounts, id)
+      expect(accounts.list().accounts.find((account) => account.id === id)).toMatchObject({ signedIn: true })
+      await accounts.renewCredits('workbuddy', id, Date.now() + 28 * 86_400_000)
+      const after = accounts.list().accounts.find((account) => account.id === id)!
+      expect(after).toMatchObject({ signedIn: false, loginNote: 'ended' })
+      // Not asked again: the refresh token is spent on a refusal no more than once.
+      await accounts.renewCredits('workbuddy', id, Date.now() + 29 * 86_400_000)
+      expect(renew).toHaveBeenCalledTimes(1)
+      // It cannot start the agent on a login that is gone, and says what to do.
+      await expect(accounts.launch('workbuddy', id)).rejects.toMatchObject({ reason: 'account-key-missing', message: expect.stringContaining('失效') })
+      // Signing in again makes it whole.
+      await accounts.beginBrowserSignIn('workbuddy', id)
+      await done(accounts, id)
+      expect(accounts.list().accounts.find((account) => account.id === id)).toMatchObject({ signedIn: true })
+      expect(accounts.list().accounts.find((account) => account.id === id)!.loginNote).toBeUndefined()
+      expect(cn).toBeTruthy()
+    })
+
+    it('keeps a login signed in when its refresh token is refused but its access token still works, until that runs out', async () => {
+      const gone = Object.assign(new Error('WorkBuddy：invalid_grant（401）'), { refused: true })
+      const day = 86_400_000
+      const issued = Date.now() - 25 * day
+      const longLived = `h.${Buffer.from(JSON.stringify({ iat: Math.floor(issued / 1000), exp: Math.floor((issued + 28 * day) / 1000) })).toString('base64url')}.s`
+      const renew = vi.fn(async (_edition: string, _session: Session, _now: number): Promise<Session> => { throw gone })
+      const { accounts } = await make({ renew, complete: async () => session(1, { access: longLived, expires: issued + 28 * day }) })
+      const id = (await accounts.add('workbuddy', null, undefined, undefined, 'china')).account.id
+      await accounts.beginBrowserSignIn('workbuddy', id)
+      await done(accounts, id)
+      // Within the ten days a long login is renewed ahead: refused now, it still has days to run.
+      await accounts.renewCredits('workbuddy', id, Date.now() + 1000)
+      expect(renew).toHaveBeenCalledTimes(1)
+      expect(accounts.list().accounts.find((account) => account.id === id)).toMatchObject({ signedIn: true })
+    })
+
+    it('says a renewal that failed for another reason on the account, and keeps it signed in', async () => {
+      const { accounts, cn } = await make({ renew: async () => { throw new Error('WorkBuddy：busy（503）') } })
+      await accounts.beginBrowserSignIn('workbuddy', cn)
+      await done(accounts, cn)
+      await accounts.renewCredits('workbuddy', cn, Date.now() + 28 * 86_400_000)
+      expect(accounts.list().accounts.find((account) => account.id === cn)).toMatchObject({ signedIn: true, loginNote: 'WorkBuddy：busy（503）' })
+    })
+
+    it('reads a login whose tokens have both run out as signed out after a restart', async () => {
+      const { accounts, kept } = await make({ complete: async () => session(1, { expires: 1000, refreshExpiresAt: 2000 }) })
+      const id = (await accounts.add('workbuddy', null, undefined, undefined, 'china')).account.id
+      await accounts.beginBrowserSignIn('workbuddy', id)
+      await done(accounts, id)
+      const credentials = {
+        get: (provider: string, instance: string) => kept.get(`${provider}/${instance}`) ?? null,
+        set: async (provider: string, instance: string, record: CredentialRecord) => { kept.set(`${provider}/${instance}`, record) },
+        delete: async (provider: string, instance: string) => { kept.delete(`${provider}/${instance}`) }
+      }
+      const again = store({ credentials, browserSignIn: { begin: async () => ({ url: '', state: '' }), complete: async () => session(1), renew: async () => session(2), headers: () => SITE_HEADERS } })
+      await again.load()
+      expect(again.list().accounts.find((account) => account.id === id)).toMatchObject({ signedIn: false })
+    })
+
+    it('keeps the session it has when a renewal fails, and says so', async () => {
+      const { accounts, cn } = await make({ renew: async () => { throw new Error('WorkBuddy：invalid_grant（401）') } })
+      await accounts.beginBrowserSignIn('workbuddy', cn)
+      await done(accounts, cn)
+      await accounts.renewCredits('workbuddy', cn, Date.now() + 28 * 86_400_000)
+      expect(accounts.creditsAuth('workbuddy', cn)).toMatchObject({ token: 'acc-1' })
+      expect(accounts.renewalError('workbuddy', cn)).toBe('WorkBuddy：invalid_grant（401）')
+    })
+
+    it('never renews a token the user gave by hand, and only an account with a key and an edition signs in', async () => {
+      const { accounts, browserSignIn, cn } = await make()
+      await accounts.setCredits('workbuddy', cn, { token: 'tok', userId: 'u' })
+      await accounts.renewCredits('workbuddy', cn, Date.now() + 90 * 86_400_000)
+      expect(browserSignIn.renew).not.toHaveBeenCalled()
+      expect(accounts.list().accounts.find((account) => account.id === cn)).toMatchObject({ creditsFrom: 'token' })
+      await expect(accounts.beginBrowserSignIn('workbuddy', 'default')).rejects.toMatchObject({ reason: 'account-credits-unsupported' })
+      await expect(accounts.beginBrowserSignIn('codebuddy', 'default')).rejects.toMatchObject({ reason: 'account-credits-unsupported' })
+    })
+
+    it('adds an account with no key, to be signed in in the browser, and only where the agent has that', async () => {
+      const { accounts } = await make()
+      const added = await accounts.add('workbuddy', '国内', undefined, undefined, 'china')
+      expect(added.account).toMatchObject({ agent: 'workbuddy', edition: 'china', signedIn: false })
+      expect(added.terminal).toBeUndefined()
+      // Not signed in until it is: nothing to run it on yet.
+      await expect(accounts.launch('workbuddy', added.account.id)).rejects.toMatchObject({ reason: 'account-key-missing' })
+      await expect(accounts.add('workbuddy', null)).rejects.toMatchObject({ reason: 'account-key-required' })
+      await expect(accounts.add('workbuddy', null, undefined, undefined, 'mars')).rejects.toMatchObject({ reason: 'account-key-unsupported' })
+      await expect(accounts.add('codebuddy', null, undefined, undefined, 'china')).rejects.toMatchObject({ reason: 'account-key-required' })
+    })
+
+    it('is signed in once its browser sign-in is done, and runs the agent on that login rather than a key', async () => {
+      const { accounts, browserSignIn } = await make()
+      const id = (await accounts.add('workbuddy', '国内', undefined, undefined, 'china')).account.id
+      await accounts.beginBrowserSignIn('workbuddy', id)
+      await done(accounts, id)
+      expect(accounts.list().accounts.find((account) => account.id === id)).toMatchObject({ signedIn: true, creditsFrom: 'browser' })
+      const env = (await accounts.launch('workbuddy', id))?.env ?? {}
+      expect(env).toMatchObject({ CODEBUDDY_AUTH_TOKEN: 'acc-1', CODEBUDDY_API_KEY: '', CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' })
+      const headers = (env.CODEBUDDY_CUSTOM_HEADERS ?? '').split('\n')
+      expect(headers).toContain('X-IDE-Type: WorkBuddy')
+      expect(headers).toContain('X-User-Id: u-9')
+      expect(headers.some((line) => /^User-Agent:/i.test(line))).toBe(false)
+      expect(JSON.stringify(env)).not.toContain('ref-1')
+      expect(browserSignIn.renew).not.toHaveBeenCalled()
+    })
+
+    it('renews a login that is due before it starts the agent on it, and runs on the new token', async () => {
+      const { accounts, browserSignIn } = await make({ complete: async () => session(1, { expires: Date.now() + 30_000, refreshExpiresAt: Date.now() + 30 * 86_400_000 }) })
+      const id = (await accounts.add('workbuddy', null, undefined, undefined, 'international')).account.id
+      await accounts.beginBrowserSignIn('workbuddy', id)
+      await done(accounts, id)
+      const env = (await accounts.launch('workbuddy', id))?.env ?? {}
+      expect(browserSignIn.renew).toHaveBeenCalledTimes(1)
+      expect(env.CODEBUDDY_AUTH_TOKEN).toBe('acc-2')
+      expect(env.CODEBUDDY_INTERNET_ENVIRONMENT).toBe('')
+    })
+
+    it('makes the first account signed in the one the agent runs as, when its own account holds no login, and leaves a later one alone', async () => {
+      const { accounts, cn } = await make()
+      // An account added with a key can start, so the agent runs as it at once; with it gone, the agent is back on no account.
+      expect(accounts.activeOf('workbuddy')).toBe(cn)
+      await accounts.remove('workbuddy', cn)
+      expect(accounts.activeOf('workbuddy')).toBe('default')
+      // WorkBuddy has no account of the user's own: nothing starts on it (the CLI would run on CodeBuddy's sign-in).
+      await expect(accounts.launch('workbuddy')).rejects.toThrow(/还没有可用的 WorkBuddy 账号/)
+      const first = (await accounts.add('workbuddy', '一', undefined, undefined, 'china')).account.id
+      // Not signed in yet: nothing to run as, so nothing changes.
+      expect(accounts.activeOf('workbuddy')).toBe('default')
+      await accounts.beginBrowserSignIn('workbuddy', first)
+      await done(accounts, first)
+      expect(accounts.activeOf('workbuddy')).toBe(first)
+      const second = (await accounts.add('workbuddy', '二', undefined, undefined, 'international')).account.id
+      await accounts.beginBrowserSignIn('workbuddy', second)
+      await done(accounts, second)
+      expect(accounts.activeOf('workbuddy')).toBe(first)
+    })
+
+    it('does not take the active account from one the user chose, or from an agent whose own account is signed in', async () => {
+      const { accounts } = await make()
+      const picked = (await accounts.add('workbuddy', '选', undefined, undefined, 'china')).account.id
+      const other = (await accounts.add('workbuddy', '它', undefined, undefined, 'china')).account.id
+      await accounts.activate('workbuddy', picked)
+      await accounts.beginBrowserSignIn('workbuddy', other)
+      await done(accounts, other)
+      expect(accounts.activeOf('workbuddy')).toBe(picked)
+    })
+
+    it('gives the sign-in to draw with only for a browser sign-in, renewed first, and never a token given by hand', async () => {
+      const { accounts, browserSignIn, cn } = await make({ complete: async () => session(1, { expires: Date.now() + 30_000, refreshExpiresAt: Date.now() + 30 * 86_400_000 }) })
+      expect(await accounts.drawAuth('workbuddy', cn)).toBeNull()
+      await accounts.beginBrowserSignIn('workbuddy', cn)
+      await done(accounts, cn)
+      const auth = await accounts.drawAuth('workbuddy', cn)
+      expect(browserSignIn.renew).toHaveBeenCalledTimes(1)
+      expect(auth).toMatchObject({ token: 'acc-2', client: SITE_HEADERS })
+      const byHand = await make()
+      await byHand.accounts.setCredits('workbuddy', byHand.cn, { token: 'tok', userId: 'u' })
+      expect(await byHand.accounts.drawAuth('workbuddy', byHand.cn)).toBeNull()
+      expect(await byHand.accounts.drawAuth('codebuddy', 'default')).toBeNull()
+    })
+
+    it('is still signed in after a restart, from the login it holds', async () => {
+      const { accounts, kept } = await make()
+      const id = (await accounts.add('workbuddy', null, undefined, undefined, 'china')).account.id
+      await accounts.beginBrowserSignIn('workbuddy', id)
+      await done(accounts, id)
+      const credentials = {
+        get: (provider: string, instance: string) => kept.get(`${provider}/${instance}`) ?? null,
+        set: async (provider: string, instance: string, record: CredentialRecord) => { kept.set(`${provider}/${instance}`, record) },
+        delete: async (provider: string, instance: string) => { kept.delete(`${provider}/${instance}`) }
+      }
+      const again = store({ credentials, browserSignIn: { begin: async () => ({ url: '', state: '' }), complete: async () => session(1), renew: async () => session(2), headers: () => SITE_HEADERS } })
+      await again.load()
+      expect(again.list().accounts.find((account) => account.id === id)).toMatchObject({ signedIn: true, creditsFrom: 'browser' })
+    })
+
+    it('keeps running on its API key when it holds one beside a browser login', async () => {
+      const { accounts, cn } = await make()
+      await accounts.beginBrowserSignIn('workbuddy', cn)
+      await done(accounts, cn)
+      const env = (await accounts.launch('workbuddy', cn))?.env ?? {}
+      expect(env).toMatchObject({ CODEBUDDY_API_KEY: 'wb-key' })
+      expect(env.CODEBUDDY_AUTH_TOKEN).toBeUndefined()
+    })
+
+    it('signs the account out again when its login is taken away', async () => {
+      const { accounts } = await make()
+      const id = (await accounts.add('workbuddy', null, undefined, undefined, 'china')).account.id
+      await accounts.beginBrowserSignIn('workbuddy', id)
+      await done(accounts, id)
+      await accounts.clearCredits('workbuddy', id)
+      expect(accounts.list().accounts.find((account) => account.id === id)).toMatchObject({ signedIn: false })
+      await expect(accounts.launch('workbuddy', id)).rejects.toMatchObject({ reason: 'account-key-missing' })
+    })
+
+    it('takes the session away with clearCredits, and with the account', async () => {
+      const { accounts, kept, cn } = await make()
+      await accounts.beginBrowserSignIn('workbuddy', cn)
+      await done(accounts, cn)
+      await accounts.clearCredits('workbuddy', cn)
+      expect(accounts.creditsAuth('workbuddy', cn)).toBeNull()
+      expect([...kept.values()].some((record) => record.payload.refresh === 'ref-1')).toBe(false)
+      expect(accounts.browserSignInState('workbuddy', cn).state).toBe('none')
+    })
+  })
+
+  it('keeps a token the user gave a WorkBuddy account apart from its key, hands it only to what reads credits, and drops it with the account', async () => {
+    vi.stubEnv('CODEBUDDY_CONFIG_DIR', path.join(root, 'own-codebuddy'))
+    const kept = new Map<string, CredentialRecord>()
+    const credentials = {
+      get: (provider: string, instance: string) => kept.get(`${provider}/${instance}`) ?? null,
+      set: async (provider: string, instance: string, record: CredentialRecord) => { kept.set(`${provider}/${instance}`, record) },
+      delete: async (provider: string, instance: string) => { kept.delete(`${provider}/${instance}`) }
+    }
+    const accounts = new AgentAccountStore(path.join(root, 'agent-accounts.json'), path.join(root, 'agent-accounts'), {
+      signIn: async () => ({ id: 'sign-in' } as unknown as Terminal), waitForExit: async () => 0, accountChanged: (agent, id, removed) => touched.push([agent, id, removed]),
+      changed: (all) => changes.push(all), newId: () => ids.shift() ?? 'extra', signOut: async () => {}, credentials
+    })
+    await accounts.load()
+    const cn = (await accounts.add('workbuddy', '国内', { apiKey: 'wb-cn-key', edition: 'china' })).account.id
+    // None given yet: nothing to read credits with, and the account says so.
+    expect(accounts.creditsAuth('workbuddy', cn)).toBeNull()
+    expect(accounts.list().accounts.find((account) => account.id === cn)).toMatchObject({ credits: false, checkin: false })
+    // The token and the user's id, kept as one credential of their own.
+    await accounts.setCredits('workbuddy', cn, { token: 'tok-cn', userId: 'user-7' })
+    expect(accounts.creditsAuth('workbuddy', cn)).toEqual({ origin: 'https://copilot.tencent.com', token: 'tok-cn', userId: 'user-7' })
+    expect(accounts.list().accounts.find((account) => account.id === cn)).toMatchObject({ credits: true })
+    // Neither the token nor the id is in the accounts file, nor does it reach the agent's launch.
+    const listed = readFileSync(path.join(root, 'agent-accounts.json'), 'utf8')
+    expect(listed).not.toContain('tok-cn')
+    expect(listed).not.toContain('user-7')
+    expect(JSON.stringify(await accounts.launch('workbuddy', cn))).not.toContain('tok-cn')
+    expect([...kept.keys()].filter((entry) => entry.includes('tok')).length).toBe(0)
+    expect([...kept.values()].some((record) => record.payload.token === 'tok-cn')).toBe(true)
+    // The API key is untouched, and an account's token is its own.
+    expect((await accounts.launch('workbuddy', cn))?.env).toMatchObject({ CODEBUDDY_API_KEY: 'wb-cn-key' })
+    const intl = (await accounts.add('workbuddy', 'Intl', { apiKey: 'wb-intl-key', edition: 'international' })).account.id
+    expect(accounts.creditsAuth('workbuddy', intl)).toBeNull()
+    await accounts.setCredits('workbuddy', intl, { token: 'tok-intl', userId: 'user-8' })
+    expect(accounts.creditsAuth('workbuddy', intl)).toEqual({ origin: 'https://www.workbuddy.ai', token: 'tok-intl', userId: 'user-8' })
+    // Only WorkBuddy's accounts take one; and not the one that holds no key.
+    await expect(accounts.setCredits('codebuddy', 'default', { token: 't', userId: 'u' })).rejects.toMatchObject({ reason: 'account-credits-unsupported' })
+    await expect(accounts.setCredits('workbuddy', 'default', { token: 't', userId: 'u' })).rejects.toMatchObject({ reason: 'account-credits-unsupported' })
+    // Taken away, it reads nothing and nothing of it stays.
+    await accounts.clearCredits('workbuddy', cn)
+    expect(accounts.creditsAuth('workbuddy', cn)).toBeNull()
+    expect([...kept.values()].some((record) => record.payload.token === 'tok-cn')).toBe(false)
+    // Removing the account takes its token with it.
+    await accounts.remove('workbuddy', intl)
+    expect([...kept.values()].some((record) => record.payload.token === 'tok-intl')).toBe(false)
+    await settled(accounts)
+  })
+
+  it('adds WorkBuddy’s accounts as API keys of its two sites, apart from CodeBuddy’s, each in a folder of its own', async () => {
+    vi.stubEnv('CODEBUDDY_CONFIG_DIR', path.join(root, 'own-codebuddy'))
+    const kept = new Map<string, CredentialRecord>()
+    const credentials = {
+      get: (provider: string, instance: string) => kept.get(`${provider}/${instance}`) ?? null,
+      set: async (provider: string, instance: string, record: CredentialRecord) => { kept.set(`${provider}/${instance}`, record) },
+      delete: async (provider: string, instance: string) => { kept.delete(`${provider}/${instance}`) }
+    }
+    const accounts = new AgentAccountStore(path.join(root, 'agent-accounts.json'), path.join(root, 'agent-accounts'), {
+      signIn: async () => ({ id: 'sign-in' } as unknown as Terminal), waitForExit: async () => 0, accountChanged: (agent, id, removed) => touched.push([agent, id, removed]),
+      changed: (all) => changes.push(all), newId: () => ids.shift() ?? 'extra', signOut: async () => {}, credentials
+    })
+    await accounts.load()
+    // Only keys: its other accounts are not a sign-in in a terminal.
+    await expect(accounts.add('workbuddy', 'CN', undefined)).rejects.toMatchObject({ reason: 'account-key-required' })
+    // Its sites are its own; CodeBuddy's iOA edition is not one of them.
+    await expect(accounts.add('workbuddy', 'x', { apiKey: 'k', edition: 'ioa' })).rejects.toMatchObject({ reason: 'account-key-unsupported' })
+    const cn = await accounts.add('workbuddy', '国内', { apiKey: 'wb-cn-key', edition: 'china' })
+    expect(cn.account).toMatchObject({ agent: 'workbuddy', label: '国内', edition: 'china', signedIn: true })
+    const home = path.join(root, 'agent-accounts', 'workbuddy', cn.account.id)
+    expect(await accounts.launch('workbuddy', cn.account.id)).toEqual({ id: cn.account.id, env: { CODEBUDDY_CONFIG_DIR: home, CODEBUDDY_API_KEY: 'wb-cn-key', CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' } })
+    const intl = await accounts.add('workbuddy', 'Intl', { apiKey: 'wb-intl-key', edition: 'international' })
+    expect((await accounts.launch('workbuddy', intl.account.id))?.env).toMatchObject({ CODEBUDDY_API_KEY: 'wb-intl-key', CODEBUDDY_INTERNET_ENVIRONMENT: '' })
+    // A key is kept for the agent it was made for: the same account id under CodeBuddy holds none of it.
+    expect([...kept.keys()].every((entry) => entry.includes('workbuddy'))).toBe(true)
+    await expect(accounts.launch('codebuddy', cn.account.id)).rejects.toBeTruthy()
+    // Neither key is written to the account list.
+    const listed = readFileSync(path.join(root, 'agent-accounts.json'), 'utf8')
+    expect(listed).not.toContain('wb-cn-key')
+    expect(listed).not.toContain('wb-intl-key')
+    // The two sites are two accounts, each rotated to when the other has no credits left.
+    expect(accounts.list().accounts.filter((account) => account.agent === 'workbuddy').map((account) => account.edition)).toEqual([undefined, 'china', 'international'])
   })
 
   it('adds CodeBuddy’s other accounts as API keys, kept in the credential store and run in a folder of their own', async () => {

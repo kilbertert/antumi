@@ -54,6 +54,18 @@ export function steersMessage(event: KeyboardEvent<HTMLElement>): boolean {
   return !event.repeat && isShortcut('steer-message', event.nativeEvent)
 }
 
+// What Mod+Enter does in the composer: interrupt-and-send or steer while working, and plain send
+// when idle or editing a previous message.
+export function steerShortcutMode({ working, editing, canInterruptSend }: {
+  working: boolean
+  editing: boolean
+  canInterruptSend: boolean
+}): 'send' | 'steer' | 'interrupt-send' {
+  if (canInterruptSend) return 'interrupt-send'
+  if (working && !editing) return 'steer'
+  return 'send'
+}
+
 function takesSuggestion(event: KeyboardEvent<HTMLElement>): boolean {
   return !event.repeat && isShortcut('accept-suggestion', event.nativeEvent)
 }
@@ -458,7 +470,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
   const discoverable = commandDiscoverySupported && surface.inspector === 'conversation' && !conversation.taskId && !conversation.discussionId && !conversation.channel
   const discoveredCommands = useAgentCommands(
     discoverable ? { id } : null,
-    stopped && !starting && !handingOff && commandQuery(text) !== null,
+    stopped && !starting && !handingOff && commandQuery(text, mentionMenu.caret, value.mentions) !== null,
     JSON.stringify([conversation.agent, conversation.projectPaths, conversation.workspacePath, conversation.profile, conversation.chatOptions?.account, conversation.modelProvider])
   )
   // What the last run offered stays on offer until a read of the agent as it is now comes back.
@@ -472,7 +484,9 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
   const written = writtenMessage.text
   const leadingReference = hasLeadingChatReference(written, writtenMessage.references)
   const commandMenu = useChatCommandMenu({
-    text: leadingReference ? '' : text,
+    text,
+    caret: mentionMenu.caret,
+    mentions: value.mentions,
     entries: commandEntries,
     agentLabel: agentLabel(conversation.agent),
     input: mentionMenu.inputProps.input,
@@ -716,8 +730,8 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
         }}
         onPasteCapture={(event) => {
           commandMenu.onPaste(event.clipboardData.getData('text/plain'))
-          if (imagesSupported) attached.handlers.onPaste(event)
           files.onPasteCapture(event)
+          if (!event.defaultPrevented && imagesSupported && !inputReadOnly) attached.handlers.onPaste(event)
         }}
         onKeyDownCapture={(event) => {
           if (recordingShortcut() || event.defaultPrevented || commandMenu.onKeyDown(event) || mentionMenu.onKeyDown(event)) return
@@ -732,10 +746,14 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
             void sendNew()
           } else if (steersMessage(event)) {
             event.preventDefault()
-            void (canInterruptSend ? send(false, written, true) : send(true))
+            const mode = steerShortcutMode({ working, editing: Boolean(editing), canInterruptSend })
+            void (mode === 'interrupt-send' ? send(false, written, true) : mode === 'steer' ? send(true) : send())
           } else if (sendsMessage(event)) {
             event.preventDefault()
             void send()
+          } else if (editing && !event.repeat && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && event.key === 'Escape') {
+            event.preventDefault()
+            cancelEdit()
           } else if (interruptible && !event.repeat && isShortcut('interrupt-turn', event.nativeEvent)) {
             event.preventDefault()
             interrupt()
@@ -752,7 +770,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
       {!hidden && <div className="chat-options">
         {(imagesSupported || files.picksFiles) && <ChatAddMenu disabled={inputReadOnly} onAdd={attached.add} onFiles={files.picksFiles ? files.addPicked : undefined} />}
         {!editing && !compact && handoff.targets.length > 0 && <HandoffAgentPicker conversationId={id} handoff={handoff} disabled={busy || starting || switchingPermission} />}
-        {!compact && !handoff.target && !(optionsBar && providerSwitchable) && <RouteBadge conversation={conversation} locked={Boolean(conversation.profile || conversation.helperOf || conversation.squadRunId || conversation.discussionId)} />}
+        {!compact && !handoff.target && !(optionsBar && providerSwitchable) && <RouteBadge conversation={conversation} locked={Boolean(conversation.profile || conversation.helperOf || conversation.squadRunId || conversation.discussionId)} tooltipSide="top" />}
         {handingOff ? (
           <>
             <HandoffModePicker conversationId={id} handoff={handoff} />
