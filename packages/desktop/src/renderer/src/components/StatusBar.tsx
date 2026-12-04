@@ -37,18 +37,21 @@ const CONNECTION_HINT: Record<ConnectionIssue, string> = localized(() => ({
 function ConnectionStatus() {
   const connection = useCore((s) => s.connection)
   const failure = useCore((s) => s.connectionError)
+  const coreProblem = useCore((s) => s.coreProblem)
   if (connection === 'connected') return null
-  const hint = failure && connection === 'connecting' ? `${CONNECTION_HINT[connection]}\n${t('StatusBar.lastConnectionFailure', { value1: failure })}` : CONNECTION_HINT[connection]
+  // Remote mode names its own failure: "waiting for core to start" would tell the user to start a
+  // local one, which is the opposite of what this build is doing.
+  const hint = coreProblem ?? (failure && connection === 'connecting' ? `${CONNECTION_HINT[connection]}\n${t('StatusBar.lastConnectionFailure', { value1: failure })}` : CONNECTION_HINT[connection])
   return (
     <span
       className="connection"
-      data-state={connection}
+      data-state={coreProblem ? 'failed' : connection}
       role="status"
       title={hint}
       aria-label={hint}
     >
       <span className="connection-dot" aria-hidden="true" />
-      <span>{CONNECTION_LABEL[connection]}</span>
+      <span>{coreProblem ?? CONNECTION_LABEL[connection]}</span>
     </span>
   )
 }

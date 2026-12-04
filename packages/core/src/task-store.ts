@@ -582,7 +582,16 @@ export const MIGRATIONS = [
    CREATE UNIQUE INDEX discussion_opening_post ON discussion_posts(discussion_id) WHERE initial = 1;`,
   `ALTER TABLE conversations ADD COLUMN project_group_path TEXT;`,
   // A read-only member no mode fences (Conversation.readOnlyByInstruction).
-  `ALTER TABLE conversations ADD COLUMN read_only_by_instruction INTEGER NOT NULL DEFAULT 0;`
+  `ALTER TABLE conversations ADD COLUMN read_only_by_instruction INTEGER NOT NULL DEFAULT 0;`,
+  `CREATE TABLE IF NOT EXISTS requirements (id TEXT PRIMARY KEY, provider TEXT NOT NULL, instance TEXT NOT NULL,
+     source_key TEXT NOT NULL, binding TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL,
+     UNIQUE(provider, instance, binding, source_key));
+   CREATE TABLE IF NOT EXISTS requirement_tasks (solution_id TEXT PRIMARY KEY,
+     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE);`,
+  `CREATE TABLE IF NOT EXISTS requirement_projects (id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, archived INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+   CREATE TABLE IF NOT EXISTS requirement_iterations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES requirement_projects(id), name TEXT NOT NULL COLLATE NOCASE, status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(project_id, name));
+   CREATE INDEX IF NOT EXISTS requirement_iterations_project ON requirement_iterations(project_id);
+   CREATE TABLE IF NOT EXISTS requirement_iteration_assignments (requirement_id TEXT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE, revision_number INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(requirement_id,revision_number));`
 ]
 
 
@@ -746,6 +755,30 @@ export class TaskStore {
       })
       version = 51
     }
+    // Fork builds on 0.21.8 used versions 76-77 for requirements tables before upstream used them
+    // for squad_calls and source_writes; rewind to 75 so upstream 76-105 run and idempotent fork
+    // migrations finish at 107.
+    if ((version === 76 || version === 77)
+      && this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requirements'").get()
+      && !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'squad_calls'").get()) {
+      version = 75
+    }
+    // Fork builds on 0.22.3-beta.1 used versions 98-99 for requirements tables before upstream used
+    // them for source investigation columns; rewind to 97 so upstream 98-105 run and idempotent
+    // fork migrations finish at 107.
+    if ((version === 98 || version === 99)
+      && this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requirements'").get()
+      && !this.db.prepare("SELECT 1 FROM pragma_table_info('tasks') WHERE name = 'source_investigation_conversation_id'").get()) {
+      version = 97
+    }
+    // Fork builds on 0.22.3 used versions 105-106 for requirements tables before upstream used 105
+    // for read_only_by_instruction; rewind to 104 so upstream 105 runs and idempotent fork
+    // migrations finish at 107.
+    if ((version === 105 || version === 106)
+      && this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requirements'").get()
+      && !this.db.prepare("SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'read_only_by_instruction'").get()) {
+      version = 104
+    }
     MIGRATIONS.slice(version).forEach((sql, offset) => {
       this.transaction(() => {
         this.db.exec(sql)
@@ -867,24 +900,32 @@ export class TaskStore {
     return this.many(`${SELECT} WHERE json_extract(channel_source, '$.channelId') = ? AND json_extract(channel_source, '$.tenant') = ? AND json_extract(channel_source, '$.place') = ? AND json_extract(channel_source, '$.messageId') = ?`, source.channelId, source.tenant, source.place, source.messageId)[0] ?? null
   }
 
-  create(title: string, initial: Pick<TaskPatch, 'details' | 'repos' | 'channelSource' | 'images' | 'agent' | 'squadId' | 'source' | 'sourceSnapshot' | 'launch' | 'dependsOn'> = {}, link?: TaskCreationLink): Task {
-    const id = link?.id ?? randomUUID()
+  requirementTask(solutionId: string): Task | null {
+    const row = this.db.prepare('SELECT task_id FROM requirement_tasks WHERE solution_id = ?').get(solutionId)
+    return row ? this.get(z.object({ task_id: z.string() }).parse(row).task_id) : null
+  }
+
+  create(title: string, initial: Pick<TaskPatch, 'details' | 'repos' | 'channelSource' | 'images' | 'agent' | 'squadId' | 'source' | 'sourceSnapshot' | 'launch' | 'dependsOn'> = {}, link?: TaskCreationLink | string): Task {
+    const solutionId = typeof link === 'string' ? link : undefined
+    const creationLink = typeof link === 'string' ? undefined : link
+    const id = creationLink?.id ?? randomUUID()
     const at = this.now()
     this.transaction(() => {
       this.db.prepare(`INSERT INTO tasks (id, title, details, channel_source, status, created_at, updated_at, agent, squad_id, images, source, source_snapshot, launch)
         VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, title, initial.details ?? '', initial.channelSource ? JSON.stringify(initial.channelSource) : null, at, at, initial.agent ?? null, initial.squadId ?? null, JSON.stringify(initial.images ?? []), initial.source ? JSON.stringify(initial.source) : null, initial.sourceSnapshot ? JSON.stringify(initial.sourceSnapshot) : null, JSON.stringify(initial.launch ?? {}))
+      if (solutionId) this.db.prepare('INSERT INTO requirement_tasks (solution_id, task_id) VALUES (?, ?)').run(solutionId, id)
       for (const [position, repo] of (initial.repos ?? []).entries()) {
         this.db.prepare('INSERT INTO task_repos (task_id, position, path, worktree_path, branch, start_ref, is_reference) VALUES (?, ?, ?, ?, ?, ?, ?)')
           .run(id, position, repo.path, repo.worktreePath, repo.branch, repo.startRef, repo.reference ? 1 : 0)
       }
       for (const dependency of initial.dependsOn ?? []) this.db.prepare('INSERT INTO task_dependencies(task_id,depends_on) VALUES (?,?)').run(id, dependency)
-      link?.write(this.db)
-      if (link?.investigationId) {
+      creationLink?.write(this.db)
+      if (creationLink?.investigationId) {
         const origin = this.db.prepare(`SELECT id FROM conversations WHERE id=? AND auto_investigation_id=? AND task_id IS NULL AND archived_at IS NULL`)
-          .get(link.investigationId, link.investigationId)
-        const claimed = this.db.prepare('SELECT id FROM tasks WHERE source_investigation_conversation_id=?').get(link.investigationId)
+          .get(creationLink.investigationId, creationLink.investigationId)
+        const claimed = this.db.prepare('SELECT id FROM tasks WHERE source_investigation_conversation_id=?').get(creationLink.investigationId)
         if (!origin || claimed) throw new Rejection('source-chat-taken', '原分析会话不可用或已关联其他任务')
-        this.db.prepare('UPDATE tasks SET source_investigation_conversation_id=?, source_initial_pending=1, source_investigation_only=? WHERE id=?').run(link.investigationId, Number(!!link.investigationOnly), id)
+        this.db.prepare('UPDATE tasks SET source_investigation_conversation_id=?, source_initial_pending=1, source_investigation_only=? WHERE id=?').run(creationLink.investigationId, Number(!!creationLink.investigationOnly), id)
       }
     })
     return this.require(id)

@@ -3,9 +3,7 @@ import { BACKDROP_CSS_VARIABLES, backdropCssVariables, isFullWindowBackdrop, res
 import { setPreference, usePreferences, type Preferences } from './preferences'
 
 const systemDark = window.matchMedia('(prefers-color-scheme: dark)')
-const isOverlayWindow = () =>
-  document.documentElement.dataset.window === 'request-popup' ||
-  document.documentElement.dataset.window === 'desktop-pet'
+const isRequestPopup = () => document.documentElement.dataset.window === 'request-popup'
 const appearanceKeys = ['theme', 'palette', 'backdropMode', 'backdropPreset', 'backdropScope', 'backdropOpacity', 'backdropBlur', 'backdropSurfaceOpacity', 'backdropGlassBlur', 'backdropFit', 'wallpaper'] as const
 const themeKeys = ['theme', 'palette', 'backdropMode', 'backdropPreset', 'backdropScope', 'backdropSurfaceOpacity', 'wallpaper'] as const
 const themeListeners = new Set<() => void>()
@@ -17,7 +15,7 @@ function apply(preferences: Preferences): void {
   root.dataset.palette = preferences.palette
   setNativeTheme(preferences.theme)
 
-  const active = isOverlayWindow() ? { kind: 'none' as const } : resolveActiveBackdrop(preferences, canManageWallpaper())
+  const active = isRequestPopup() ? { kind: 'none' as const } : resolveActiveBackdrop(preferences, canManageWallpaper())
   for (const name of BACKDROP_CSS_VARIABLES) root.style.removeProperty(name)
   if (active.kind === 'none') {
     delete root.dataset.backdrop
@@ -39,7 +37,7 @@ export function startAppearance(): void {
       }
     }
   })
-  if (!isOverlayWindow() && canManageWallpaper()) {
+  if (!isRequestPopup() && canManageWallpaper()) {
     void getWallpaper().then((diskWallpaper) => {
       const saved = usePreferences.getState().wallpaper
       if (saved?.ext !== diskWallpaper?.ext || saved?.version !== diskWallpaper?.version || saved?.size !== diskWallpaper?.size) {
@@ -54,7 +52,7 @@ export function isDarkTheme(): boolean {
 }
 
 export function isTransparentTerminalSurface(): boolean {
-  return isFullWindowBackdrop(usePreferences.getState(), canManageWallpaper(), isOverlayWindow())
+  return isFullWindowBackdrop(usePreferences.getState(), canManageWallpaper(), isRequestPopup())
 }
 
 // Tokens are applied before subscribers re-read the terminal and editor colours.

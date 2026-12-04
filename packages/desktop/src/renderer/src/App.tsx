@@ -47,7 +47,6 @@ import { useUpdateFeed } from './update-state'
 import { useMaintenancePolling } from './maintenance-updates'
 import { ReleaseNotesDialog } from './components/ReleaseNotesDialog'
 import { useBackendLocationFeed } from './backend-location-state'
-import { AppPet } from './components/AppPet'
 import { AppDanmaku } from './components/AppDanmaku'
 import { closesSettings, modalOverlayOpen, recordingPanelShortcut, usePanelShortcuts } from './panel-shortcuts'
 
@@ -225,7 +224,6 @@ export function App() {
       {loginOpen && <SourceLoginDialog />}
       <ProjectTrustDialog />
       {error && !newTaskOpen && !taskLaunchId && <ErrorToast message={error} />}
-      <AppPet />
       <AppDanmaku />
     </div>
   )

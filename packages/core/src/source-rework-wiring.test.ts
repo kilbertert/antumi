@@ -85,7 +85,7 @@ describe('after the handover, wired as core runs it', () => {
     },
     comment: async () => ({ id: 'c-antumi', url: null })
   }
-  const snapshot = (): SourceSnapshot => ({ markdown: 'A defect', images: [], fetchedAt: clock, commentState: { comments: [], checkpoint: { createdAt: 0, ids: [] } } })
+  const snapshot = (): SourceSnapshot => ({ markdown: 'A defect', images: [], attachments: [], fetchedAt: clock, commentState: { comments: [], checkpoint: { createdAt: 0, ids: [] } } })
   const settled = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0)) }
   // A status change as TaskService.save makes it: with its intent, in one transaction.
   const move = (status: TaskStatus) => {

@@ -49,7 +49,6 @@ import {
   PuzzleIcon,
   SourceIcon,
   SearchIcon,
-  SparkIcon,
   LockIcon,
   BoltIcon,
   RobotIcon,
@@ -81,7 +80,6 @@ import { ProjectConfigDialog, projectConfigSummary } from './ProjectConfigDialog
 import { useOccludesBrowser } from '../browser-occlusion'
 import { UpdateSettings } from './UpdateNotice'
 import { SettingsUpdateCount } from './SettingsUpdateCount'
-import { PetSettings } from './PetSettings'
 import { AppearanceSettings } from './AppearanceSettings'
 import { KeyboardShortcutSettings } from './KeyboardShortcutSettings'
 import './settings-page.css'
@@ -766,16 +764,6 @@ const SECTIONS: readonly Section[] = localized(() => ([
     keywords: [t('MarkdownTheme.reading'), 'Markdown', 'md', t('MarkdownTheme.title'), t('SettingsPage.theme'), t('SettingsPage.light'), t('SettingsPage.dark'), t('SettingsPage.system'), t('SettingsPage.colors'), t('SettingsPage.palette'), t('SettingsPage.terminal'), t('SettingsPage.code'), t('SettingsPage.fontSize'), t('SettingsPage.font'), t('SettingsPage.lineHeight'), t('SettingsPage.prompt'), 'zsh', t('SettingsPage.chat'), t('SettingsPage.width'), t('SettingsPage.fullWidth'), t('FileSource.fold'), t('ModelBreakdown.turns'), t('SettingsPage.worked'), t('SettingsPage.chineseFont'), t('SettingsControls.resetToDefault_1523'), t('CjkFontPicker.default')],
     Icon: ContrastIcon,
     Body: AppearanceSettings,
-    grouped: true
-  },
-  {
-    id: 'pet',
-    group: t('SettingsPage.interface'),
-    title: t('Pet.title'),
-    description: t('Pet.description'),
-    keywords: ['pet', 'pets', 'mascot', 'companion', 'hud', 'dnd', 'mini', 'desktop', 'moss', 'zip', 'clay', '宠物', '桌面宠物', '伴侣', '蚂蚁', '吉祥物', '毛毡', '软陶', '漫画', '状态面板', '权限气泡', '勿扰', '迷你模式', '贴边', '透明度', '音效', '位置记忆', 'custom', 'sprite', '自定义', '素材', '规范', t('Pet.size'), t('Pet.opacity'), t('Pet.mode'), t('Pet.activity'), t('Pet.dnd'), t('Pet.hudToggle'), t('Pet.permissionBubbleToggle'), t('Pet.edgeSnap'), t('Pet.notifySound'), t('Pet.createYourOwn')],
-    Icon: SparkIcon,
-    Body: PetSettings,
     grouped: true
   },
   {
