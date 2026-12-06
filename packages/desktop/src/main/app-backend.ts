@@ -3,22 +3,25 @@ import { join } from 'node:path'
 import { compareVersions, type CoreEndpoint } from '@antumi/protocol'
 import { antumiPaths, readCoreEndpoint } from '@antumi/protocol/node'
 import type { BackendAccess, BackendLocation, BackendLocationState, BackendProblem, SaveBackendServer, SavedSshServer } from '../shared/backend-location'
-import { ensureBackend, replaceOldDaemon, restoreCore } from './backend'
+import { ensureBackend, replaceOldDaemon, restoreCore, stopBackendForInstall, type BackendStop } from './backend'
 import { readBackendLocation, writeBackendLocation } from './backend-location'
 import { readSavedServers, SAVED_SERVER_LIMIT, writeSavedServers } from './backend-servers'
 import { backendAccess, type BackendElsewhere, type BackendFiles } from './linux-backend/backend-elsewhere'
 import { bundledLinuxBackend, type LinuxArch } from './linux-backend/bundled-archive'
 import type { LinuxBackendArchive } from './linux-backend/linux-backend'
 import { fetchNodeInto } from './linux-backend/managed-node'
+import { readRemoteConfig, RemoteSession } from './remote-core'
 import { nodeSshHost, sshExecutable } from './ssh/ssh-command'
 import { SshSession } from './ssh/ssh-session'
 import { listDistros } from './wsl/wsl-distros'
 import { WslSession } from './wsl/wsl-session'
 
 // The backend this app talks to, wherever the user chose to run it: on this machine as ever, in a
-// WSL distro (docs/WSL.md) or on a server over SSH (docs/REMOTE.md), with this machine's as what it
-// falls back to when the chosen one will not start. The rest of main asks here what the backend
-// can do (BackendElsewhere), never which kind it is.
+// WSL distro (docs/WSL.md), on a server over SSH (docs/REMOTE.md), or on a remote host over ssh
+// from remote.json (docs/REMOTE-CORE.md). A WSL or SSH backend that will not start falls back to
+// this machine's; a remote.json backend that will not is a problem to show, never a cue to run
+// this machine's — the user's work belongs on the machine they named. The rest of main asks here
+// what the backend can do (BackendElsewhere), never which kind it is.
 
 export type AppBackendOptions = {
   // The user's choice, beside the app's other preferences.
@@ -75,20 +78,34 @@ export class AppBackend {
   }
 
   // Starts the backend where the user chose, once. One in WSL that will not start leaves the app
-  // on this machine's, and `state` saying why.
+  // on this machine's, and `state` saying why. One remote never reaches that fallback: silently
+  // serving this machine's core is the failure remote mode exists to prevent.
   start(): Promise<void> {
-    this.started ??= this.decide().then(() => (this.session ? undefined : ensureBackend()))
+    this.started ??= this.decide().then(() => {
+      if (this.session || this.chosen.kind === 'remote') return undefined
+      return ensureBackend()
+    })
     return this.started
   }
 
-  // Which backend this is: the one in WSL once it runs, else this machine's.
+  // Which backend this is: the one in WSL once it runs, the remote one once its link is up, else
+  // this machine's.
   private decide(): Promise<void> {
     this.decided ??= (async () => {
       await this.loadServers()
       this.chosen = await readBackendLocation(this.options.locationFile)
       const chosen = this.chosen
       let session: BackendElsewhere
-      if (chosen.kind === 'wsl') {
+      if (chosen.kind === 'remote') {
+        const remote = readRemoteConfig()
+        if (remote.kind !== 'on') {
+          // Half-configured is an error to show, not "off": remote was chosen.
+          this.problem = { kind: 'remote-config', detail: remote.kind === 'broken' ? remote.problem : 'remote.json is missing or unreadable' }
+          console.error(`[antumi] remote is chosen but remote.json is not usable: ${this.problem.detail}`)
+          return
+        }
+        session = new RemoteSession(remote.config)
+      } else if (chosen.kind === 'wsl') {
         const archive = await this.archive()
         if (!archive) return
         session = new WslSession({ distro: chosen.distro, version: this.options.version, archive, fetchNode: fetchNodeInto(this.options.nodeCache) })
@@ -120,10 +137,12 @@ export class AppBackend {
 
   // Re-read on every call: core rewrites its endpoint with a new port/token on restart. Nothing
   // until it is known which backend this is: the renderer must not find this machine's core while
-  // the chosen one is still starting.
+  // the chosen one is still starting — and never when remote was chosen and did not come up.
   async coreEndpoint(): Promise<CoreEndpoint | null> {
     await this.decide()
-    return this.session ? this.session.endpoint() : readCoreEndpoint()
+    if (this.session) return this.session.endpoint()
+    if (this.chosen.kind === 'remote') return null
+    return readCoreEndpoint()
   }
 
   // Asked while a window looks for core, which it does only without one: brings back this machine's
@@ -132,7 +151,7 @@ export class AppBackend {
   restoreCore(): void {
     if (!this.started || this.restoring || Date.now() - this.restoreChecked < RESTORE_CHECK_MS) return
     this.restoring = this.started
-      .then(() => (this.session ? undefined : restoreCore()))
+      .then(() => (this.session || this.chosen.kind === 'remote' ? undefined : restoreCore()))
       .catch((error: unknown) => console.error('[antumi] core was not started again', error))
       .finally(() => {
         this.restoring = null
@@ -142,13 +161,16 @@ export class AppBackend {
 
   async replaceOldDaemon(): Promise<void> {
     await this.decide()
-    await (this.session ? this.session.replaceOldDaemon() : replaceOldDaemon())
+    if (this.session) return this.session.replaceOldDaemon()
+    if (this.chosen.kind === 'remote') return
+    return replaceOldDaemon()
   }
 
   // Where the browser host says it listens. Core elsewhere is told through the tunnel instead, and
-  // a core of this machine, left running from before, must not find the host as its own.
+  // a core of this machine, left running from before, must not find the host as its own — least of
+  // all when remote was chosen, where no local core should answer at all.
   browserHostFile(): string {
-    return this.session ? this.options.privateHostFile : antumiPaths().browserHostFile
+    return this.session || this.chosen.kind === 'remote' ? this.options.privateHostFile : antumiPaths().browserHostFile
   }
 
   browserHostStarted(host: { port: number; token: string }): void {
@@ -157,7 +179,35 @@ export class AppBackend {
 
   // Where the backend runs, and whether this machine reaches its files, for the renderer.
   access(): BackendAccess {
+    if (this.chosen.kind === 'remote') {
+      return { where: this.session?.where ?? null, filesHere: false }
+    }
     return backendAccess(this.session)
+  }
+
+  // Whether the remote.json host runs the backend: its files are core's, not this machine's to open.
+  isRemote(): boolean {
+    return this.chosen.kind === 'remote'
+  }
+
+  // Why a chosen remote is not up, for the banner that would otherwise just say "waiting for
+  // core"; null once it is, and always for the other locations.
+  remoteProblem(): string | null {
+    const problem = this.problem
+    return this.chosen.kind === 'remote' && problem && (problem.kind === 'remote-config' || problem.kind === 'remote-link') ? problem.detail : null
+  }
+
+  // What the installer needs stopped: this machine's daemon and core — or, when the backend is
+  // remote, only the link to it, which is this app's own child. The far side is untouched either
+  // way: replacing this app's files cannot disturb it.
+  async stopForInstall(confirmed?: readonly string[]): Promise<BackendStop> {
+    await this.decide()
+    if (this.session instanceof RemoteSession) {
+      this.session.stop()
+      return { stopped: true }
+    }
+    if (this.chosen.kind === 'remote') return { stopped: true }
+    return stopBackendForInstall(confirmed)
   }
 
   // A path chosen on this machine as core names it; null for one core cannot reach.
@@ -194,14 +244,18 @@ export class AppBackend {
     await this.decide()
     const wsl = (await this.archive()) !== null
     const listed = wsl ? await listDistros() : null
+    const remote = readRemoteConfig()
     return {
       wsl,
       ssh: await this.sshSupported(),
       chosen: this.chosen,
       servers: this.servers,
-      running: this.session?.where.kind ?? 'local',
+      // A remote that would not come up still reads remote: nothing else is serving, and the
+      // problem says so — unlike WSL/SSH there is no fallback to report.
+      running: this.session ? this.session.where.kind : this.chosen.kind === 'remote' ? 'remote' : 'local',
       newerBackend: this.newerBackend(),
       distros: listed?.status === 'ok' ? listed.distros.map(({ name, version, isDefault }) => ({ name, version, isDefault })) : wsl ? null : [],
+      remote: remote.kind === 'off' ? null : remote.kind === 'on' ? { host: remote.config.sshHost, error: null } : { host: null, error: remote.problem },
       problem: this.problem
     }
   }

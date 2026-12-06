@@ -36,7 +36,8 @@ const AgentChoice = z.object({ model: z.string().optional(), effort: z.string().
 const ChatOptions = z.object({
   permissionMode: z.string().optional(),
   providerExplicit: z.boolean().optional(),
-  allowBypass: z.boolean().optional()
+  allowBypass: z.boolean().optional(),
+  knowledgeBase: z.boolean().optional()
 }).and(z.partialRecord(AgentKind, AgentChoice)).catch({})
 export type ChatOptions = z.infer<typeof ChatOptions>
 

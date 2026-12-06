@@ -59,7 +59,7 @@ describe('asking on the issue, wired as core runs it', () => {
       return { id, url: `https://example.test/D-1#${id}` }
     }
   }
-  const snapshot = (): SourceSnapshot => ({ markdown: 'A defect', images: [], fetchedAt: clock, commentState: { comments: [], checkpoint: { createdAt: 0, ids: [] } } })
+  const snapshot = (): SourceSnapshot => ({ markdown: 'A defect', images: [], attachments: [], fetchedAt: clock, commentState: { comments: [], checkpoint: { createdAt: 0, ids: [] } } })
   const subject = (updatedAt = 10): QuestionSubject =>
     ({ runId, stage: 'analysis', target, source, report: { text: 'Need the browser.', updatedAt, outcome: 'needs_input', question: 'Which browser shows it? cc @alice' } })
   // Lets posting and sending run, and an issue sync come back.
