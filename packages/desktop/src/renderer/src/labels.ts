@@ -18,7 +18,7 @@ export const STATUS_HINT: Record<TaskStatus, string> = localized(() => ({
 }))
 
 export function agentLabel(kind: AgentKind): string {
-  return agentDescriptor(kind).label
+  return agentDescriptor(kind, getLocale()).label
 }
 
 // Who wrote an entry of an agent's memory: the agent, the user, or the conversation that called it.
@@ -323,6 +323,7 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'schedule-not-found': t('labels.scheduleNotFound'),
   'schedule-no-text': t('labels.onlyConversationSchedulesCarryMessages'),
   'routine-not-found': t('labels.routineNotFound'),
+  'conversation-archived': t('labels.restoreRoutineConversation'),
   'discussion-not-found': t('labels.groupChatNotFound'),
   'discussion-member': t('labels.groupMembersCannotBeHandedOffToAnother'),
   'discussion-member-not-found': t('labels.memberNotFoundInGroupChat'),
@@ -332,6 +333,11 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'discussion-summing-up': t('labels.theChairIsWritingASummary'),
   'discussion-done': t('labels.groupChatHasAlreadyBeenSummarized'),
   'discussion-busy': t('labels.membersAreSpeakingPauseOrWaitBeforeChanging'),
+  'discussion-preset-not-found': t('labels.discussionPresetNotFound'),
+  'discussion-preset-name-taken': t('labels.discussionPresetNameTaken'),
+  'discussion-preset-chair-invalid': t('labels.discussionPresetChairInvalid'),
+  'discussion-preset-invalid': t('labels.discussionPresetInvalid'),
+  'discussion-presets-unavailable': t('labels.discussionPresetsUnavailable'),
   'no-reply': t('labels.agentReturnedNoTextAnswer'),
   'fork-turn-running': t('labels.thisTurnIsUnfinishedWaitBeforeForking'),
   'chat-item-not-found': t('labels.messageNotFound'),

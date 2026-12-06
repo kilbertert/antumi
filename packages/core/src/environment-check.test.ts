@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EnvironmentService, findOnPath, parseVersion } from './environment-check'
 import { codebuddy } from './agents/codebuddy/codebuddy-adapter'
 import { codebuddyAuthDir } from './agents/codebuddy/codebuddy-account'
+import { zcode } from './agents/zcode/zcode-adapter'
 import { AgentAccountStore } from './agent-accounts'
 import type { CredentialRecord } from './credential-store'
 import { writeTestNodeCommand } from './test-node-command'
@@ -29,11 +30,17 @@ describe('environment check', () => {
     vi.spyOn(os, 'homedir').mockReturnValue(root)
     vi.stubEnv('HOME', root)
     vi.stubEnv('USERPROFILE', root)
+    vi.stubEnv('LOCALAPPDATA', path.join(root, 'AppData', 'Local'))
     vi.stubEnv('CODEBUDDY_API_KEY', '')
+    vi.stubEnv('QODER_CLI_BIN', '')
+    vi.stubEnv('QODERCN_CLI_BIN', '')
+    vi.stubEnv('KIRO_CLI_BIN', '')
+    // ZCode's adapter also scans /Applications, outside the supplied applicationDirs.
+    vi.spyOn(zcode, 'detect').mockResolvedValue({ status: 'missing', version: null, path: null, signedIn: null })
   })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) })
   // These agents offer installation even when no companion app is present.
-  const others = (installations: readonly { agent: string }[] = []) => installations.filter((each) => each.agent !== 'antigravity' && each.agent !== 'kimi' && each.agent !== 'gemini' && each.agent !== 'codebuddy' && each.agent !== 'codearts' && each.agent !== 'trae' && each.agent !== 'omp' && each.agent !== 'workbuddy' && each.agent !== 'mcode')
+  const others = (installations: readonly { agent: string }[] = []) => installations.filter((each) => each.agent !== 'antigravity' && each.agent !== 'kimi' && each.agent !== 'gemini' && each.agent !== 'codebuddy' && each.agent !== 'codearts' && each.agent !== 'trae' && each.agent !== 'omp' && each.agent !== 'workbuddy' && each.agent !== 'mcode' && each.agent !== 'qoder' && each.agent !== 'qodercn' && each.agent !== 'kiro')
 
   it('reads the first dotted triple as the version', () => {
     expect(parseVersion('git version 2.39.3 (Apple Git-145)')).toBe('2.39.3')
@@ -216,11 +223,14 @@ describe('environment check', () => {
         { tool: 'omp', status: 'missing', version: null, path: null, signedIn: null },
         { tool: 'hermes', status: 'missing', version: null, path: null, signedIn: null },
         { tool: 'workbuddy', status: 'missing', version: null, path: null, signedIn: null },
-        { tool: 'mcode', status: 'missing', version: null, path: null, signedIn: null }
+        { tool: 'mcode', status: 'missing', version: null, path: null, signedIn: null },
+        { tool: 'qoder', status: 'missing', version: null, path: null, signedIn: null },
+        { tool: 'qodercn', status: 'missing', version: null, path: null, signedIn: null },
+        { tool: 'kiro', status: 'missing', version: null, path: null, signedIn: null }
       ],
       detectedAgents: [{ id: 'claude', name: 'Claude Code', locations: [{ source: 'cli', path: path.join(bin, 'claude') }] }],
       // Antumi downloads Antigravity's server itself, so offers it with no application found.
-      cliInstallations: [expect.objectContaining({ agent: 'antigravity' }), expect.objectContaining({ agent: 'kimi' }), expect.objectContaining({ agent: 'gemini' }), expect.objectContaining({ agent: 'codebuddy' }), expect.objectContaining({ agent: 'codearts' }), expect.objectContaining({ agent: 'trae' }), expect.objectContaining({ agent: 'omp' }), expect.objectContaining({ agent: 'workbuddy' }), expect.objectContaining({ agent: 'mcode' })],
+      cliInstallations: [expect.objectContaining({ agent: 'antigravity' }), expect.objectContaining({ agent: 'kimi' }), expect.objectContaining({ agent: 'gemini' }), expect.objectContaining({ agent: 'codebuddy' }), expect.objectContaining({ agent: 'codearts' }), expect.objectContaining({ agent: 'trae' }), expect.objectContaining({ agent: 'omp' }), expect.objectContaining({ agent: 'workbuddy' }), expect.objectContaining({ agent: 'mcode' }), expect.objectContaining({ agent: 'qoder' }), expect.objectContaining({ agent: 'qodercn' }), expect.objectContaining({ agent: 'kiro' })],
       searchPath: [bin],
       checkedAt: 1000
     })

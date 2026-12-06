@@ -32,6 +32,9 @@ export class Utf8Decoder {
       out += String.fromCodePoint(point)
       i += length
     }
-    return out
+    // TextDecoder's default (`ignoreBOM: false`) removes a leading BOM. The
+    // polyfill declared ignoreBOM=false but left U+FEFF in the text, so a BOM
+    // in a message or streamed response reached JSON.parse and chat UI.
+    return out.startsWith('\uFEFF') ? out.slice(1) : out
   }
 }

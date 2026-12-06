@@ -41,7 +41,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, realpath, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
-import { channelPlatform, latestStartedAgent, coreUrl, untrustedSource, SOURCE_REPORT_LIMIT, isStartRef, AGENT_KINDS, agentReadiness, backendChoice, agentDescriptor, agentResultCallIds, providerEndpoint, PROTOCOL_VERSION, quotaVerdict, usageAccount, usageReadable, type AgentAuthentication, type AgentKind, type AgentUsage, type ChatItem, type ChatSettings, type Task, type SourceTaskProposal } from '@antumi/protocol'
+import { channelPlatform, latestStartedAgent, coreUrl, untrustedSource, SOURCE_REPORT_LIMIT, isStartRef, AGENT_KINDS, agentReadiness, backendChoice, agentDescriptor, agentResultCallIds, providerEndpoint, PROTOCOL_VERSION, quotaVerdict, sameProjectColors, usageAccount, usageReadable, type AgentAuthentication, type AgentKind, type AgentUsage, type ChatItem, type ChatSettings, type Task, type SourceTaskProposal } from '@antumi/protocol'
 import packageJson from '../package.json' with { type: 'json' }
 import { removeCoreEndpoint, antumiPaths, writeCoreEndpoint } from '@antumi/protocol/node'
 import { adapterOf } from './agents'
@@ -66,6 +66,8 @@ import { SquadService } from './squad-service'
 import { SquadStore } from './squad-store'
 import { TodoStore } from './todo-store'
 import { DiscussionService } from './discussion-service'
+import { DiscussionPresetService } from './discussion-preset-service'
+import { DiscussionPresetStore } from './discussion-preset-store'
 import { startRpcServer, type RpcServer } from './rpc-server'
 import { TaskService } from './task-service'
 import { ProjectRegistry } from './project-registry'
@@ -73,7 +75,7 @@ import { GitFavoriteStore } from './git-favorite-store'
 import { joinLinks, TaskStore } from './task-store'
 import { UsageLimitResumes } from './usage-limit-resume'
 import { ScheduleService } from './schedule-service'
-import { RoutineService } from './routine-service'
+import { RoutineService, routineSummary } from './routine-service'
 import { UsageService } from './usage-service'
 import { UsageAnalytics } from './usage-analytics'
 import type { ScanRoot } from './usage-scan'
@@ -96,6 +98,7 @@ import { BrowserSiteStore } from './browser-sites'
 import { ChatCommandStore } from './chat-commands'
 import { ShellPrompt } from './shell-prompt'
 import { TerminalService } from './terminal-service'
+import { SessionStreamBatcher } from './session-stream-batcher'
 import { ProjectConfigStore } from './project-config'
 import { WorktreeSetup } from './worktree-setup'
 import { WorktreeService } from './worktree-service'
@@ -109,6 +112,7 @@ import { ResetAnnouncements } from './reset-announcements'
 import { SkillsLibrary } from './skills-library'
 import { McpServerStore } from './mcp-servers'
 import { ModelProviderStore } from './model-providers'
+import { PLAN_USAGE_READERS, PlanUsageService } from './plan-usage'
 import { AgentAccountStore } from './agent-accounts'
 import { workbuddyServices } from './agents/workbuddy/workbuddy-services'
 import { knowledgeBaseSkills } from './skills-recommended'
@@ -266,6 +270,7 @@ const conversations = new ConversationService(
       mobile.conversationDeleted(event.id)
       smallModels.interruptConversation(event.id)
       schedules.conversationDeleted(event.id)
+      routines.conversationDeleted(event.id)
       sources.tasksChanged()
       todos.drop(event.id)
       memoryNotes.forget(event.id)
@@ -595,11 +600,9 @@ const authentication: Partial<Record<AgentKind, () => Promise<AgentAuthenticatio
 for (const kind of AGENT_KINDS) {
   const adapter = adapterOf(kind)
   const source = adapter.usage
-  if (source) usageSources[kind] = async (home) => {
-    const account = accounts.homes().find((entry) => entry.agent === kind && entry.home === home)
-    if (account) await accounts.refreshIdentity(kind, account.id)
-    return source(home)
-  }
+  // The account's identity is refreshed by UsageService (through homes().identify) before each
+  // reading, so a changed slot never inherits the previous owner's wallet.
+  if (source) usageSources[kind] = source
   if (adapter.useResetCredit) resetCreditUses[kind] = adapter.useResetCredit
   const check = adapter.signedIn
   // The account its next process starts on.
@@ -697,7 +700,10 @@ const routines = new RoutineService(paths.database, {
   schedules,
   conversations,
   usage: standingUsage,
-  emit: (list) => server?.broadcast('routines.changed', { routines: list })
+  emit: (list) => {
+    server?.broadcast('routines.changed', { routines: list })
+    server?.broadcast('mobile.routinesChanged', { routines: list.map(routineSummary) })
+  }
 })
 
 // Group chats run their members as conversations; built after them, called only once one changes.
@@ -711,6 +717,12 @@ const discussions = new DiscussionService(paths.database, {
     posts: (discussionId, posts) => server?.broadcast('discussions.posts', { discussionId, posts })
   }
 })
+const discussionPresetStore = new DiscussionPresetStore(paths.database)
+const discussionPresets = new DiscussionPresetService(
+  discussionPresetStore,
+  (id) => discussions.get(id),
+  (presets) => server?.broadcast('discussionPresets.changed', { presets })
+)
 
 function notifyWorkFailure(notice: WorkFailureNotice): void {
   server?.broadcast('conversations.workFailed', notice)
@@ -808,6 +820,7 @@ const accounts = new AgentAccountStore(paths.agentAccounts, paths.agentAccountHo
     else void usage.readAccount(agent, id)
     void environment.check(true).catch(() => {})
   },
+  usageIdentityChanged: (agent, id, signedIn, readToken) => usage.invalidateIdentity(agent, id, signedIn, readToken),
   changed: (list) => server?.broadcast('accounts.changed', { accounts: list }),
   duplicate: (agent, same) => server?.broadcast('accounts.notice', { kind: 'duplicate', agent, same }),
   credentials,
@@ -876,13 +889,16 @@ const chatSettings = new ChatSettingsStore(paths.chatSettings, (settings) => {
   announcements.settingsChanged()
   server?.broadcast('system.chatSettingsChanged', { settings })
   const nextDefaultPermissionMode = settings.defaultPermissionMode ?? null
-  if (nextDefaultPermissionMode !== lastDefaultPermissionMode) {
+  const nextProjectColors = settings.projectColors ?? {}
+  if (nextDefaultPermissionMode !== lastDefaultPermissionMode || !sameProjectColors(nextProjectColors, lastProjectColors)) {
     lastDefaultPermissionMode = nextDefaultPermissionMode
-    server?.broadcast('mobile.chatDefaultsChanged', { defaultPermissionMode: nextDefaultPermissionMode })
+    lastProjectColors = nextProjectColors
+    server?.broadcast('mobile.chatDefaultsChanged', { defaultPermissionMode: nextDefaultPermissionMode, projectColors: nextProjectColors })
   }
 }, (root) => worktreeRoots.check(root))
 const initialChatSettings = await chatSettings.load(freshInstall)
 let lastDefaultPermissionMode = initialChatSettings.defaultPermissionMode ?? null
+let lastProjectColors = initialChatSettings.projectColors
 await worktreeRoots.load()
 const agentProxy = new AgentProxyService(initialChatSettings.agentProxy)
 let agentProxySettingsKey = JSON.stringify(initialChatSettings.agentProxy)
@@ -938,6 +954,7 @@ const announcements = new ResetAnnouncements(
   (agent, resets) => usage.setGlobalResets(agent, resets)
 )
 usage.onManualRefresh(() => void announcements.refresh())
+usage.onManualRefresh(() => void planUsage.refresh())
 const autoArchive = new ConversationAutoArchive(
   () => chatSettings.current().autoArchiveDays,
   (before) => conversationsStore.idleSince(before),
@@ -953,7 +970,13 @@ const skills = new SkillsLibrary(paths.skills, (repos) => server?.broadcast('ski
 await skills.load()
 const mcpServers = new McpServerStore(paths.mcpServers, credentials, (servers) => server?.broadcast('mcpServers.changed', { servers: [...servers] }))
 await mcpServers.load()
-const modelProviders = new ModelProviderStore(paths.modelProviders, credentials, (providers) => server?.broadcast('modelProviders.changed', { providers }))
+// Built before the store it reads, which tells it of every change: a provider saved with a new key
+// is read at once.
+const planUsage = new PlanUsageService(PLAN_USAGE_READERS, () => modelProviders.planUsageTargets(), (id, identity, reading) => modelProviders.setPlanUsage(id, identity, reading))
+const modelProviders = new ModelProviderStore(paths.modelProviders, credentials, (providers) => {
+  server?.broadcast('modelProviders.changed', { providers })
+  planUsage.sync()
+})
 await modelProviders.load()
 conversations.setModelProviders(modelProviders)
 // Handed through Antumi's launcher, so no secret is in an agent's command line or Antumi's logs.
@@ -972,15 +995,34 @@ conversations.setKnowledgeBase(initialChatSettings.knowledgeBase)
 conversations.setCapacity(initialChatSettings, () => { void schedules.tick(); squads.tick(); profiles.tick(); squadCalls?.tick(); delegationDelivery?.tick(); channels?.tick(); sourceInvestigations?.changed(); void sourceFixes?.tick() })
 wire.setEnabled(initialChatSettings.wireLog)
 
+const hasAttachedClient = (sessionId: string): boolean => {
+  if (!server) return false
+  for (const connection of server.connections) {
+    if (connection.attached.has(sessionId)) return true
+  }
+  return false
+}
+const notifyAttached = (sessionId: string, send: (connection: { notify: RpcServer['broadcast'] }) => void): void => {
+  if (!server) return
+  for (const connection of server.connections) {
+    if (connection.attached.has(sessionId)) send(connection)
+  }
+}
+const sessionStream = new SessionStreamBatcher(({ sessionId, data, offset }) => {
+  notifyAttached(sessionId, (connection) => connection.notify('sessions.data', { sessionId, data, offset }))
+})
+
 daemon.onEvent((event) => {
   const { sessionId } = event
-  const attached = [...(server?.connections ?? [])].filter((c) => c.attached.has(sessionId))
   if (event.event === 'data') {
     conversations.handleData(event)
-    attached.forEach((c) => c.notify('sessions.data', { sessionId, data: event.data, offset: event.offset }))
+    if (hasAttachedClient(sessionId)) {
+      sessionStream.push({ sessionId, data: event.data, offset: event.offset })
+    }
   } else if (event.event === 'exit') {
+    sessionStream.forget(sessionId)
     const installation = terminals.list().some((terminal) => terminal.sessionId === sessionId && !terminal.conversationId && terminal.command)
-    attached.forEach((c) => c.notify('sessions.exit', { sessionId, exitCode: event.exitCode }))
+    notifyAttached(sessionId, (connection) => connection.notify('sessions.exit', { sessionId, exitCode: event.exitCode }))
     conversations.handleExit(sessionId, event.exitCode)
     terminals.handleExit(sessionId, event.exitCode)
     if (installation) void environment.check(true).then((detected) => cliMaintenance.refreshInstalled(detected))
@@ -1339,7 +1381,7 @@ server = await startRpcServer({
     sweeper: attachmentSweeper
   }, terminals, worktrees, browser, awake, terminalCommands, limits, runs, turns, chatSettings, environment, schedules, chatCommands, routines, discussions, wire, () => { server?.broadcast('git.changed', {}); profiles.tick() }, squads, todos, plugins, skills, mcpServers, smallModels, projectConfigs, modelProviders, sessionImports, accounts, cliMaintenance, analytics, automation, new ProjectStar(sources), profiles, bookmarks, browserHistory, sourceUpdates,
     // Each client gets the links on hosts it reads (pull-request-readers).
-    { store: pullRequestStore, changed: (taskId, links) => server?.connections.forEach((connection) => connection.notify('pullRequests.changed', { taskId, links: linksFor(connection, links) })), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus, workbuddy.plugins, requirements)
+    { store: pullRequestStore, changed: (taskId, links) => server?.connections.forEach((connection) => connection.notify('pullRequests.changed', { taskId, links: linksFor(connection, links) })), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus, workbuddy.plugins, discussionPresets, requirements)
 })
 await writeCoreEndpoint({ port: server.port, token, pid: process.pid, protocolVersion: PROTOCOL_VERSION, version: packageJson.version })
 mobile.seed(conversations.list(true, true, true))
@@ -1352,6 +1394,7 @@ await awake.start()
 refreshAwake()
 usage.start()
 modelProviders.startQuotaMonitoring(quotaAlerts)
+planUsage.start()
 pullRequests.current?.start()
 analytics.start()
 automation.start()
@@ -1398,6 +1441,7 @@ async function shutdown(): Promise<void> {
   await schedules.stop()
   await automation.close()
   modelProviders.stopQuotaMonitoring()
+  await planUsage.stop()
   await usage.stop()
   setActiveAgentProxy(null)
   await agentProxy.close()
@@ -1419,6 +1463,7 @@ async function shutdown(): Promise<void> {
   await sources.pause(sources.list().map((source) => source.provider))
   awake?.stop()
   cliMaintenance.close()
+  sessionStream.clear()
   daemon.stop()
   mobile.stop()
   channels?.stop()
@@ -1449,6 +1494,7 @@ async function shutdown(): Promise<void> {
   mobileStore.close()
   channelStore.close()
   wechatStore.close()
+  discussionPresetStore.close()
   process.exit(0)
 }
 process.on('SIGINT', () => void shutdown())

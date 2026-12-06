@@ -10,6 +10,11 @@ import { committedDiff, filesBetween } from './git-repository'
 import { GitFavoriteStore } from './git-favorite-store'
 import { TaskStore } from './task-store'
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const { withoutTempAncestorGit } = await import('./git-fixtures')
+  return withoutTempAncestorGit(await importOriginal<typeof import('node:fs/promises')>())
+})
+
 const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 
 async function withEditors(editor: string, run: () => Promise<void>): Promise<void> {

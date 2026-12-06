@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -48,6 +48,9 @@ describe('RoutineService', () => {
           routines.observe(event.conversationId, event.items)
         } else if (event.type === 'changed') {
           routines.conversationChanged(event.conversation)
+        } else if (event.type === 'deleted') {
+          schedules.conversationDeleted(event.id)
+          routines.conversationDeleted(event.id)
         }
       },
       projects, attachments())
@@ -90,9 +93,14 @@ describe('RoutineService', () => {
     return { agent, status: 'signed-out', plan: null, error: null, updatedAt: clock, resetCredits: null, windows: [] }
   }
 
-  function roomy(agent: 'claude' | 'codex', usedPercent: number): AgentUsage {
+  function roomy(agent: AgentKind, usedPercent: number): AgentUsage {
     return { agent, status: 'ok', plan: null, error: null, updatedAt: clock, resetCredits: null,
       windows: [{ kind: 'session', model: null, usedPercent, windowMinutes: 300, resetsAt: clock + HOUR }] }
+  }
+
+  function walletOnly(agent: AgentKind, balance: string | null): AgentUsage {
+    return { agent, status: 'ok', plan: null, error: null, updatedAt: clock, resetCredits: null, windows: [],
+      wallet: { balance, hasCredits: true, unlimited: false }, subscription: { status: 'none', remainingPercent: null, endsAt: null } }
   }
 
   // The first `turns` messages Claude Code gets run into the five-hour limit; later ones go through.
@@ -147,6 +155,13 @@ describe('RoutineService', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
+  it('queues a due routine for the selected Antigravity agent', async () => {
+    const { routine, dueAt } = dailySoon({ agent: 'antigravity' })
+    clock = dueAt
+    await routines.pass()
+    expect(runs(routine.id)).toMatchObject([{ agent: 'antigravity', dueAt }])
+  })
+
   it('opens a conversation when the routine comes due, named for it, and settles the run when the turn ends', async () => {
     const { routine, dueAt } = dailySoon()
     expect(routine).toMatchObject({ enabled: true, nextRunAt: dueAt, unread: 0, lastRun: null })
@@ -167,6 +182,205 @@ describe('RoutineService', () => {
 
     routines.markSeen(run!.id)
     expect(routines.get(routine.id)?.unread).toBe(0)
+  })
+
+  it('resumes the same conversation after a restart and records both occurrences', async () => {
+    const { routine, dueAt } = dailySoon()
+    routines.update(routine.id, { conversationMode: 'reuse' })
+    clock = dueAt
+    await tick()
+    const first = runs(routine.id)[0]!
+    const sessionId = conversations.get(first.conversationId!).sessionId!
+    await conversations.stop(first.conversationId!)
+    await schedules.stop()
+    routines.stop()
+    serve()
+    routines.start()
+    schedules.start()
+    routines.update(routine.id, { target: { ...routine.target, text: '比较昨天的日报' } })
+    clock = dueAt + DAY
+    await tick()
+
+    const [second, earlier] = runs(routine.id)
+    expect(second).toMatchObject({ status: 'started', outcome: 'completed', conversationId: first.conversationId })
+    expect(second!.id).not.toBe(first.id)
+    expect(earlier).toMatchObject({ id: first.id, status: 'started', outcome: 'completed', conversationId: first.conversationId, result: expect.stringContaining('写今天的日报') })
+    expect(second!.result).toContain('比较昨天的日报')
+    expect(routines.get(routine.id)?.unread).toBe(2)
+    routines.markConversationSeen(first.conversationId!)
+    expect(routines.get(routine.id)?.unread).toBe(0)
+    expect(store.list().map((chat) => chat.id)).toEqual([first.conversationId])
+    expect(conversations.get(first.conversationId!).sessionId).not.toBe(sessionId)
+    expect(daemon.spawns.at(-1)?.args).toContain('--resume')
+    expect(userTexts(first.conversationId!)).toEqual([
+      UNATTENDED_NOTE + '\n\n写今天的日报',
+      UNATTENDED_NOTE + '\n\n比较昨天的日报'
+    ])
+  })
+
+  it('does not send the next occurrence into a reusable conversation awaiting an answer', async () => {
+    const { routine, dueAt } = dailySoon()
+    routines.update(routine.id, { conversationMode: 'reuse' })
+    daemon.reply = (id) => daemon.emit(id, {
+      type: 'control_request', request_id: 'ask-1',
+      request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Which database?', header: 'DB', options: [{ label: 'SQLite' }, { label: 'Postgres' }] }] }, tool_use_id: 'toolu_ask-1' }
+    })
+    clock = dueAt
+    await tick()
+    const [first] = runs(routine.id)
+    expect(first).toMatchObject({ outcome: 'awaiting' })
+    clock = dueAt + DAY
+    await tick()
+    expect(runs(routine.id)[0]).toMatchObject({ status: 'cancelled', error: 'previous-running' })
+    await expect(routines.runNow(routine.id)).rejects.toMatchObject({ reason: 'previous-running' })
+    expect(userTexts(first!.conversationId!)).toHaveLength(1)
+  })
+
+  it('recovers a start whose second message was already sent to the shared chat', async () => {
+    const { routine, dueAt } = dailySoon()
+    routines.update(routine.id, { conversationMode: 'reuse' })
+    clock = dueAt
+    await tick()
+    const first = runs(routine.id)[0]!
+    clock += 60_000
+    const second = await routines.runNow(routine.id)
+    await settle()
+    // Core stops after sending but before confirming this start, with the chat already attached.
+    withTestDatabase(database, (raw) => raw.prepare("UPDATE scheduled_runs SET status = 'starting', settled_at = NULL WHERE id = ?").run(second.id))
+    await schedules.stop()
+    routines.stop()
+    serve()
+    schedules.start()
+    await tick()
+
+    expect(runs(routine.id)[0]).toMatchObject({ id: second.id, status: 'started', conversationId: first.conversationId, outcome: 'completed' })
+    expect(userTexts(first.conversationId!)).toHaveLength(2)
+  })
+
+  it.each([false, true])('recovers the reply after restarting (agent still running: %s)', async (live) => {
+    const { routine } = dailySoon()
+    routines.update(routine.id, { conversationMode: 'reuse' })
+    const first = await routines.runNow(routine.id)
+    await settle()
+    const conversationId = first.conversationId!
+    if (!live) await conversations.stop(conversationId)
+    withTestDatabase(database, (raw) => raw.prepare(`UPDATE scheduled_runs
+      SET status = 'starting', settled_at = NULL, finished_at = NULL, outcome = NULL, result = NULL WHERE id = ?`).run(first.id))
+    await schedules.stop()
+    routines.stop()
+    serve()
+    schedules.start()
+    const { sessions } = await daemon.request('list', {})
+    await conversations.reconcile(sessions)
+    await tick()
+
+    expect(conversations.get(conversationId).chat?.turn ?? null).toBe(live ? 'idle' : null)
+    expect(runs(routine.id)[0]).toMatchObject({
+      id: first.id, status: 'started', outcome: 'completed', result: expect.stringContaining('写今天的日报')
+    })
+    expect(userTexts(conversationId)).toHaveLength(1)
+  })
+
+  it.each([false, true])('handles a project change before retry (message sent: %s)', async (sent) => {
+    const { routine } = dailySoon()
+    routines.update(routine.id, { conversationMode: 'reuse' })
+    const runScheduled = conversations.runScheduled.bind(conversations)
+    const send = vi.spyOn(conversations, 'runScheduled').mockImplementationOnce(async (...args) => {
+      if (sent) await runScheduled(...args)
+      throw new Rejection('chat-busy')
+    })
+    await expect(routines.runNow(routine.id)).rejects.toMatchObject({ reason: 'chat-busy' })
+    send.mockRestore()
+    const waiting = runs(routine.id)[0]!
+    expect(waiting).toMatchObject({ status: 'waiting', conversationId: expect.any(String) })
+    const project = path.join(root, 'replacement-project')
+    mkdirSync(project)
+    const updated = routines.update(routine.id, {
+      schedule: { kind: 'manual' },
+      target: { ...routine.target, projectPaths: [project] }
+    })
+    clock += 60_000
+    await tick()
+
+    const conversationId = sent ? waiting.conversationId! : updated.conversationId!
+    expect(runs(routine.id)[0]).toMatchObject({ id: waiting.id, status: 'started', conversationId })
+    expect(userTexts(conversationId)).toHaveLength(1)
+    if (sent) expect(store.get(updated.conversationId!)).toBeNull()
+    else {
+      expect(userTexts(waiting.conversationId!)).toHaveLength(0)
+      expect(conversations.get(conversationId).projectPaths).toEqual([realpathSync(project)])
+    }
+  })
+
+  it('settles a quota resume as part of its own run even when two runs share a conversation', async () => {
+    const { routine, dueAt } = dailySoon()
+    routines.update(routine.id, { conversationMode: 'reuse' })
+    clock = dueAt
+    await tick()
+    const first = runs(routine.id)[0]!
+    clock = dueAt + 60_000
+    const resetsAt = clock + HOUR
+    limitTurns(1, resetsAt)
+    const second = await routines.runNow(routine.id)
+    await settle()
+    expect(second).toMatchObject({ status: 'started', finishedAt: null, conversationId: first.conversationId })
+    expect(schedules.openFor(first.conversationId!).map((each) => each.target.kind)).toEqual(['resume'])
+
+    clock = resetsAt + 5_000
+    await tick()
+    const [done, before] = runs(routine.id)
+    expect(done).toMatchObject({ id: second.id, outcome: 'completed', finishedAt: expect.any(Number) })
+    expect(before).toEqual(first)
+  })
+
+  it('keeps history when the dedicated chat is deleted, and makes a new chat on the next run', async () => {
+    const { routine, dueAt } = dailySoon()
+    routines.update(routine.id, { conversationMode: 'reuse' })
+    clock = dueAt
+    await tick()
+    const first = runs(routine.id)[0]!
+    await conversations.delete(first.conversationId!)
+    clock += 60_000
+    const second = await routines.runNow(routine.id)
+    expect(second.conversationId).not.toBe(first.conversationId)
+    expect(runs(routine.id)[1]).toEqual(first)
+    expect(store.list().map((chat) => chat.id)).toEqual([second.conversationId])
+  })
+
+  it('keeps an automatically chosen agent while reusing its conversation', async () => {
+    const { routine, dueAt } = dailySoon({ agent: 'auto' })
+    routines.update(routine.id, { conversationMode: 'reuse' })
+    usage = [roomy('claude', 10)]
+    clock = dueAt
+    await tick()
+    const first = runs(routine.id)[0]!
+    expect(first.agent).toBe('claude')
+    usage = [exhausted('claude', clock + 2 * DAY), roomy('codex', 10)]
+    clock = dueAt + DAY
+    await tick()
+    expect(runs(routine.id)[0]).toMatchObject({ status: 'waiting', agent: 'claude', resetsAt: clock + DAY })
+    expect(store.list().map((chat) => chat.id)).toEqual([first.conversationId])
+  })
+
+  it('opens a new dedicated chat when the project changes and independent chats when switched back', async () => {
+    const { routine, dueAt } = dailySoon()
+    routines.update(routine.id, { conversationMode: 'reuse' })
+    clock = dueAt
+    const first = await routines.runNow(routine.id)
+    const project = path.join(root, 'new-project')
+    mkdirSync(project)
+    routines.update(routine.id, { target: { ...routine.target, projectPaths: [project] } })
+    clock += 60_000
+    const second = await routines.runNow(routine.id)
+    expect(second.conversationId).not.toBe(first.conversationId)
+    expect(conversations.get(second.conversationId!).projectPaths).toHaveLength(1)
+
+    routines.update(routine.id, { conversationMode: 'new' })
+    clock += 60_000
+    const third = await routines.runNow(routine.id)
+    expect(third.conversationId).toBe(third.id)
+    expect(routines.get(routine.id)?.conversationId).toBeNull()
+    expect(runs(routine.id).map((run) => run.conversationId)).toEqual([third.id, second.conversationId, first.conversationId])
   })
 
   it('makes up for one occurrence, the latest, after the computer slept through several', async () => {
@@ -369,13 +583,26 @@ describe('RoutineService', () => {
     expect(routines.pickAgent(auto)).toBe('claude')
     usage = [roomy('claude', 90), roomy('codex', 50)]
     expect(routines.pickAgent(auto)).toBe('codex')
-    usage = [exhausted('claude', clock + 2 * HOUR), exhausted('codex', clock + HOUR), signedOut('zcode'), signedOut('gemini')]
+    usage = [exhausted('codex', clock + HOUR), roomy('antigravity', 20)]
+    expect(routines.pickAgent(auto)).toBe('antigravity')
+    const unavailable = [signedOut('zcode'), signedOut('gemini'), signedOut('antigravity')]
+    usage = [exhausted('claude', clock + 2 * HOUR), exhausted('codex', clock + HOUR), ...unavailable]
     expect(routines.pickAgent(auto)).toBe('codex')
-    usage = [exhausted('claude', clock + HOUR), signedOut('zcode'), signedOut('gemini')]
+    usage = [exhausted('claude', clock + HOUR), ...unavailable]
     expect(routines.pickAgent(auto)).toBe('codex')
     // One signed out cannot run it, ahead of one used up or not.
-    usage = [signedOut('claude'), exhausted('codex', clock + HOUR), signedOut('zcode'), signedOut('gemini')]
+    usage = [signedOut('claude'), exhausted('codex', clock + HOUR), ...unavailable]
     expect(routines.pickAgent(auto)).toBe('codex')
+  })
+
+  it('never picks TRAE for an auto routine from its wallet, while naming it still works', () => {
+    const auto: Routine = { ...dailySoon().routine, target: { kind: 'new', agent: 'auto', projectPaths: [], text: 'x' } }
+    // A TRAE reading with no metered window is only a balance to show, not something to rank by.
+    usage = [exhausted('claude', clock + 2 * HOUR), walletOnly('trae', '0')]
+    expect(routines.pickAgent(auto)).toBe('codex')
+    usage = [signedOut('claude'), signedOut('codex'), walletOnly('trae', null)]
+    expect(routines.pickAgent(auto)).not.toBe('trae')
+    expect(routines.pickAgent({ ...auto, target: { ...auto.target, agent: 'trae' } })).toBe('trae')
   })
 
   it("spends quota about to go unused first for an 'auto' routine", () => {

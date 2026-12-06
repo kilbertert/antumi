@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { parseZCodeQuota, readZCodeUsage, zcodePlanKey } from './zcode-usage'
+import { readZCodeUsage, zcodePlanKey } from './zcode-usage'
 
 const providers = (rules: object[], providerId: string) => ({ schemaVersion: 1, config: { providerConfigRules: { providerRules: rules }, defaultModelSelection: { providerId, modelId: 'glm-5.3' } } })
 const plan = { providerId: 'plan', templateId: 'zai-api', enabled: true, config: { access: { type: 'zhipu-coding-plan-api-key', apiKey: 'zk-plan' } } }
@@ -32,15 +32,6 @@ describe('Z.ai plan usage', () => {
     const legacy = { model: 'zai/glm-5.3', provider: { zai: { options: { apiKey: 'old', baseURL: 'https://api.z.ai/api/anthropic' } }, other: { options: { apiKey: 'x', baseURL: 'http://api.z.ai' } } } }
     expect(zcodePlanKey(null, legacy)).toEqual({ origin: 'https://api.z.ai', apiKey: 'old' })
     expect(zcodePlanKey(null, { ...legacy, model: { main: 'other/glm' } })).toBeNull()
-  })
-
-  it('reads the 5-hour, weekly and monthly windows, leaving one it cannot place', () => {
-    expect(parseZCodeQuota(quota)).toEqual({ plan: 'pro', windows: [
-      { kind: 'session', model: null, usedPercent: 25, windowMinutes: 300, resetsAt: 1_800_000_000_000 },
-      { kind: 'weekly', model: null, usedPercent: 40, windowMinutes: 10_080, resetsAt: 1_800_500_000_000 },
-      { kind: 'monthly', model: null, usedPercent: 10, windowMinutes: 43_200, resetsAt: null }
-    ] })
-    expect(() => parseZCodeQuota({ code: 1001, msg: 'invalid key', success: false })).toThrow('invalid key')
   })
 
   it('asks the plan host with the key, and reads as signed out without one', async () => {

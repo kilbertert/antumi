@@ -4,6 +4,7 @@ import { parseCodexQuick } from '../../model-metering'
 import { traeDialect } from './trae-dialect'
 import { traeAccounts, hasTraeCredentials } from './trae-account'
 import { detectTrae, requireTrae, traeAcpArgs, traeCatalog, traeInstallation, traeQuickCommand } from './trae-cli'
+import { readTraeUsage } from './trae-usage'
 
 export const trae: AgentAdapter = {
   kind: 'trae',
@@ -26,6 +27,7 @@ export const trae: AgentAdapter = {
   mcpApproval: 'antumi',
   catalog: traeCatalog,
   detect: detectTrae,
+  usage: readTraeUsage,
   accounts: traeAccounts,
   signedIn: hasTraeCredentials,
   installation: traeInstallation,

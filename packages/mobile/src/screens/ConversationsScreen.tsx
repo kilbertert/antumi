@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
-import { Archive, ArrowDownWideNarrow, ChevronDown, Trash2, ListTodo, MessageSquare, Plus, Search, Settings, X } from 'lucide-react-native'
-import { conversationAsking, conversationCrashed, conversationWaiting, conversationWorking, conversationProject, isHelper, type Conversation } from '@antumi/protocol'
+import { Archive, ArrowDownWideNarrow, ChevronDown, Clock, Trash2, ListTodo, MessageSquare, Plus, Search, Settings, X } from 'lucide-react-native'
+import { conversationAsking, conversationCrashed, conversationWaiting, conversationWorking, projectColor, type Conversation } from '@antumi/protocol'
 import { canArchiveConversation, canManageConversation } from '../conversation-actions'
+import { isListedMobileConversation } from '../listed-conversations'
 import { ConversationSwipe } from '../components/conversation-swipe'
 import { ProjectConversations } from '../components/conversation-projects'
-import { conversationsByProject } from '../conversation-projects'
+import { conversationListProject, conversationsByProject } from '../conversation-projects'
 import { DEFAULT_CONVERSATION_LIST } from '../storage'
 import { ChoiceList, Sheet } from '../components/sheet'
 import { QuotaStrip } from '../components/quota'
@@ -16,6 +17,7 @@ import { folderName, isCommandRequest, relativePath, where } from '../labels'
 import { pop, push } from '../navigation'
 import { archiveConversation, deleteConversation, canOperate, computerOf, refresh, respond, searchConversations, setConversationList, useSession } from '../session'
 import { mono, radius, space, type, useTheme } from '../theme'
+import { groupedUnderRoutine, runStatusLabel } from '../routines'
 
 // Recent conversations shown at a time; scrolling to the bottom shows as many more.
 const RECENT = 50
@@ -64,7 +66,10 @@ function WaitingCard({ conversation, snippet, onActions }: { conversation: Conve
 export function ConversationsScreen() {
   const theme = useTheme()
   const conversations = useSession((s) => s.conversations)
+  const tasks = useSession((s) => s.tasks)
+  const projectColors = useSession((s) => s.projectColors)
   const computer = useSession(computerOf)
+  const routines = useSession((s) => s.routines)
   const status = useSession((s) => s.status)
   const welcome = useSession((s) => s.welcome)
   const access = welcome?.access
@@ -117,15 +122,17 @@ export function ConversationsScreen() {
   }
   const [recentShown, setRecentShown] = useState(RECENT)
   // A delegated member is reached from its caller's chat, but listed while it waits on the user.
-  const visible = useMemo(() => Object.values(conversations).filter((conversation) => !isHelper(conversation) && conversation.archivedAt == null
-    && (!conversation.parentConversationId || conversationWaiting(conversation) || conversationAsking(conversation))), [conversations])
+  const visible = useMemo(() => Object.values(conversations).filter((conversation) =>
+    isListedMobileConversation(conversation, conversation.taskId ? tasks[conversation.taskId]?.status : undefined)), [conversations, tasks])
+  const routineIds = useMemo(() => new Set(routines?.map((routine) => routine.id)), [routines])
   const matching = useMemo(() => {
-    if (!needle) return visible
+    if (!needle) return visible.filter((conversation) => !groupedUnderRoutine(conversation, routineIds))
     const text = needle.toLocaleLowerCase()
-    return visible.filter((conversation) => [conversation.title, ...conversation.projectPaths.map(folderName), folderName(conversationProject(conversation) ?? '')]
+    return visible.filter((conversation) => [conversation.title, ...conversation.projectPaths.map(folderName), folderName(conversationListProject(conversation, tasks) ?? '')]
       .some((value) => value.toLocaleLowerCase().includes(text)) || snippets?.has(conversation.id))
-  }, [visible, needle, snippets])
-  const projects = useMemo(() => conversationsByProject(matching, list.sort, locale), [matching, list.sort])
+  }, [visible, needle, snippets, routineIds, tasks])
+  const shownRoutines = routines?.filter((routine) => !searching || routine.title.toLocaleLowerCase().includes(needle.toLocaleLowerCase())) ?? []
+  const projects = useMemo(() => conversationsByProject(matching, list.sort, locale, tasks), [matching, list.sort, tasks])
   const groups = useMemo(() => {
     const shown = [...matching].sort((a, b) => b.updatedAt - a.updatedAt)
     const waiting = shown.filter((conversation) => conversationWaiting(conversation) || conversationAsking(conversation))
@@ -194,8 +201,16 @@ export function ConversationsScreen() {
             setSorting(false)
           }} />
       </Sheet> : null}
+      {shownRoutines.length > 0 ? <ListGroup title={t('routines')}>
+        {shownRoutines.map((routine) => <ListRow key={routine.id} leading={<Clock size={20} color={theme.textMuted} />}
+          title={routine.title}
+          subtitle={routine.lastRun ? runStatusLabel(routine.lastRun) : t(routine.conversationMode === 'reuse' ? 'routineReuseConversation' : 'routineNewConversation')}
+          trailing={routine.lastRun ? <Text style={[type.caption, { color: theme.text3 }]}>{ago(routine.lastRun.dueAt ?? routine.lastRun.createdAt)}</Text> : undefined}
+          onPress={() => push({ name: 'routine', id: routine.id })} />)}
+      </ListGroup> : null}
       {list.view === 'project' ? <View>
         {projects.map((group) => <ProjectConversations key={group.key} group={group} sort={list.sort}
+          color={group.path ? projectColor(group.path, projectColors) : undefined}
           duplicateName={Boolean(group.path) && projects.some((other) => other.key !== group.key && other.path && other.name === group.name)}
           folded={!searching && list.folded.includes(group.key)} searching={searching} snippets={snippets}
           onFold={() => void setConversationList({ folded: list.folded.includes(group.key) ? list.folded.filter((key) => key !== group.key) : [...list.folded, group.key] })}
@@ -234,7 +249,7 @@ export function ConversationsScreen() {
           </ListGroup>
         ) : null}
       </>}
-      {matching.length === 0 && online && (!searching || (search && !search.failed)) ? (
+      {matching.length === 0 && shownRoutines.length === 0 && online && (!searching || (search && !search.failed)) ? (
         <EmptyState icon={searching ? Search : MessageSquare} title={t(searching ? 'noSearchMatches' : 'noConversations')}
           body={!searching && access === 'operate' ? t('noConversationsHint') : undefined} />
       ) : null}

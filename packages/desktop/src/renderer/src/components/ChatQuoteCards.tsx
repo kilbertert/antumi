@@ -1,7 +1,11 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { t } from '../i18n'
 import type { ChatQuote } from '../chat-quotes'
 import { CloseIcon, QuoteIcon } from './icons'
+
+export function releaseNotingQuote(current: string | null, quoteId: string): string | null {
+  return current === quoteId ? null : current
+}
 
 // The passages quoted into the next message, above the input, and a way to drop each. A bare quote
 // keeps to one line; its note opens on a line of its own below it only once asked for, so an empty
@@ -14,8 +18,19 @@ export function QuoteCards({ quotes, onNote, onRemove, onDone }: {
   onDone: () => void
 }) {
   const [noting, setNoting] = useState<string | null>(null)
+  const list = useRef<HTMLUListElement>(null)
+  const previousQuotes = useRef(quotes)
+  useLayoutEffect(() => {
+    const previous = previousQuotes.current
+    previousQuotes.current = quotes
+    const element = list.current
+    if (element && quotes.length > previous.length && quotes[previous.length - 1]?.id === previous.at(-1)?.id) {
+      element.scrollTop = element.scrollHeight
+    }
+  }, [quotes])
+
   return (
-    <ul className="chat-quotes" aria-label={t('ChatQuoteCards.quotedPassage')}>
+    <ul ref={list} className="chat-quotes" aria-label={t('ChatQuoteCards.quotedPassage')}>
       {quotes.map((quote) => {
         const noted = quote.note !== '' || noting === quote.id
         return (
@@ -29,8 +44,9 @@ export function QuoteCards({ quotes, onNote, onRemove, onDone }: {
                 autoFocus={noting === quote.id}
                 placeholder={t('ChatQuoteCards.commentOnThisPassageOptional')}
                 aria-label={t('ChatQuoteCards.commentOnThisQuote')}
+                onFocus={() => setNoting(quote.id)}
                 onChange={(event) => onNote(quote.id, event.target.value)}
-                onBlur={() => setNoting(null)}
+                onBlur={() => setNoting((current) => releaseNotingQuote(current, quote.id))}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                     event.preventDefault()
@@ -39,10 +55,27 @@ export function QuoteCards({ quotes, onNote, onRemove, onDone }: {
                 }}
               />}
             </div>
-            {!noted && <button type="button" className="chat-quote-add-note" onClick={() => setNoting(quote.id)}>
+            {!noted && <button
+              type="button"
+              className="chat-quote-add-note"
+              // Keep the open note input mounted across mousedown so collapsing it does not shift this button away before click.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setNoting(quote.id)}
+            >
               {t('ChatQuoteCards.addNote')}
             </button>}
-            <button type="button" className="chat-quote-remove" aria-label={t('ChatQuoteCards.removeQuote')} data-tooltip={t('ChatQuoteCards.remove')} data-tooltip-side="top-end" onClick={() => onRemove(quote.id)}>
+            <button
+              type="button"
+              className="chat-quote-remove"
+              aria-label={t('ChatQuoteCards.removeQuote')}
+              data-tooltip={t('ChatQuoteCards.remove')}
+              data-tooltip-side="top-end"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setNoting((current) => releaseNotingQuote(current, quote.id))
+                onRemove(quote.id)
+              }}
+            >
               <CloseIcon />
             </button>
           </li>

@@ -20,12 +20,13 @@ export class MobileLink {
   private received = 0
   private parts: Uint8Array[] = []
   private size = 0
-  private startedAt: number | null = null
+  private deadline: number | null = null
 
   constructor(
     private readonly socket: LinkSocket,
     private readonly transport: NoiseTransport,
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    private readonly receiveTimeout: 'whole-frame' | 'between-chunks' = 'whole-frame'
   ) {}
 
   send(text: string): void {
@@ -55,9 +56,11 @@ export class MobileLink {
     const piece = chunk.subarray(HEADER_BYTES)
     this.size += piece.length
     if (this.size > MAX_FRAME_BYTES) throw new NoiseError('frame too large')
-    if (this.startedAt === null) this.startedAt = this.now()
     this.parts.push(piece)
-    if ((flags & 1) === 0) return null
+    if ((flags & 1) === 0) {
+      if (this.deadline === null || this.receiveTimeout === 'between-chunks') this.deadline = this.now() + FRAME_TIMEOUT_MS
+      return null
+    }
     const whole = new Uint8Array(this.size)
     let offset = 0
     for (const part of this.parts) {
@@ -66,7 +69,7 @@ export class MobileLink {
     }
     this.parts = []
     this.size = 0
-    this.startedAt = null
+    this.deadline = null
     try {
       return new TextDecoder('utf-8', { fatal: true }).decode(whole)
     } catch {
@@ -74,9 +77,9 @@ export class MobileLink {
     }
   }
 
-  // A frame begun and not finished in time; the gateway checks this on a timer too.
+  // The gateway also checks partial frames between reads.
   stale(): boolean {
-    return this.startedAt !== null && this.now() - this.startedAt > FRAME_TIMEOUT_MS
+    return this.deadline !== null && this.now() > this.deadline
   }
 
   close(): void {

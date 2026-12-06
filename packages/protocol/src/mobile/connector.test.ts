@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MobileOpening, mobilePrologue } from '../mobile'
-import { connectMobile } from './connector'
+import { connectMobile, type MobileConnection } from './connector'
 import { CHUNK_BYTES, MobileLink } from './link'
 import { generateKeyPair, NoiseHandshake, type NoiseKeyPair } from './noise'
 
@@ -232,11 +232,13 @@ describe('connectMobile buffered frames after welcome', () => {
     expect(await connection.closed).toBe('revoked')
   })
 
-  it('reassembles a chunked frame whose first chunk arrived alongside welcome', async () => {
+  it.each([0, 20_000])('reassembles a frame begun alongside welcome with %i ms between chunks', async (gap) => {
     const computer = generateKeyPair()
     const phone = generateKeyPair()
-    const largeText = 'a'.repeat(CHUNK_BYTES + 256)
+    const largeText = 'a'.repeat(CHUNK_BYTES * 2 + 256)
     const pending: { send: (() => void) | null } = { send: null }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
+    let connection: MobileConnection | undefined
 
     const WebSocketImpl = makeWebSocketImpl(computer, {
       onWelcome: (link, controls) => {
@@ -251,24 +253,27 @@ describe('connectMobile buffered frames after welcome', () => {
           }
         }))
         const chunks = stop()
-        expect(chunks.length).toBeGreaterThan(1)
+        expect(chunks).toHaveLength(3)
         // Deliver the first chunk in the welcome burst and hold the rest until the caller attaches listeners.
         controls.pushRaw(chunks[0]!)
         pending.send = () => {
-          for (const chunk of chunks.slice(1)) controls.pushRaw(chunk)
+          chunks.slice(1).forEach((chunk, index) => {
+            clock.mockReturnValue(gap * (index + 1))
+            controls.pushRaw(chunk)
+          })
         }
       }
     })
 
-    const connection = await connectMobile({
-      urls: ['ws://127.0.0.1:1/'],
-      mode: 'connect',
-      staticKey: phone,
-      computerKey: computer.publicKey,
-      hello: { name: 'Pixel', platform: 'android', app: 'test' },
-      WebSocketImpl
-    })
     try {
+      connection = await connectMobile({
+        urls: ['ws://127.0.0.1:1/'],
+        mode: 'connect',
+        staticKey: phone,
+        computerKey: computer.publicKey,
+        hello: { name: 'Pixel', platform: 'android', app: 'test' },
+        WebSocketImpl
+      })
       const received: string[] = []
       connection.on('conversations.chatItems', ({ items }) => {
         const first = items[0]
@@ -277,9 +282,11 @@ describe('connectMobile buffered frames after welcome', () => {
       expect(pending.send).not.toBeNull()
       connection.startReceiving()
       pending.send?.()
-      expect(received).toEqual([largeText])
+      expect(received).toHaveLength(1)
+      expect(received[0]).toBe(largeText)
     } finally {
-      connection.close()
+      connection?.close()
+      clock.mockRestore()
     }
   })
 

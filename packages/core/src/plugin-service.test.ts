@@ -152,7 +152,7 @@ describe('plugin installation and activation', () => {
     plugins = createService(app.version)
     await plugins.load()
     expect(plugins.recommended().map((entry) => ({ repository: entry.repository, tagPrefix: entry.tagPrefix }))).toEqual(
-      ['github', 'jira', 'linear', 'zentao', 'meegle', 'tapd', 'gitlab'].map((slug) => ({ repository: 'flyhero/antumi-plugins', tagPrefix: `${slug}-v` }))
+      ['github', 'jira', 'linear', 'zentao', 'meegle', 'tapd', 'gitlab', 'cnb'].map((slug) => ({ repository: 'flyhero/antumi-plugins', tagPrefix: `${slug}-v` }))
     )
     expect(plugins.list()).toEqual([])
     expect(fetch).not.toHaveBeenCalled()

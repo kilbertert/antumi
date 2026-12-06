@@ -1,6 +1,6 @@
 import { getLocale, localized, t } from './i18n'
 import { useEffect, useState } from 'react'
-import { tightestWindow, type AgentUsage, type GlobalResets, type ResetCreditOutcome, type UsageWindow } from '@antumi/protocol'
+import { tightestWindow, type AgentUsage, type GlobalResets, type ResetCreditOutcome, type UsageSubscription, type UsageWallet, type UsageWindow } from '@antumi/protocol'
 import type { Preferences } from './preferences'
 
 // How usage numbers read wherever they show: the status bar, and next to an agent being picked.
@@ -71,6 +71,39 @@ export function elapsedPercent(window: UsageWindow, now: number): number | null 
 export function percentText(window: UsageWindow, display: Preferences['usageDisplay']): string {
   const value = Math.round(shownPercent(window, display))
   return display === 'remaining' ? t('usageFormat.remaining', { value: value }) : `${value}%`
+}
+
+// A wallet's balance as the service printed it, never turned into a percentage; a missing balance is
+// not a balance of zero.
+export function walletText(wallet: UsageWallet): string {
+  if (wallet.unlimited) {
+    return t('AgentAccounts.walletUnlimited')
+  }
+  const balance = wallet.balance?.trim() ?? ''
+  if (balance) {
+    return balance
+  }
+  return wallet.hasCredits ? t('AgentAccounts.walletUnknown') : t('AgentAccounts.walletNone')
+}
+
+// The subscription beside the windows. A percentage shows only where the service calculated one, so
+// a period whose usage it cannot work out says that and nothing more.
+export function subscriptionText(subscription: UsageSubscription): string {
+  if (subscription.status === 'none') {
+    return t('AgentAccounts.subscriptionNone')
+  }
+  const parts: string[] = []
+  if (subscription.status === 'unlimited') {
+    parts.push(t('AgentAccounts.subscriptionUnlimited'))
+  } else if (subscription.remainingPercent !== null) {
+    parts.push(t('AgentAccounts.subscriptionRemaining', { value1: Math.round(subscription.remainingPercent) }))
+  } else {
+    parts.push(t('AgentAccounts.subscriptionActive'))
+  }
+  if (subscription.endsAt !== null) {
+    parts.push(t('AgentAccounts.subscriptionEnds', { value1: new Date(subscription.endsAt).toLocaleDateString(getLocale(), { year: 'numeric', month: 'short', day: 'numeric' }) }))
+  }
+  return parts.join(' · ')
 }
 
 export function clearsText(clears: readonly UsageWindow['kind'][]): string {

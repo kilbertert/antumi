@@ -3,12 +3,12 @@ import { useState, type ReactElement, type ReactNode } from 'react'
 import { BackendLocation, ptyNeedsNewerLibc, type BackendLocationState, type BackendProblem } from '../../../shared/backend-location'
 import { readBackendLocation, sameLocation, useBackendLocation, type RemoteLocation } from '../backend-location-state'
 import { askConfirm } from '../confirm-dialog'
-import { setBackendLocation } from '../desktop-bridge'
+import { saveBackendServer, setBackendLocation } from '../desktop-bridge'
 import { t, tr } from '../i18n'
 import { ChatPicker, type PickerOption } from './ChatPicker'
 import { CopyButton } from './CopyButton'
 import { WarningIcon } from './icons'
-import { SettingsRow } from './SettingsControls'
+import { SettingsRow, Toggle } from './SettingsControls'
 
 // 设置 → 工作区 → 运行位置. See docs/WSL.md, docs/REMOTE.md, and docs/REMOTE-CORE.md.
 
@@ -16,6 +16,7 @@ const LOCAL = 'local'
 const REMOTE = 'remote'
 const WSL_PREFIX = 'wsl:'
 const SSH = 'ssh'
+const SAVED_PREFIX = 'saved:'
 
 function valueOf(location: BackendLocation): string {
   if (location.kind === 'wsl') return `${WSL_PREFIX}${location.distro}`
@@ -46,6 +47,14 @@ export function backendLocationOptions(state: BackendLocationState): PickerOptio
     ...(state.ssh || state.chosen.kind === 'ssh'
       ? [{ value: SSH, label: state.chosen.kind === 'ssh' ? locationLabel(state.chosen) : t('BackendLocation.sshOption'), description: t('BackendLocation.sshOptionDescription') }]
       : []),
+    // Kept servers, the chosen one left out: the picker already names it.
+    ...(state.servers ?? [])
+      .filter((server) => !(state.chosen.kind === 'ssh' && server.host === state.chosen.host))
+      .map((server) => ({
+        value: `${SAVED_PREFIX}${server.host}`,
+        label: t('BackendLocation.ssh', { host: server.host }),
+        description: t('BackendLocation.savedServer')
+      })),
     // Remote is a choice once remote.json says where: its ssh host names it, a broken file is said
     // rather than offered.
     ...(state.remote != null
@@ -98,7 +107,7 @@ function SshNodeFix() {
   )
 }
 
-type ProblemContent = { title: string; body: ReactNode; retry: boolean }
+type ProblemContent = { title: string; body: ReactNode; retry: boolean; acceptSharedStorage?: boolean }
 
 // What went wrong with a remote.json backend; null for problems belonging to WSL or SSH.
 function remoteProblemContent(problem: BackendProblem): ProblemContent | null {
@@ -124,7 +133,13 @@ function sshProblemContent(problem: BackendProblem, host: string): ProblemConten
     case 'ssh-unreachable':
       return { title: t('BackendLocation.problemSshUnreachable', { host }), body: <><p>{t('BackendLocation.problemSshUnreachableFix')}</p><Detail text={problem.detail} /></>, retry: true }
     case 'ssh-shared-storage':
-      return { title: t('BackendLocation.problemSshSharedStorage', { host, filesystem: problem.filesystem }), body: <p>{tr('BackendLocation.problemSshSharedStorageFix', { home: <code>~/.antumi</code> })}</p>, retry: true }
+      return {
+        title: t('BackendLocation.problemSshSharedStorage', { host, filesystem: problem.filesystem }),
+        body: <p>{t('BackendLocation.problemSshSharedStorageFix')}</p>,
+        // Restarting still helps once the data folder has moved to a local disk.
+        retry: true,
+        acceptSharedStorage: true
+      }
     case 'os':
       return { title: t('BackendLocation.problemOs', { host, os: problem.os }), body: null, retry: false }
     case 'arch':
@@ -209,7 +224,7 @@ export function BackendLocationSettings(): ReactElement {
 }
 
 // The server as typed: what ssh takes as a destination, or null with why not.
-export function sshLocation(typed: string): RemoteLocation | null {
+export function sshLocation(typed: string): Extract<BackendLocation, { kind: 'ssh' }> | null {
   const parsed = BackendLocation.safeParse({ kind: 'ssh', host: typed.trim() })
   return parsed.success && parsed.data.kind === 'ssh' ? parsed.data : null
 }
@@ -222,6 +237,8 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
   const reading = useBackendLocation((s) => s.reading)
   const [switching, setSwitching] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [saveFailed, setSaveFailed] = useState(false)
   // The server row shows once the user picks a server, or while one is chosen.
   const [askingHost, setAskingHost] = useState(false)
   const [typedHost, setTypedHost] = useState(state.chosen.kind === 'ssh' ? state.chosen.host : '')
@@ -239,6 +256,13 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
     await apply(location)
   }
   const choose = async (value: string) => {
+    if (value.startsWith(SAVED_PREFIX)) {
+      const server = (state.servers ?? []).find((saved) => saved.host === value.slice(SAVED_PREFIX.length))
+      if (!server) return
+      setAskingHost(false)
+      await switchTo({ kind: 'ssh', host: server.host, allowSharedStorage: server.allowSharedStorage })
+      return
+    }
     if (value === SSH) {
       setAskingHost(true)
       return
@@ -250,7 +274,37 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
     }
     await switchTo(value.startsWith(WSL_PREFIX) ? { kind: 'wsl', distro: value.slice(WSL_PREFIX.length) } : { kind: 'local' })
   }
-  const server = sshLocation(typedHost)
+  // A saved server typed again keeps the consent it was saved with.
+  const typed = sshLocation(typedHost)
+  const server = typed && (state.servers ?? []).some((saved) => saved.host === typed.host && saved.allowSharedStorage === true) ? { ...typed, allowSharedStorage: true } : typed
+  const chosenServer = state.chosen.kind === 'ssh' ? state.chosen : null
+  // Accepting shared storage is part of the location: main saves it and restarts the app like any
+  // other switch, and the next connection is let through.
+  const setSharedStorage = async (allow: boolean) => {
+    if (!chosenServer || switching) return
+    if (allow && !await askConfirm({ message: t('BackendLocation.confirmSharedStorage', { host: chosenServer.host }), confirm: t('BackendLocation.confirmSharedStorageAction') })) return
+    await apply({ ...chosenServer, allowSharedStorage: allow })
+  }
+  // Offered once a server reports shared storage, so others are not asked about it up front.
+  const showsSharedStorage = chosenServer !== null && (chosenServer.allowSharedStorage === true || state.problem?.kind === 'ssh-shared-storage')
+  const savedServer = chosenServer !== null && (state.servers ?? []).some((server) => server.host === chosenServer.host)
+  // Saving only writes the picker's list; the backend this app talks to does not move.
+  const setServerSaved = async (saved: boolean) => {
+    if (!chosenServer || saving) return
+    setSaving(true)
+    setSaveFailed(false)
+    try {
+      const servers = await saveBackendServer({ host: chosenServer.host, allowSharedStorage: chosenServer.allowSharedStorage === true, saved })
+      if (!servers) {
+        setSaveFailed(true)
+        return
+      }
+      const current = useBackendLocation.getState().state
+      if (current) useBackendLocation.setState({ state: { ...current, servers } })
+    } finally {
+      setSaving(false)
+    }
+  }
 
   const chosen = state.chosen.kind === 'local' ? null : state.chosen
   const fellBack = chosen !== null && chosen.kind !== 'remote' && state.running === 'local'
@@ -258,7 +312,7 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
   const remoteDown = state.chosen.kind === 'remote' && state.problem !== null
   const problem = state.problem && chosen !== null ? problemContent(state.problem, chosen) : null
   const showsWsl = state.wsl && state.chosen.kind !== 'ssh' && state.chosen.kind !== 'remote'
-  const showsHost = askingHost || state.chosen.kind === 'ssh'
+  const showsHost = askingHost || chosenServer !== null
   const recheck = (
     <button type="button" className="button" disabled={reading} onClick={() => void readBackendLocation()}>
       {reading ? t('BackendLocation.rechecking') : t('BackendLocation.recheck')}
@@ -316,6 +370,34 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
           )}
         />
       )}
+      {chosenServer && (
+        <SettingsRow
+          label={t('BackendLocation.saveServer')}
+          description={t('BackendLocation.saveServerDescription')}
+          control={(labelId) => (
+            <Toggle
+              labelId={labelId}
+              checked={savedServer}
+              disabled={switching || saving}
+              onChange={(checked) => void setServerSaved(checked)}
+            />
+          )}
+        />
+      )}
+      {chosenServer && showsSharedStorage && (
+        <SettingsRow
+          label={t('BackendLocation.allowSharedStorage')}
+          description={tr('BackendLocation.allowSharedStorageDescription', { host: <code>{chosenServer.host}</code> })}
+          control={(labelId) => (
+            <Toggle
+              labelId={labelId}
+              checked={chosenServer.allowSharedStorage === true}
+              disabled={switching}
+              onChange={(checked) => void setSharedStorage(checked)}
+            />
+          )}
+        />
+      )}
       {showsWsl && state.distros === null && <div className="backend-location-block"><p>{t('BackendLocation.unlisted')}</p><div>{recheck}</div></div>}
       {showsWsl && state.distros?.length === 0 && (
         <div className="backend-location-block">
@@ -333,6 +415,11 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
         <div className="backend-location-block backend-location-problem" role="alert">
           <p className="backend-location-problem-title"><WarningIcon />{problem.title}</p>
           {problem.body}<SupportActions error={problem.title} />
+          {problem.acceptSharedStorage && chosenServer && (
+            <div>
+              <button type="button" className="button" disabled={switching} onClick={() => void setSharedStorage(true)}>{t('BackendLocation.acceptSharedStorage')}</button>
+            </div>
+          )}
           {problem.retry && (
             <div>
               <button type="button" className="button" disabled={switching} onClick={() => void apply(state.chosen)}>{t('BackendLocation.restart')}</button>
@@ -343,6 +430,11 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
       {(switching || failed) && (
         <p className="backend-location-block" role="status" data-failed={failed || undefined}>
           {failed ? t('BackendLocation.switchFailed') : t('BackendLocation.restarting')}{failed && <SupportActions error={t('BackendLocation.switchFailed')} />}
+        </p>
+      )}
+      {saveFailed && (
+        <p className="backend-location-block" role="status" data-failed="true">
+          {t('BackendLocation.saveServerFailed')}
         </p>
       )}
       <p className="backend-location-block">{state.chosen.kind === 'ssh' ? t('BackendLocation.notYetSsh') : state.chosen.kind === 'remote' ? t('BackendLocation.notYetRemote') : t('BackendLocation.notYet')}</p>

@@ -66,5 +66,13 @@
     "descriptionEn": "Sync GitLab issues, including self-hosted instances.",
     "repository": "flyhero/antumi-plugins",
     "tagPrefix": "gitlab-v"
+  },
+  {
+    "id": "antumi.cnb",
+    "name": "CNB",
+    "description": "同步腾讯 CNB 的 Issue，支持自建站点。",
+    "descriptionEn": "Sync Tencent CNB issues, including self-hosted sites.",
+    "repository": "flyhero/antumi-plugins",
+    "tagPrefix": "cnb-v"
   }
 ]

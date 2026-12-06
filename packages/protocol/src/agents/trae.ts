@@ -18,7 +18,7 @@ export const trae: AgentDescriptor = {
       signIn: 'Run traecli login in a terminal',
       outdated: { status: 'Requires TRAE CLI 2.0', hint: ', version 0.217.0 or later; TRAE CLI 1.0 does not speak ACP' }
     },
-    usageWhere: 'Check in your TRAE account',
+    usageWhere: 'Check each account in Settings → Accounts',
     accountSites: [{ id: 'cn', label: 'China (trae.cn)' }, { id: 'intl', label: 'International (trae.ai)' }]
   } },
   label: 'TRAE CLI',
@@ -38,12 +38,12 @@ export const trae: AgentDescriptor = {
   discussionMode: 'plan',
   readOnlyMode: 'plan',
   unattendedModes: ['auto'],
-  capabilities: { readOnly: false, unattended: true, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: true },
+  capabilities: { readOnly: false, unattended: true, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: true, turnMetrics: { tps: true } },
   environment: {
     role: '聊天界面以 `traecli acp serve` 运行它，需要 TRAE CLI 2.0。',
     install: 'macOS / Linux：sh -c "$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)"  ·  Windows（PowerShell）：irm https://trae.cn/trae-cli/install_v2.ps1 | iex',
     signIn: '在终端里运行 traecli login',
     outdated: { status: '需要 TRAE CLI 2.0', hint: '，并使用 0.217.0 以上版本；TRAE CLI 1.0 不支持 ACP' }
   },
-  usageWhere: '在 TRAE 账号里查看'
+  usageWhere: '在 设置 → 账号 里查看各账号的额度'
 }

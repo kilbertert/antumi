@@ -8,7 +8,7 @@ export type AgentModeText = { label: string; description: string }
 // the agent's rules here rather than re-encoding them, and a new agent is one more descriptor.
 export type AgentDescriptor = {
   label: string
-  translations?: { en: Partial<Pick<AgentDescriptor, 'modes' | 'backendNames' | 'environment' | 'usageWhere' | 'nativePlanRun' | 'accountKeys' | 'accountSites'>> }
+  translations?: { en: Partial<Pick<AgentDescriptor, 'label' | 'modes' | 'backendNames' | 'environment' | 'usageWhere' | 'nativePlanRun' | 'accountKeys' | 'accountSites'>> }
   // The command the user runs themselves, to sign in or refresh its credentials.
   cli: string
   // Where native credentials come from; separate from Antumi-managed model providers.
@@ -30,8 +30,10 @@ export type AgentDescriptor = {
   // Modes available when running on a model provider, where they differ from backendModes/startModes.
   providerModes?: readonly ChatPermissionMode[]
   defaultStartMode: ChatPermissionMode
-  // What it runs in as a member of a group chat: it reads the projects and answers in words, and
-  // changes nothing. A conversation opened to look into an inbox issue starts in it too.
+  // Its read-only mode: it reads the projects and answers in words, and changes nothing. A
+  // conversation opened to look into an inbox issue starts in it. A group chat member's mode is
+  // picked with it and starts here only where the agent has neither bypass nor a careful unattended
+  // mode; members keep read-only by their prompt whatever the mode.
   discussionMode: ChatPermissionMode
   // What it works in as a squad's leader or read-only member: its folders stay read-only whatever
   // the mode, so not a planning mode, in which it would propose a plan rather than do the work.
@@ -47,6 +49,9 @@ export type AgentDescriptor = {
     squadPlanning?: boolean
     // Runs with nobody there: schedules and routines.
     unattended: boolean
+    // Its readings have metered windows an 'auto' routine can compare it by. Unset: a usage source
+    // it has is for showing its account (a wallet, say), never for picking it by quota.
+    usageRanking?: boolean
     // Can run with nothing asked and nothing sandboxed, where the user allows it.
     bypass: boolean
     // Offers auto where its catalog says the model takes it.
@@ -74,6 +79,8 @@ export type AgentDescriptor = {
     // too late is refused or runs at once, where whoever waits on the turn can see it. Unset: it
     // takes none into a turn, or may run one later with nothing said, after the work was handed back.
     managedSteer?: boolean
+    // Streaming metrics a turn can report for its model requests. Unset: the protocol exposes none.
+    turnMetrics?: { ttfb?: boolean; tps?: boolean }
   }
   // Sites its sign-in can be done at (TRAE's China and international ones), the first the default: an
   // account added with one of these ids signs in there. Without it, the agent has one site.
@@ -87,6 +94,8 @@ export type AgentDescriptor = {
   accountCredits?: { checkinEditions: readonly string[] }
   // What its conversations make with the account they run as, spending that account's credits: tools only its own conversations get.
   accountMedia?: readonly ('image' | 'video')[]
+  // Needs Antumi's MCP step-progress tool because its headless protocol leaves out its own checklist tool.
+  mcpStepChecklist?: true
   // Has plugin marketplaces of its own, browsed and installed from in Settings → Accounts.
   accountPlugins?: true
   // Its file tools reach only the primary project: it gets at the others, a task's reference

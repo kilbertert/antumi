@@ -57,10 +57,25 @@ describe('Agent presentation', () => {
     expect(agentModeText('antigravity', 'auto', 'en')?.label).toBe('Automatic')
     expect(agentModeText('antigravity', 'plan', 'en')?.label).toBe('Plan')
     expect(agentModeText('antigravity', 'bypass', 'en')?.label).toBe('Allow everything')
+    for (const [agent, zhLabel, enLabel] of [
+      ['qoder', 'Qoder（国际版）', 'Qoder (Global)'],
+      ['qodercn', 'Qoder CN（国内版）', 'Qoder CN'],
+      ['kiro', 'Kiro CLI', 'Kiro CLI']
+    ] as const) {
+      const zh = agentDescriptor(agent, 'zh-CN')
+      const en = agentDescriptor(agent, 'en')
+      expect(zh.label).toBe(zhLabel)
+      expect(en.label).toBe(enLabel)
+      expect(en.label).not.toMatch(/\p{Script=Han}/u)
+      expect(en.environment.role).not.toMatch(/\p{Script=Han}/u)
+      expect(en.environment.install).not.toMatch(/\p{Script=Han}/u)
+      expect(en.environment.signIn).not.toMatch(/\p{Script=Han}/u)
+      expect(en.usageWhere).not.toMatch(/\p{Script=Han}/u)
+    }
   })
 
   it('provides localized outdated copy for every agent that checks version or protocol compatibility', () => {
-    for (const agent of ['opencode', 'kimi', 'cursor', 'pi', 'gemini', 'omp', 'trae', 'hermes', 'antigravity'] as const) {
+    for (const agent of ['opencode', 'kimi', 'cursor', 'pi', 'gemini', 'omp', 'trae', 'hermes', 'antigravity', 'kiro'] as const) {
       const zh = agentDescriptor(agent, 'zh-CN').environment.outdated
       const en = agentDescriptor(agent, 'en').environment.outdated
       expect(zh?.status).toBeTruthy()

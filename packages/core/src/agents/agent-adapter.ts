@@ -40,6 +40,8 @@ export type AgentLaunch = {
   userBrowser?: boolean
   // Whether Antumi's tools for the user's to-dos come along, and the note on when to use them; unset is on.
   todos?: boolean
+  // Whether Antumi's own step-progress tool is offered where the agent's headless CLI lacks one; unset is on.
+  stepProgress?: boolean
   // The user's Obsidian vault: its own folder, never a project, so never fenced or given a
   // worktree. write is already false where the stage may not edit.
   knowledgeBase?: KnowledgeBase
@@ -87,12 +89,16 @@ export type AccountSupport = {
   // Readies the folder for a start, sharing with the user's own what is not tied to the sign-in.
   prepare(home: string, account?: { edition: string | null; sessions: () => readonly string[] }): Promise<void>
   identity(home: string | undefined): Promise<{ email: string | null }>
+  // One snapshot for a sign-in whose own file keeps an id that outlives a rename.
+  // The id stays in core memory. A null sign-in means the check could not tell.
+  checkIdentity?(home: string | undefined): Promise<{ email: string | null; identity: string | null; signedIn: boolean | null }>
   // Its CLI's arguments to sign in, and out, in the folder its env names.
   login: readonly string[]
   logout: readonly string[]
   // Where the agent has several sites to sign in at (its descriptor's accountSites): the variables
-  // that sign in at that one, beside env(home). For sign-in only.
-  site?(site: string): Record<string, string>
+  // that sign in at that one, beside env(home), and those to clear first so one site never inherits
+  // another's. For sign-in only.
+  site?(site: string): { env: Record<string, string>; unsetEnv: string[] }
   // Managed runtimes may authenticate over their protocol instead of a CLI subcommand.
   authCommand?(action: 'login' | 'logout', home?: string): Promise<AccountAuthCommand>
   // Synchronizes credentials after a login terminal exits successfully.
@@ -213,6 +219,11 @@ export interface AgentAdapter {
   // A model provider's models under the ids it takes them by, for an agent that can run on one
   // (its descriptor's capabilities.modelProviders); its command then takes AgentLaunch.provider.
   providerModels?(provider: Pick<ProviderLaunch, 'providerId' | 'models' | 'defaultModel'>): ChatModel[]
+  // For an agent that sets each model's reasoning levels itself on a model provider (ZCode's own
+  // per-model levels), not as the provider lists them: the levels it reports for a provider's model
+  // are the ones offered, and this reads them without a chat. Anything it writes goes in the
+  // stage's private folder (stage-launch.ts), which core removes once it returns.
+  providerCatalog?(stage: AgentStage, provider: ProviderLaunch, cwd: string): Promise<ChatCatalog | null>
   // Resolves an equivalent model id (such as an earlier [1M] spelling) to one of providerModels'.
   matchProviderModel?(model: string, offered: readonly ChatModel[]): ChatModel | undefined
   // The sessions it kept of its runs outside Antumi, which an imported conversation resumes.

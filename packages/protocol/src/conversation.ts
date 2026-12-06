@@ -136,6 +136,10 @@ export const Conversation = z.object({
 })
 export type Conversation= z.infer<typeof Conversation>
 
+export function hasReadOnlyFence(conversation: Pick<Conversation, 'workspaceReadOnly' | 'readOnlyByInstruction'>): boolean {
+  return Boolean(conversation.workspaceReadOnly) && !conversation.readOnlyByInstruction
+}
+
 // A fresh conversation's settings, without any session, history or task ownership.
 export const ConversationConfiguration = Conversation.pick({ agent: true, projectPaths: true, modelProvider: true }).extend({
   profileId: z.string().uuid().nullable().optional(),

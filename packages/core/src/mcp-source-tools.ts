@@ -84,7 +84,7 @@ export function sourceToolsOverCore(withCore: WithCore, conversationId: string, 
     {
       spec: {
         name: SOURCE_TASK_CREATE_TOOL,
-        description: '为这个事项提交执行方案。自动分析进行中且用户允许新建任务时，Antumi 会创建并启动任务并推进交付。自动建任务关闭时，分析确认可修复的 Bug 可以提交方案，等待用户在会话内确认。用户已接手后，按用户明确要求提交方案。一个事项只能建一个任务，PR 类事项不能建。' +
+        description: '为这个事项提交建任务方案。自动分析进行中且用户允许新建任务时，Antumi 会创建并启动任务并推进交付。自动建任务关闭时，分析确认可修复的 Bug 可以提交方案，等待用户在会话内确认。用户已接手后，按用户明确要求提交方案。一个事项只能建一个任务。PR 或用户要求在会话内直接处理时，不要调用。' +
           `先用 ${SOURCE_TASK_READ_TOOLS[0]} 选项目和执行 Agent，用 ${SOURCE_TASK_READ_TOOLS[1]} 选模型和推理强度；不填模型等表示用该 Agent 的默认值。权限按用户的无人值守设置，不能在这里指定。被退回时按错误修正后再调用。`,
         inputSchema: {
           ...Object.fromEntries(Object.entries(z.toJSONSchema(SourceTaskProposal)).filter(([key]) => key !== '$schema')),

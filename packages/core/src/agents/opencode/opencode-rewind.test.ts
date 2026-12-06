@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { opencodeApi } from './opencode-cli'
 import { opencodeRewind, placeMessage } from './opencode-rewind'
@@ -5,6 +6,7 @@ import { opencodeRewind, placeMessage } from './opencode-rewind'
 vi.mock('./opencode-cli', () => ({ opencodeApi: vi.fn() }))
 const api = vi.mocked(opencodeApi)
 const at = { providerSessionId: 'ses_1', cwd: '/work/repo' }
+const repo = path.resolve(at.cwd)
 const user = (id: string, text: string) => ({ id, time: { created: 0 }, type: 'user', text, files: [] })
 const page = (data: unknown[], next: string | null = 'more') => ({ data, cursor: { previous: null, next } })
 // As OpenCode 2.1.1 answered on a real session: patches left out.
@@ -62,7 +64,7 @@ describe('OpenCode taking its session back', () => {
   it('previews putting the files back from its diff through the latest turn, changing nothing', async () => {
     api.mockResolvedValueOnce(page([user('msg_01', 'first'), user('msg_04', 'second')]))
       .mockResolvedValueOnce({ data: [diff('a.txt', 3, 1), diff('src/b.ts', 2, 0)] })
-    expect(await opencodeRewind.preview(at, 'msg_01')).toEqual({ canRewind: true, files: ['/work/repo/a.txt', '/work/repo/src/b.ts'], insertions: 1, deletions: 5, error: null })
+    expect(await opencodeRewind.preview(at, 'msg_01')).toEqual({ canRewind: true, files: [path.join(repo, 'a.txt'), path.join(repo, 'src', 'b.ts')], insertions: 1, deletions: 5, error: null })
     expect(api.mock.calls[1]).toEqual(['GET', '/api/session/ses_1/diff?from=msg_01&to=msg_04', '/work/repo'])
     api.mockResolvedValueOnce(page([user('msg_01', 'first')])).mockResolvedValueOnce({ data: [] })
     expect(await opencodeRewind.preview(at, 'msg_01')).toMatchObject({ canRewind: true, files: [] })
@@ -72,7 +74,7 @@ describe('OpenCode taking its session back', () => {
 
   it('stages the revert, files too where asked, then commits it', async () => {
     api.mockResolvedValueOnce({ data: { messageID: 'msg_04', snapshot: 'abc', files: [diff('a.txt', 1, 3)] } }).mockResolvedValueOnce(null)
-    expect(await opencodeRewind.rewind(at, 'msg_04', true)).toEqual({ canRewind: true, files: ['/work/repo/a.txt'], insertions: 1, deletions: 3, error: null })
+    expect(await opencodeRewind.rewind(at, 'msg_04', true)).toEqual({ canRewind: true, files: [path.join(repo, 'a.txt')], insertions: 1, deletions: 3, error: null })
     expect(api.mock.calls).toEqual([
       ['POST', '/api/session/ses_1/revert/stage', '/work/repo', { messageID: 'msg_04', files: true }],
       ['POST', '/api/session/ses_1/revert/commit', '/work/repo']

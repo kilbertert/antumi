@@ -33,6 +33,19 @@ function start(options: Partial<ChatStageOptions> = {}) {
 }
 
 describe('DeepSeek Harness ACP', () => {
+  it('finishes an empty model probe without waiting for a session to open', () => {
+    const driver = new AcpDriver(dshDialect, 'catalog', { cwd: '/project', extraDirs: [], resume: null }, true)
+    for (const frame of driver.due()) driver.apply({ dir: 'out', at: 0, frame })
+    driver.apply({ dir: 'in', at: 1, frame: { id: 'dsh-init', result: initialized } })
+    const requests = driver.due()
+    expect(requests).toMatchObject([{ method: '_antumi/models' }])
+    for (const frame of requests) driver.apply({ dir: 'out', at: 2, frame })
+    expect(driver.catalogComplete()).toBe(false)
+    driver.apply({ dir: 'in', at: 3, frame: { id: 'dsh-models', result: { models: [] } } })
+    expect(driver.catalogComplete()).toBe(true)
+    expect(driver.due()).toEqual([])
+  })
+
   it('negotiates resume and preserves the original id when the response has none', () => {
     const { driver, receive, opening } = start({ resume: 'persisted' })
     expect(opening).toMatchObject([{ method: 'session/resume', params: { sessionId: 'persisted' } }])

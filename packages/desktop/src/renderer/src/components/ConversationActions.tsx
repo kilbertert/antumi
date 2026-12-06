@@ -8,7 +8,7 @@ import { offerDraft } from '../chat-drafts'
 import { saidText } from '../chat-state'
 import { confirmQuota } from './AgentQuota'
 import { ContextMenu, MenuItem, type MenuPoint } from './ContextMenu'
-import { ArchiveIcon, CopyIcon, HandoffIcon, PencilIcon, PinIcon, SplitIcon, SquadIcon, StopIcon, TrashIcon } from './icons'
+import { ArchiveIcon, ArrowUpIcon, CopyIcon, HandoffIcon, PencilIcon, PinIcon, SplitIcon, SquadIcon, StopIcon, TrashIcon } from './icons'
 import { EMPTY_DRAFT, saveComposerDraft } from '../composer-drafts'
 import { keepInitialMessage, sendInitialMessage } from '../initial-messages'
 import { PRIMARY_KEY_LABEL } from '../shortcut-keys'
@@ -219,7 +219,7 @@ export async function deleteConversation(conversation: Conversation): Promise<bo
 }
 
 // The row's right-click menu: the header's actions, and the one place a conversation is deleted.
-export function ConversationContextMenu({ conversation, at, onClose, onRename, onHandoff, split = null }: {
+export function ConversationContextMenu({ conversation, at, onClose, onRename, onHandoff, split = null, onOpenSource = null }: {
   conversation: Conversation
   at: MenuPoint
   onClose: () => void
@@ -227,6 +227,8 @@ export function ConversationContextMenu({ conversation, at, onClose, onRename, o
   onHandoff: () => void
   // Where it can open beside the conversation in front: on the right, or in the other column.
   split?: 'right' | 'other' | null
+  // Opens what it was delegated, forked or drafted from, while that is still there.
+  onOpenSource?: (() => void) | null
 }) {
   const pick = (action: () => void) => () => {
     onClose()
@@ -236,7 +238,9 @@ export function ConversationContextMenu({ conversation, at, onClose, onRename, o
   const other = otherInstalledAgent(conversation.agent, useInstalledAgents())
   const pinnable = useConversationPinSupported() && !conversation.taskId
   const pinned = conversation.pinnedAt != null
-  const archivable = useConversationArchiveSupported() && !conversation.taskId && !conversation.discussionId
+  // A delegated agent's conversation goes with its caller's: it is neither put away nor handed off alone.
+  const member = Boolean(conversation.parentConversationId)
+  const archivable = useConversationArchiveSupported() && !conversation.taskId && !conversation.discussionId && !member
   const archived = conversation.archivedAt != null
   const busy = conversation.chat?.turn === 'running' || conversation.chat?.turn === 'awaiting'
   const profilesSupported = useCore((state) => state.rpc?.features.includes('agent-profiles') ?? false)
@@ -244,10 +248,11 @@ export function ConversationContextMenu({ conversation, at, onClose, onRename, o
   const pinnedAgents = usePreferences((state) => state.pinnedAgentIds)
   const profileArchived = useCore((state) => savedProfile ? state.agentProfiles[savedProfile]?.archivedAt !== null : true)
   const reusable = useReuseConversationSupported() && canReuseConversation(conversation)
-  const handoff = other && !archived
+  const handoff = other && !archived && !member
   return (
     <ContextMenu at={at} label={t('ConversationActions.actionsForConversation', { value1: conversation.title })} onClose={onClose}>
       {split && <MenuItem label={split === 'right' ? t('ConversationActions.openInRightSplitPane') : t('ConversationActions.openInOtherPane')} icon={<SplitIcon />} hint={t('ConversationActions.click', { PRIMARY_KEY_LABEL: PRIMARY_KEY_LABEL })} onSelect={pick(() => openBeside(conversation.id))} />}
+      {onOpenSource && <MenuItem label={t('ConversationList.openSource')} icon={<ArrowUpIcon />} onSelect={pick(onOpenSource)} />}
       {pinnable && !archived && <MenuItem label={pinned ? t('ConversationActions.unpin') : t('ConversationActions.pin')} icon={<PinIcon />} onSelect={pick(() => void pinConversation(conversation.id, !pinned))} />}
       <MenuItem label={t('ConversationActions.rename')} icon={<PencilIcon />} onSelect={pick(onRename)} />
       {/* A chat with an agent the user saved leads to that agent; saving it again would only copy it

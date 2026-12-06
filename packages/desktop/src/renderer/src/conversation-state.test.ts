@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation } from '@antumi/protocol'
-import { conversationGlyph, conversationState, timeAgo } from './conversation-state'
+import { conversationGlyph, conversationState, shortTimeAgo, timeAgo } from './conversation-state'
 
 const base: Conversation = {
   id: '11111111-1111-4111-8111-111111111111', title: 't', titleLocked: false, agent: 'claude', workspacePath: '/w',
@@ -74,5 +74,15 @@ describe('timeAgo', () => {
     expect(timeAgo(now - 3 * 3_600_000, now)).toBe('3 小时前')
     expect(timeAgo(now - 2 * 86_400_000, now)).toBe('2 天前')
     expect(timeAgo(new Date(2026, 8, 1).getTime(), now)).toBe('9月1日')
+  })
+})
+
+describe('shortTimeAgo', () => {
+  it('gives the sidebar a number and a unit, in days however long ago', () => {
+    const now = new Date(2026, 8, 29, 12, 0).getTime()
+    expect(shortTimeAgo(now - 20_000, now)).toBe('刚刚')
+    expect(shortTimeAgo(now - 5 * 60_000, now)).toBe('5m')
+    expect(shortTimeAgo(now - 3 * 3_600_000, now)).toBe('3h')
+    expect(shortTimeAgo(now - 40 * 86_400_000, now)).toBe('40d')
   })
 })

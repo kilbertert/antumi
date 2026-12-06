@@ -2,8 +2,13 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { checkoutKey, checkoutKeys } from './git-repository'
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const { withoutTempAncestorGit } = await import('./git-fixtures')
+  return withoutTempAncestorGit(await importOriginal<typeof import('node:fs/promises')>())
+})
 
 const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 const gitTop = (dir: string) => { try { return realpathSync(git(dir, 'rev-parse', '--show-toplevel')) } catch { return null } }

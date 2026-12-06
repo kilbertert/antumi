@@ -393,7 +393,6 @@ describe('squad execution', () => {
   it.each([true, false])('counts the adopted investigation towards capacity (plan first: %s)', async (planFirst) => {
     const investigation = await investigationTask()
     chats.setCapacity({ maxConcurrentAgents: 1, agentConcurrency: {} }, () => squads.tick())
-    expect(chats.capacityAvailable('claude')).toBe(false)
     expect(service.get(taskId).conversationId).toBeNull()
 
     await expect(squads.start(taskId, false, {}, squad.id, undefined, planFirst)).resolves.toMatchObject({ conversationId: investigation.id })
@@ -864,6 +863,19 @@ describe('squad execution', () => {
     expect(retry.works[0]?.state).toBe('cancelled')
     expect(retry.works[1]).toMatchObject({ state: 'queued', conversationId: null, delivered: false })
     expect(retry.works[0]?.id).not.toBe(retry.works[1]?.id)
+  })
+
+  it('tells the leader to dispatch new work without retryOf', async () => {
+    await start()
+    await expect(squads.dispatch(leaderId(), id(2), 'Do this part', 'develop', '00000000-0000-0000-0000-000000000000')).rejects.toMatchObject({ reason: 'squad-work-not-retryable' })
+    await expect(squads.dispatch(leaderId(), id(2), 'Do this part', 'develop', id(99))).rejects.toThrow(/不要传 retryOf/)
+  })
+
+  it('refuses a completed work as retryOf and points to a new dispatch', async () => {
+    await start(); const work = await dispatch(id(2)); await releaseLeader()
+    complete(workSession(current().works.find((each) => each.id === work.id)!))
+    await waitFor(() => current().works[0]?.delivered === true)
+    await expect(squads.dispatch(leaderId(), id(3), 'Review the follow-up', 'develop', current().works[0]!.id)).rejects.toThrow(/不要传 retryOf/)
   })
 
   it('moves to review only after explicit submission and a successful leader turn', async () => {

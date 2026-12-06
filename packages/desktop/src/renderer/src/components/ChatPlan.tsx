@@ -17,7 +17,7 @@ import { ContextMenu, type MenuPoint } from './ContextMenu'
 import { CheckIcon, ChevronDownIcon, CopyIcon, DownloadIcon } from './icons'
 import { createSchedule } from '../schedules'
 import { modeLabel } from './ChatOptionsBar'
-import { agentDescriptor, type AgentKind } from '@antumi/protocol'
+import { agentDescriptor, hasReadOnlyFence, type AgentKind } from '@antumi/protocol'
 
 // Approving later, once the quota is back: an empty scheduled message approves the plan waiting.
 function SchedulePlanButton({ conversationId }: { conversationId: string }) {
@@ -161,7 +161,11 @@ export function ChatPlanCard({ conversationId, item, modes }: { conversationId: 
   // Not in a routine's chat, whose follow-ups nobody is told of (ChatComposer).
   const routine = useCore((s) => Boolean(s.conversations[conversationId]?.routineId || s.conversations[conversationId]?.helperOf))
   const agent = useCore((s) => s.conversations[conversationId]?.agent ?? 'claude')
-  const schedulable = useSchedulesSupported() && agentDescriptor(agent).capabilities.unattended && !savePlan && !routine
+  const fenced = useCore((s) => {
+    const conversation = s.conversations[conversationId]
+    return conversation ? hasReadOnlyFence(conversation) : false
+  })
+  const schedulable = useSchedulesSupported() && agentDescriptor(agent).capabilities.unattended && !fenced && !savePlan && !routine
   const runModes = RUN_MODES.filter((mode) => (item.runModes ?? modes).includes(mode))
   const picked = usePreferences((s) => s.planRunMode)
   const runMode: RunMode = runModes.includes(picked) ? picked : runModes.includes('auto') ? 'auto' : runModes[0] ?? 'ask'

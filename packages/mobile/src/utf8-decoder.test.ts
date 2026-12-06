@@ -16,4 +16,11 @@ describe('Utf8Decoder', () => {
     }
     expect(new Utf8Decoder().decode(Uint8Array.from([0x61, 0xff, 0x62]))).toBe('a�b')
   })
+  it('strips a leading byte-order mark like TextDecoder does', () => {
+    const bytes = Uint8Array.from([0xef, 0xbb, 0xbf, 0x68, 0x69])
+    const expected = new TextDecoder('utf-8').decode(bytes)
+
+    expect(new Utf8Decoder('utf-8').decode(bytes)).toBe(expected)
+    expect(new Utf8Decoder('utf-8', { fatal: true }).decode(bytes)).toBe('hi')
+  })
 })

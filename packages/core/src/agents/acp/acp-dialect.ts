@@ -1,4 +1,4 @@
-import { CHAT_PERMISSION_MODES, type ChatPermissionMode, type ChatTodo } from '@antumi/protocol'
+import { CHAT_PERMISSION_MODES, type ChatContextUse, type ChatPermissionMode, type ChatTodo } from '@antumi/protocol'
 import type { AcpModel } from './acp-schema'
 import type { ChatStageOptions } from '../../chat-driver'
 import type { AgentMcpServer } from '../../agent-command'
@@ -6,7 +6,7 @@ import type { AgentMcpServer } from '../../agent-command'
 export const ACP_LITERAL_PROMPT = 'antumi/literalPrompt'
 
 export interface AcpTodos {
-  readonly method: string
+  readonly method?: string
   tool(update: unknown): ChatTodo[] | null
   update(params: unknown): ChatTodo[] | null
 }
@@ -32,6 +32,15 @@ export interface AcpDialect {
   readonly idPrefix: string
   // Prefer resume when advertised, avoiding the full replay of session/load.
   readonly preferResume?: boolean
+  // Extra _meta sent on session/load and session/resume (e.g. Kiro V3's strict existing-session check).
+  readonly loadMeta?: Record<string, unknown>
+  // On session/load, the model catalog arrives in a follow-up config_option_update rather than the
+  // load response itself; hold saved model/effort preferences (and readiness) until it arrives.
+  readonly asyncLoadModels?: boolean
+  // Send additionalDirectories on session open even when initialize omits the capability flag.
+  readonly additionalDirectories?: boolean
+  // Context usage reported on session_info_update where an agent does not emit standard usage_update.
+  contextUsage?(update: unknown): ChatContextUse | null
   // Backend-specific restore failures that require a handoff.
   isSessionLostError?(message: string): boolean
   // A failed turn's error that says the account's usage limit stopped it, as the agent words it:
@@ -48,6 +57,11 @@ export interface AcpDialect {
   // When an agent has no native readOnly mode, lock read-only stages to this mode (typically
   // 'ask') and automatically deny file-write permission requests in Antumi instead.
   readonly readOnlyMode?: ChatPermissionMode
+  // Additional read-only permission guard beyond AcpDriver's standard file-write check: returns
+  // a denial detail (and optional title) when a read-only stage must automatically refuse a
+  // permission request (for example Kiro V3's host-resolved _meta.kiro.consent fs_write / shell
+  // requests or non-read-only execute commands).
+  readOnlyRefusal?(params: unknown, context: { name: string; kind?: string; command: string | null }): { detail: string; title?: string } | null
   // Bypass is controlled by a process launch flag rather than session/set_config_option, so
   // entering or leaving bypass requires restarting the process (and resuming the session).
   readonly processBypass?: boolean
@@ -63,6 +77,9 @@ export interface AcpDialect {
   formApproval?(params: unknown): { tool: string; title: string; detail: string | null; field: string; allow: string; allowForSession?: string; deny: string } | null
   // Its question forms say nothing of their own ("Fill in the form"): each field's title is its question.
   readonly formFieldTitles?: boolean
+  // Its question forms carry a generic message ("Answer Questions") and put each question in the field's
+  // description, with its title as the short header.
+  readonly formFieldDescriptions?: boolean
   // The suffix of a form field that takes a question's custom answer.
   readonly formOtherSuffix?: string
   // The words for a failed prompt, from the detail its error carries (data.message or data.details).
@@ -95,12 +112,16 @@ export interface AcpDialect {
   readonly models?: { method: string; parse(result: unknown): AcpModel[] | null }
   // The tool a call runs, where its input or the name it gives (an extension) says more than its
   // kind: null leaves it to the kind.
-  toolName?(rawInput: unknown, name: string | undefined, title?: string, toolCallId?: string): string | null
-  // The input worth showing, where the agent wraps a call's arguments.
-  toolInput?(rawInput: unknown, context: { kind?: string; title?: string; locations?: { path: string; line?: number }[] }): unknown
+  toolName?(rawInput: unknown, name: string | undefined, title?: string, toolCallId?: string, context?: { previous?: string; kind?: string }): string | null
+  // The input worth showing, where the agent wraps a call's arguments. context.name is the wire name.
+  toolInput?(rawInput: unknown, context: { name?: string; kind?: string; title?: string; locations?: { path: string; line?: number }[] }): unknown
+  // Title, description and output use the resolved Antumi name; rawName is the wire name.
+  toolTitle?(rawInput: unknown, context: { name: string; rawName?: string; kind?: string; title?: string; previousTitle?: string; locations?: { path: string; line?: number }[] }): string | null
+  toolDescription?(rawInput: unknown, context: { name: string; rawName?: string; kind?: string; title?: string }): string | null
+  normalizePath?(filePath: string): string
   // What a finished call printed and how it exited, where the agent reports them in rawOutput
   // fields of its own rather than as content; undefined leaves the output to the content.
-  toolOutput?(rawOutput: unknown): { text: string; exitCode: number | null } | undefined
+  toolOutput?(rawOutput: unknown, context?: { name: string }): { text: string; exitCode: number | null } | undefined
   // A checklist carried by tools and an extension rather than ACP's standard plan update.
   createTodos?(): AcpTodos
   // Some agents carry questions and plan reviews over the standard permission request.
@@ -134,6 +155,8 @@ export interface AcpDialect {
   readonly rewind?: { method: string; params(sessionId: string, userMessageId: string, files: boolean): Record<string, unknown>; outcome(result: unknown): string | null }
   // A transport error the agent wrote as the end of its reply: the reply without it, and what to say.
   providerError?(text: string): { rest: string; summary: string; detail: string } | null
+  // Token usage of the final model request alone when a turn ran multiple model requests.
+  lastRequestTokens?(result: unknown): { outputTokens: number; thoughtTokens: number | null } | null
 }
 
 // The mode a process of a dialect with modeCommand starts in: a fenced stage's own whatever was

@@ -50,6 +50,7 @@ import {
   type ScheduledRun,
   type Discussion,
   type DiscussionFormat,
+  type DiscussionPreset,
   type Squad,
   type SquadRun,
   type SquadPlanRef,
@@ -59,6 +60,8 @@ import {
 import { findPluginPage, type PluginPageRef } from './plugin-pages'
 import { forgetPluginPageFiles } from './plugin-page-files'
 import { receiveChatDelta, receiveChatItems } from './chat-state'
+import { forgetDiffCommentDrafts } from './diff-comment-drafts'
+import { EMPTY_DISCUSSION_DRAFT, saveDiscussionComposerDraft } from './discussion-composer-drafts'
 import { forgetDiscussionPosts, receiveDiscussionPosts } from './discussions'
 import { fileScopeKey, forgetFileTabs, type FileScope } from './file-tabs'
 import { usePreferences } from './preferences'
@@ -70,6 +73,7 @@ import type { BrowserStatus } from '@antumi/protocol'
 import { focusBrowserConversation, focusBrowserTab, receiveBrowserTabs } from './browser-state'
 import type { InspectorTab } from './components/Inspector'
 import type { ChatEdit, InspectorFile } from './inspector-file'
+import type { TodoLocateTarget } from './todo-chat-locate'
 import { resolveCoreEndpoint } from './core-endpoint'
 import { connectionFailure } from './connection-failure'
 import { agentLabel, reasonText } from './labels'
@@ -117,6 +121,9 @@ export type CoreState = {
   coreProblem: string | null
   rpc: RpcConnection | null
   quotaAlert: QuotaAlert | null
+  // New API provider quota alerts not yet seen in-app, one per provider and window, newest last
+  // (agent quota stays visible in UsageBar). Core tells of each change once, so none may be dropped.
+  providerQuotaAlerts: QuotaAlert[]
   workFailure: WorkFailureNotice | null
   // The latest automatic run core stopped because its issue changed, or whose question on the
   // issue went unanswered, to tell the user of.
@@ -143,7 +150,7 @@ export type CoreState = {
   // Why core's latest listing of an agent's memory failed, for where it is shown to say and to ask
   // again; gone once one is asked for.
   agentMemoryProblems: Record<string, string>
-  agentProfilesTab: 'profiles' | 'squads'
+  agentProfilesTab: 'profiles' | 'squads' | 'discussions'
   draftProfileId: string | null
   squads: Record<string, Squad>
   squadRuns: Record<string, SquadRun>
@@ -152,6 +159,7 @@ export type CoreState = {
   squadLaunch: boolean
   squadPlan: SquadPlanRef | null
   discussions: Record<string, Discussion>
+  discussionPresets: DiscussionPreset[]
   selectedDiscussionId: string | null
   // The plugin page the plugin section shows.
   pluginPage: PluginPageRef | null
@@ -159,6 +167,10 @@ export type CoreState = {
   plugins: PluginInfo[] | null
   // The group a new group chat copies, if any: a new object each time, so the page starts over.
   discussionDraftFrom: { discussion: Discussion } | null
+  // The saved preset a new group chat starts from, if any: a new object each time, so the page starts over.
+  discussionDraftPreset: { key: string; preset: DiscussionPreset } | null
+  // The existing group chat currently open in the Save as Config modal; null when closed.
+  saveDiscussionPresetTarget: Discussion | null
   // The projects the new-conversation page was last asked to start with; a new object each time, so
   // asking again applies again.
   conversationDraftProjects: { paths: readonly string[] } | null
@@ -185,6 +197,8 @@ export type CoreState = {
   inspectorFile: InspectorFile | null
   // A turn's edit a chat should bring into view; seq tells a repeat of the same one apart.
   chatReveal: (ChatEdit & { seq: number }) | null
+  // A to-do item or group the inspector asked the chat to locate.
+  chatTodoReveal: (TodoLocateTarget & { seq: number }) | null
   // The hosted browser as core last reported it; null until core says, or on a core without one.
   browser: BrowserStatus | null
   awake: ComputerAwakeStatus | null
@@ -293,6 +307,7 @@ export const useCore = create<CoreState>()(() => ({
   coreProblem: null,
   rpc: null,
   quotaAlert: null,
+  providerQuotaAlerts: [],
   workFailure: null,
   sourceRunStopped: null,
   tasks: {},
@@ -316,10 +331,13 @@ export const useCore = create<CoreState>()(() => ({
   squadLaunch: false,
   squadPlan: null,
   discussions: {},
+  discussionPresets: [],
   selectedDiscussionId: null,
   pluginPage: null,
   plugins: null,
   discussionDraftFrom: null,
+  discussionDraftPreset: null,
+  saveDiscussionPresetTarget: null,
   conversationDraftMode: 'single',
   conversationDraftCarry: null,
   taskMemberConversationId: null,
@@ -335,6 +353,7 @@ export const useCore = create<CoreState>()(() => ({
   gitRevision: 0,
   inspectorFile: null,
   chatReveal: null,
+  chatTodoReveal: null,
   browser: null,
   awake: null,
   chatSettings: null,
@@ -417,7 +436,7 @@ function nonChatPage(s: CoreState): string | null {
 useCore.subscribe((next, previous) => {
   const page = nonChatPage(next)
   if (page !== null && page !== nonChatPage(previous)) {
-    useCore.setState({ ...utilityPanels(next, [], false), inspectorOpen: false, conversationInspectorOpen: false })
+    useCore.setState({ ...utilityPanels(next, [], false), inspectorOpen: false, conversationInspectorOpen: false, chatTodoReveal: null })
     return
   }
   const patch = exclusivePanels(next, previous)
@@ -444,6 +463,7 @@ export function selectTask(id: string | null, view?: TaskView): void {
       ...(chat && task?.conversationId ? { unseen: withoutUnseen(s.unseen, task.conversationId) } : {}),
       taskMemberConversationId: null,
       inspectorFile: s.section === 'tasks' && s.selectedId === id ? s.inspectorFile : null,
+      chatTodoReveal: s.section === 'tasks' && s.selectedId === id ? s.chatTodoReveal : null,
       section: 'tasks',
       inboxOpen: false,
       worktreesOpen: false,
@@ -475,6 +495,19 @@ export function showInspectorFile(kind: InspectorFile['kind'], id: string, proje
 
 export function revealChatEdit(edit: ChatEdit): void {
   useCore.setState((s) => ({ chatReveal: { ...edit, seq: (s.chatReveal?.seq ?? 0) + 1 } }))
+}
+
+export function revealChatTodo(target: TodoLocateTarget): void {
+  useCore.setState((s) => ({
+    chatTodoReveal: { ...target, seq: (s.chatTodoReveal?.seq ?? 0) + 1 },
+    // In a task's squad member view, return to the leader chat that owns the inspector's to-dos.
+    ...(s.section === 'tasks' && s.selectedId && s.tasks[s.selectedId]?.conversationId === target.conversationId && s.taskMemberConversationId
+      ? { taskMemberConversationId: null } : {})
+  }))
+}
+
+export function clearChatTodoReveal(seq: number): void {
+  useCore.setState((s) => (s.chatTodoReveal?.seq === seq ? { chatTodoReveal: null } : {}))
 }
 
 export function clearInspectorFile(): void {
@@ -829,7 +862,7 @@ export function selectConversation(id: string | null): void {
   setSplitPanes(panesAfterSelect(savedPanes(), current, id))
   useCore.setState((s) => {
     const { [id ?? '']: _seen, ...unseen } = s.unseen
-    return { selectedConversationId: id, section: 'conversations', inspectorFile: s.section === 'conversations' && s.selectedConversationId === id ? s.inspectorFile : null, settingsOpen: false, worktreesOpen: false, routinesOpen: false, overviewOpen: false, inboxOpen: false, conversationDraft: false, unseen }
+    return { selectedConversationId: id, section: 'conversations', inspectorFile: s.section === 'conversations' && s.selectedConversationId === id ? s.inspectorFile : null, chatTodoReveal: s.section === 'conversations' && s.selectedConversationId === id ? s.chatTodoReveal : null, settingsOpen: false, worktreesOpen: false, routinesOpen: false, overviewOpen: false, inboxOpen: false, conversationDraft: false, unseen }
   })
   if (id) markRoutineRunSeen(id)
 }
@@ -901,12 +934,15 @@ export function focusPaneInput(index: 0 | 1): void {
   requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-split-pane="${index + 1}"] .chat-dock-composer .chat-input`)?.focus())
 }
 
-// Opening a routine's conversation is looking at its run, whose id the conversation shares; core
-// keeps that, so every window and the dock count agree. Harmless on any other conversation.
+// Opening a routine's conversation looks at its run history, including repeated runs in one chat.
 export function markRoutineRunSeen(conversationId: string): void {
   const { conversations, rpc } = useCore.getState()
   if (!conversations[conversationId]?.routineId || !rpc?.features.includes('routines')) return
-  void rpc.call('routines.markSeen', { runId: conversationId }).catch(() => {})
+  if (rpc.features.includes('routine-conversation-mode')) {
+    void rpc.call('routines.markConversationSeen', { id: conversationId }).catch(() => {})
+  } else {
+    void rpc.call('routines.markSeen', { runId: conversationId }).catch(() => {})
+  }
 }
 
 // Conversations currently open in front of the user inside the main window (including split panes
@@ -971,7 +1007,7 @@ export type DraftIssue = { provider: string; instance: string; key: string; titl
 export function openConversationDraft(projects?: readonly string[], issue: DraftIssue | null = null, from: CoreState['conversationDraftFrom'] = null, profileIdOrAnalysis: string | boolean | null = null, analysis = false): void {
   const profileId = typeof profileIdOrAnalysis === 'string' ? profileIdOrAnalysis : null
   const isAnalysis = typeof profileIdOrAnalysis === 'boolean' ? profileIdOrAnalysis : analysis
-  useCore.setState((s) => ({ selectedConversationId: null, section: 'conversations', settingsOpen: false, worktreesOpen: false, routinesOpen: false, overviewOpen: false, inboxOpen: false, conversationDraft: true, conversationDraftMode: 'single', conversationDraftAnalysis: isAnalysis, conversationDraftCarry: null, conversationDraftProjects: projects ? { paths: [...projects] } : null, conversationDraftIssue: issue, conversationDraftFrom: from, discussionDraftFrom: null, draftProfileId: reusableAgentProfile(s.agentProfiles, profileId ?? from?.configuration?.profileId, from?.configuration?.agent)?.id ?? null }))
+  useCore.setState((s) => ({ selectedConversationId: null, section: 'conversations', settingsOpen: false, worktreesOpen: false, routinesOpen: false, overviewOpen: false, inboxOpen: false, conversationDraft: true, conversationDraftMode: 'single', conversationDraftAnalysis: isAnalysis, conversationDraftCarry: null, conversationDraftProjects: projects ? { paths: [...projects] } : null, conversationDraftIssue: issue, conversationDraftFrom: from, discussionDraftFrom: null, discussionDraftPreset: null, draftProfileId: reusableAgentProfile(s.agentProfiles, profileId ?? from?.configuration?.profileId, from?.configuration?.agent)?.id ?? null }))
 }
 
 export function reusableAgentProfile(profiles: Readonly<Record<string, AgentProfile>>, profileId: string | null | undefined, agent?: AgentKind): AgentProfile | null {
@@ -995,7 +1031,7 @@ export type DraftCarry = { text: string; projects: readonly string[]; agent: Age
 
 // The new page switching between one agent and a group chat, taking along what was written.
 export function switchDraftMode(mode: DraftMode, carry: DraftCarry): void {
-  useCore.setState({ conversationDraftMode: mode, conversationDraftCarry: { ...carry, projects: [...carry.projects] }, discussionDraftFrom: null })
+  useCore.setState({ conversationDraftMode: mode, conversationDraftCarry: { ...carry, projects: [...carry.projects] }, discussionDraftFrom: null, discussionDraftPreset: null })
 }
 
 export function useSourceInvestigateSupported(): boolean {
@@ -1010,6 +1046,10 @@ const PAGES_CLOSED = { settingsOpen: false, worktreesOpen: false, routinesOpen: 
 
 export function selectSquad(id: string | null, draft = false): void {
   useCore.setState({ section: 'squads', agentProfilesTab: 'squads', selectedSquadId: id, squadDraft: draft, ...PAGES_CLOSED })
+}
+
+export function openDiscussionPresets(): void {
+  useCore.setState({ section: 'squads', agentProfilesTab: 'discussions', selectedSquadId: null, squadDraft: false, ...PAGES_CLOSED })
 }
 
 // A plugin's page, full size in the main pane. Whatever else is selected stays so, for leaving it.
@@ -1052,12 +1092,30 @@ export function openDiscussionDraftWith(from: Discussion, text: string, format?:
 
 // The new page, set to a group chat. from: a group whose members, projects and options it starts with.
 export function openDiscussionDraft(from?: Discussion): void {
-  useCore.setState({ selectedConversationId: null, selectedDiscussionId: null, section: 'conversations', conversationDraft: true, conversationDraftMode: 'group', conversationDraftAnalysis: false, conversationDraftCarry: null, conversationDraftIssue: null, conversationDraftFrom: null, discussionDraftFrom: from ? { discussion: from } : null, draftProfileId: null, ...PAGES_CLOSED })
+  useCore.setState({ selectedConversationId: null, selectedDiscussionId: null, section: 'conversations', conversationDraft: true, conversationDraftMode: 'group', conversationDraftAnalysis: false, conversationDraftCarry: null, conversationDraftProjects: null, conversationDraftIssue: null, conversationDraftFrom: null, discussionDraftFrom: from ? { discussion: from } : null, discussionDraftPreset: null, draftProfileId: null, ...PAGES_CLOSED })
+}
+
+// Opens a fresh group chat draft prefilled from a saved config. Topic and projects stay per-session.
+export function openDiscussionDraftPreset(preset: DiscussionPreset): void {
+  useCore.setState({ selectedConversationId: null, selectedDiscussionId: null, section: 'conversations', conversationDraft: true, conversationDraftMode: 'group', conversationDraftAnalysis: false, conversationDraftCarry: null, conversationDraftProjects: null, conversationDraftIssue: null, conversationDraftFrom: null, discussionDraftFrom: null, discussionDraftPreset: { key: crypto.randomUUID(), preset }, draftProfileId: null, ...PAGES_CLOSED })
+}
+
+export function openSaveDiscussionPreset(discussion: Discussion): void {
+  useCore.setState({ saveDiscussionPresetTarget: discussion })
+}
+
+export function closeSaveDiscussionPreset(): void {
+  useCore.setState({ saveDiscussionPresetTarget: null })
 }
 
 // Whether core runs group chats (discussions.*).
 export function useDiscussionsSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('discussions') ?? false)
+}
+
+// Whether core saves and lists reusable group chat configs (discussionPresets.*).
+export function useDiscussionPresetsSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('discussion-presets') ?? false)
 }
 
 // Whether core runs group chats as other than a round table: a review (Discussion.format).
@@ -1080,6 +1138,11 @@ export function useDiscussionRequirementsSupported(): boolean {
 
 export function useDiscussionModelProvidersSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('discussion-model-providers') ?? false)
+}
+
+// Whether each member's permission mode is picked with it (DiscussionMemberFields.permissionMode).
+export function useDiscussionMemberModesSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('discussion-member-modes') ?? false)
 }
 
 // Whether core writes a commit message with the target's agent (git.commitMessage).
@@ -1834,6 +1897,35 @@ export function dismissError(): void {
   useCore.setState({ error: null })
 }
 
+export function dismissProviderQuotaAlert(id: string): void {
+  useCore.setState((s) => ({ providerQuotaAlerts: s.providerQuotaAlerts.filter((alert) => alert.id !== id) }))
+}
+
+export function clearProviderQuotaAlerts(): void {
+  if (useCore.getState().providerQuotaAlerts.length > 0) useCore.setState({ providerQuotaAlerts: [] })
+}
+
+const sameProviderWindow = (a: QuotaAlert, b: QuotaAlert) =>
+  a.target.kind === 'provider' && b.target.kind === 'provider' && a.target.id === b.target.id && a.window === b.window
+
+// A restored alert replaces only the warning it ends: another provider's, or the other window's,
+// stays until seen.
+export function receiveQuotaAlert(quotaAlert: QuotaAlert): void {
+  useCore.setState((s) => ({
+    quotaAlert,
+    ...(quotaAlert.target.kind === 'provider'
+      && usePreferences.getState().quotaAdvice
+      && !(s.settingsOpen && s.settingsSection === 'model-providers')
+      ? { providerQuotaAlerts: [...s.providerQuotaAlerts.filter((alert) => !sameProviderWindow(alert, quotaAlert)), quotaAlert] } : {})
+  }))
+}
+
+export function providerAlertsStillRelevant(alerts: QuotaAlert[], providers: readonly ModelProvider[]): QuotaAlert[] {
+  const kept = alerts.filter(({ target }) =>
+    target.kind === 'provider' && providers.some((provider) => provider.id === target.id && provider.newApiThreshold != null))
+  return kept.length === alerts.length ? alerts : kept
+}
+
 // Runs an RPC action and turns a rejection into a visible, localized message.
 export async function perform<T>(action: (rpc: RpcConnection) => Promise<T>): Promise<T | null> {
   const { rpc } = useCore.getState()
@@ -1888,8 +1980,8 @@ const RETRY_MS = 1000
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // One loop for the app's lifetime; survives core restarts (new port and token). The card of
-// waiting requests needs only tasks and chats: it asks for nothing else, and starts nothing (the
-// browser host) that the main window already does.
+// waiting requests needs tasks, chats and active squad runs: it asks for nothing else, and starts
+// nothing (the browser host) that the main window already does.
 export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
   const full = scope === 'app'
   void (async () => {
@@ -1914,9 +2006,11 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
         const conversationChanges = new Map<string, Conversation | null>()
         let changedSchedules: ScheduledRun[] | null = null
         let changedRoutines: Routine[] | null = null
+        let changedChatSettings: ChatSettings | null = null
         const runChanges = new Map<string, SquadRun | null>()
         const squadChanges = new Map<string, Squad | null>()
         const profileChanges = new Map<string, AgentProfile | null>()
+        let changedPresets: DiscussionPreset[] | null = null
         if (full) rpc.on('agentProfiles.changed', ({ profile }) => {
           if (!initialized) profileChanges.set(profile.id, profile)
           useCore.setState((state) => ({ agentProfiles: { ...state.agentProfiles, [profile.id]: profile } }))
@@ -1932,7 +2026,7 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
           if (!initialized) squadChanges.set(squad.id, squad)
           useCore.setState((state) => ({ squads: { ...state.squads, [squad.id]: squad } }))
         })
-        if (full) rpc.on('squads.runChanged', ({ run }) => {
+        rpc.on('squads.runChanged', ({ run }) => {
           if (!initialized) runChanges.set(run.id, run)
           useCore.setState((state) => ({ squadRuns: { ...state.squadRuns, [run.id]: run } }))
         })
@@ -1961,6 +2055,7 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
           }
         })
         rpc.on('conversations.deleted', ({ id }) => {
+          if (full) forgetDiffCommentDrafts(id)
           forgetFileTabs(fileScopeKey({ conversationId: id, roots: [] }))
           // A column whose conversation went leaves the other on its own, in front where it was.
           const panes = savedPanes()
@@ -1972,14 +2067,17 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
             return { conversations, selectedConversationId: s.selectedConversationId === id ? other : s.selectedConversationId }
           })
         })
-        if (full && rpc.features.includes('quota-alerts')) rpc.on('quota.alert', (quotaAlert) => useCore.setState({ quotaAlert }))
+        if (full && rpc.features.includes('quota-alerts')) rpc.on('quota.alert', receiveQuotaAlert)
         if (full) rpc.on('conversations.workFailed', (workFailure) => useCore.setState({ workFailure }))
         rpc.on('conversations.chatItems', ({ conversationId, items, replaceStage }) => receiveChatItems(conversationId, items, replaceStage))
         rpc.on('conversations.chatDelta', ({ conversationId, stageId, itemId, append }) => receiveChatDelta(conversationId, stageId, itemId, append))
         if (full) rpc.on('browser.changed', ({ status }) => useCore.setState({ browser: status }))
         if (full) rpc.on('browser.showTab', ({ tabId }) => showBrowserTab(tabId))
         if (full) rpc.on('system.awakeChanged', ({ status }) => useCore.setState({ awake: status }))
-        if (full) rpc.on('system.chatSettingsChanged', ({ settings }) => useCore.setState({ chatSettings: settings }))
+        if (full) rpc.on('system.chatSettingsChanged', ({ settings }) => {
+          changedChatSettings = settings
+          if (initialized) useCore.setState({ chatSettings: settings })
+        })
         if (full) rpc.on('system.agentCliChanged', ({ status }) => useCore.setState((s) => ({ agentCli: mergeCliStatuses(s.agentCli, [status]) })))
         if (full) rpc.on('system.environmentChanged', ({ environment }) => useCore.setState({ environment }))
         if (full) rpc.on('browser.tabsChanged', ({ conversationId, tabs }) => receiveBrowserTabs(conversationId, tabs))
@@ -2016,7 +2114,10 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
         if (full) rpc.on('chatCommands.changed', ({ commands }) => useCore.setState({ chatCommands: commands }))
         if (full) rpc.on('skills.changed', ({ repos }) => useCore.setState({ skillRepos: repos }))
         if (full) rpc.on('mcpServers.changed', ({ servers }) => useCore.setState({ mcpServers: servers }))
-        if (full) rpc.on('modelProviders.changed', ({ providers }) => useCore.setState({ modelProviders: providers }))
+        if (full) rpc.on('modelProviders.changed', ({ providers }) => useCore.setState((s) => ({
+          modelProviders: providers,
+          providerQuotaAlerts: providerAlertsStillRelevant(s.providerQuotaAlerts, providers)
+        })))
         let pluginsChanged = false
         if (full) rpc.on('plugins.changed', ({ plugins }) => { pluginsChanged = true; receivePlugins(plugins) })
         if (full) rpc.on('schedules.changed', ({ runs }) => {
@@ -2034,10 +2135,19 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
         if (full) rpc.on('discussions.deleted', ({ id }) => {
           if (!initialized) discussionChanges.set(id, null)
           forgetDiscussionPosts(id)
+          saveDiscussionComposerDraft(id, EMPTY_DISCUSSION_DRAFT)
           useCore.setState((s) => {
             const { [id]: _removed, ...discussions } = s.discussions
-            return { discussions, selectedDiscussionId: s.selectedDiscussionId === id ? null : s.selectedDiscussionId }
+            return {
+              discussions,
+              selectedDiscussionId: s.selectedDiscussionId === id ? null : s.selectedDiscussionId,
+              saveDiscussionPresetTarget: s.saveDiscussionPresetTarget?.id === id ? null : s.saveDiscussionPresetTarget
+            }
           })
+        })
+        if (full && rpc.features.includes('discussion-presets')) rpc.on('discussionPresets.changed', ({ presets }) => {
+          if (!initialized) changedPresets = presets
+          useCore.setState({ discussionPresets: presets })
         })
         if (full) rpc.on('discussions.posts', ({ discussionId, posts }) => receiveDiscussionPosts(discussionId, posts))
         if (full) rpc.on('todos.changed', ({ conversationId, groups }) => receiveTodos(conversationId, groups))
@@ -2076,13 +2186,14 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
         if (full && rpc.features.includes('keep-awake')) void rpc.call('system.awakeStatus', {}).then((awake) => useCore.setState({ awake })).catch(() => {})
         // What is left to do everywhere, for the overview; todos.changed keeps it current.
         if (full && rpc.features.includes('todo-overview')) void rpc.call('todos.open', {}).then((open) => open.forEach(({ conversationId, groups }) => receiveTodos(conversationId, groups))).catch(() => {})
-        if (full && rpc.features.includes('prompt-suggestions')) void rpc.call('system.chatSettings', {}).then((chatSettings) => useCore.setState({ chatSettings })).catch(() => {})
+        const chatSettings = full && rpc.features.includes('prompt-suggestions') ? await rpc.call('system.chatSettings', {}).catch(() => null) : null
         const schedules = full && rpc.features.includes('schedules') ? await rpc.call('schedules.list', {}).catch(() => []) : []
         const routines = full && rpc.features.includes('routines') ? await rpc.call('routines.list', {}).catch(() => []) : []
-        const activeSquadRuns = full && rpc.features.includes('squads') ? await rpc.call('squads.activeRuns', {}) : []
+        const activeSquadRuns = rpc.features.includes('squads') ? await rpc.call('squads.activeRuns', {}) : []
         const agentProfiles = full && rpc.features.includes('agent-profiles') ? await rpc.call('agentProfiles.list', {}) : []
         const squads = full && rpc.features.includes('squads') ? await rpc.call('squads.list', {}) : []
         const discussions = full && rpc.features.includes('discussions') ? await rpc.call('discussions.list', {}).catch(() => []) : []
+        const discussionPresets = full && rpc.features.includes('discussion-presets') ? await rpc.call('discussionPresets.list', {}).catch(() => []) : []
         if (full && rpc.features.includes('chat-commands')) void rpc.call('chatCommands.list', {}).then((chatCommands) => useCore.setState({ chatCommands })).catch(() => {})
         if (full && rpc.features.includes('skills-library')) void rpc.call('skills.list', {}).then((skillRepos) => useCore.setState({ skillRepos })).catch(() => {})
         if (full && rpc.features.includes('mcp-servers')) void rpc.call('mcpServers.list', {}).then((mcpServers) => useCore.setState({ mcpServers })).catch(() => {})
@@ -2098,10 +2209,12 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
           conversations: replaySummaryChanges(Object.values(conversations ?? s.conversations), conversationChanges),
           schedules: changedSchedules ?? schedules,
           routines: changedRoutines ?? routines,
+          ...(full ? { chatSettings: changedChatSettings ?? chatSettings } : {}),
           agentProfiles: replaySummaryChanges(agentProfiles, profileChanges),
           squads: replaySummaryChanges(squads, squadChanges),
           squadRuns: replaySummaryChanges(activeSquadRuns, runChanges),
           discussions: replaySummaryChanges(discussions, discussionChanges),
+          discussionPresets: changedPresets ?? discussionPresets,
           attentionSummaryMode: attentionSummaryMode(rpc),
           attentionSummaryLoading: false,
           attentionSummaryError: summaryError,
@@ -2110,6 +2223,7 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
           sources,
           pullRequests,
           modelProviders,
+          providerQuotaAlerts: providerAlertsStillRelevant(s.providerQuotaAlerts, modelProviders),
           sourceUpdates: Object.fromEntries((sourceUpdateChanges ?? sourceUpdates).map((summary) => [`${summary.target.kind}:${summary.target.id}`, summary])),
           inboxes: Object.fromEntries(inboxes.map((inbox) => [inboxKey(inbox), inbox])),
           terminals,
@@ -2133,7 +2247,7 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
         useCore.setState({ connectionError: failure })
       }
       // A sign-in belongs to the connection that started it; core has dropped it.
-      useCore.setState({ rpc: null, connection: 'connecting', login: null, environment: null })
+      useCore.setState({ rpc: null, connection: 'connecting', login: null, environment: null, chatSettings: null })
       await sleep(RETRY_MS)
     }
   })()

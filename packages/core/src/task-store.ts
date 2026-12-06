@@ -583,6 +583,14 @@ export const MIGRATIONS = [
   `ALTER TABLE conversations ADD COLUMN project_group_path TEXT;`,
   // A read-only member no mode fences (Conversation.readOnlyByInstruction).
   `ALTER TABLE conversations ADD COLUMN read_only_by_instruction INTEGER NOT NULL DEFAULT 0;`,
+  `ALTER TABLE routines ADD COLUMN conversation_mode TEXT NOT NULL DEFAULT 'new';
+   ALTER TABLE routines ADD COLUMN conversation_id TEXT;
+   ALTER TABLE scheduled_runs ADD COLUMN result TEXT;
+   CREATE INDEX scheduled_runs_routine_chat ON scheduled_runs(conversation_id) WHERE routine_id IS NOT NULL;`,
+  // The mode a group chat member was made with; null for members made before (discussion-member-modes).
+  `ALTER TABLE discussion_members ADD COLUMN permission_mode TEXT;`,
+  // Reusable named group chat configurations (#257).
+  `CREATE TABLE IF NOT EXISTS discussion_presets (id TEXT PRIMARY KEY, data TEXT NOT NULL);`,
   `CREATE TABLE IF NOT EXISTS requirements (id TEXT PRIMARY KEY, provider TEXT NOT NULL, instance TEXT NOT NULL,
      source_key TEXT NOT NULL, binding TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL,
      UNIQUE(provider, instance, binding, source_key));
@@ -772,12 +780,21 @@ export class TaskStore {
       version = 97
     }
     // Fork builds on 0.22.3 used versions 105-106 for requirements tables before upstream used 105
-    // for read_only_by_instruction; rewind to 104 so upstream 105 runs and idempotent fork
-    // migrations finish at 107.
+    // for read_only_by_instruction; rewind to 104 so upstream 105-108 run and idempotent fork
+    // migrations finish at 110.
     if ((version === 105 || version === 106)
       && this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requirements'").get()
       && !this.db.prepare("SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'read_only_by_instruction'").get()) {
       version = 104
+    }
+    // Fork builds on 0.22.4 used versions 106-107 for requirements tables before upstream used
+    // 106-108 for routine conversation_mode, discussion_members.permission_mode and
+    // discussion_presets; rewind to 105 so upstream 106-108 run and idempotent fork migrations
+    // finish at 110.
+    if ((version === 106 || version === 107)
+      && this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requirements'").get()
+      && !this.db.prepare("SELECT 1 FROM pragma_table_info('routines') WHERE name = 'conversation_mode'").get()) {
+      version = 105
     }
     MIGRATIONS.slice(version).forEach((sql, offset) => {
       this.transaction(() => {

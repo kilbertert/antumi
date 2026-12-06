@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+const SSH_DESTINATION = /^[^-\s][^\s]*$/
+
 // Where the app's backend (daemon and core) runs: on this machine, inside a WSL distro, on a
 // server reached over SSH, or on a remote host from remote.json (docs/WSL.md, docs/REMOTE.md,
 // docs/REMOTE-CORE.md), with the app as its client. Chosen in Settings, kept by main, applied at
@@ -7,12 +9,33 @@ import { z } from 'zod'
 export const BackendLocation = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('local') }),
   z.object({ kind: z.literal('wsl'), distro: z.string().min(1).max(200) }),
-  // What ssh takes as the destination: `user@host` or an alias of ~/.ssh/config.
-  z.object({ kind: z.literal('ssh'), host: z.string().min(1).max(255).regex(/^[^-\s][^\s]*$/) }),
+  // What ssh takes as the destination: `user@host` or an alias of ~/.ssh/config. The flag is the
+  // user accepting a data home on a shared filesystem for this one server (docs/REMOTE.md).
+  z.object({
+    kind: z.literal('ssh'),
+    host: z.string().min(1).max(255).regex(SSH_DESTINATION),
+    allowSharedStorage: z.boolean().optional()
+  }),
   // The ssh target and port live in remote.json, which the operator owns; the choice only names it.
   z.object({ kind: z.literal('remote') })
 ])
 export type BackendLocation = z.infer<typeof BackendLocation>
+
+// A server the user kept in the runtime location picker, with the shared-storage consent it was
+// last used with, so switching back to it needs no new prompt.
+export const SavedSshServer = z.object({
+  host: z.string().min(1).max(255).regex(SSH_DESTINATION),
+  allowSharedStorage: z.boolean().optional()
+})
+export type SavedSshServer = z.infer<typeof SavedSshServer>
+
+// The renderer asking main to keep or forget a server; saving does not change the running backend.
+export const SaveBackendServer = z.object({
+  host: z.string().min(1).max(255).regex(SSH_DESTINATION),
+  allowSharedStorage: z.boolean().optional(),
+  saved: z.boolean()
+})
+export type SaveBackendServer = z.infer<typeof SaveBackendServer>
 
 // Why a backend on another Linux machine did not start, whichever reaches it: what that machine
 // lacks, or what went wrong putting the backend there.
@@ -104,6 +127,8 @@ export const BackendLocationState = z.object({
   // null when the file is not there at all and remote is not a choice to offer.
   remote: z.object({ host: z.string().nullable(), error: z.string().nullable() }).nullable().optional(),
   problem: BackendProblem.nullable(),
+  // Servers kept for the location picker, most recent first. Optional only for a main of before it.
+  servers: z.array(SavedSshServer).optional(),
   // A server's backend newer than this app, kept for the other computers using it: this app is
   // the one to update. Null otherwise. Optional only for a main of before it.
   newerBackend: z.string().nullable().optional()

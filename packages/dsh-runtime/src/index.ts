@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-permission-presets'
 import type {} from '@deepseek-ai/dsh-plan-mode'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
+import type {} from '@deepseek-ai/dsh-cmdline'
 import { DSH_RUNTIME_VERSION, DSH_MODE_ENV, DshMode } from '@antumi/protocol'
 import { z } from 'zod'
 import { modes, runtimeConfig, toolRefusal } from './policy'
@@ -24,6 +25,13 @@ const Answer = z.object({ outcome: z.object({ outcome: z.string(), answers: z.ar
 const PRESETS = { ask: 'workspace-write', acceptEdits: 'antumi-auto', plan: 'read-only', readOnly: 'read-only', bypass: 'danger-full-access' } as const
 
 export function apply(ctx: Context): void {
+  const ready = ctx.get('appReady')
+  if (!ready) throw new Error('Antumi: DeepSeek Harness launcher did not provide app readiness')
+  // ACP command acceptance can precede the startup of model and credential providers.
+  ctx.effect(() => ready.onReady(() => start(ctx)))
+}
+
+function start(ctx: Context): void {
   const config = runtimeConfig()
   const available = modes(config)
   let mode = config.lock ?? config.mode

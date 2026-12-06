@@ -1,10 +1,11 @@
 import { useShortcutHint } from '../keyboard-shortcuts'
 import { localized, t, tr } from '../i18n'
 import { useChatTypeface } from '../chat-typeface'
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react'
 import { checkDiscussionAction, checkDiscussionMention, checkEditDiscussionProjects, checkNewDiscussionTopic, checkRemoveDiscussionMember, currentTopic, MAX_DETAILS_LENGTH, memberLetter, researchRound, researchSteps, reviewRound, reviewSteps, stepwise, type ReviewStep, type Discussion, type DiscussionAction, type DiscussionMember, type DiscussionPost } from '@antumi/protocol'
-import { openDiscussionDraft, openDiscussionDraftWith, openOverview, perform, selectDiscussion, selectTask, useCore, useDiscussionFormatsSupported, useDiscussionMembersSupported, useDiscussionProjectsSupported, useDiscussionTopicsSupported } from '../core-store'
+import { openDiscussionDraft, openDiscussionDraftWith, openOverview, openSaveDiscussionPreset, perform, selectDiscussion, selectTask, useCore, useDiscussionFormatsSupported, useDiscussionMembersSupported, useDiscussionPresetsSupported, useDiscussionProjectsSupported, useDiscussionTopicsSupported } from '../core-store'
 import { archiveDiscussion, controlDiscussion, discussionProgress, EVERYONE, loadDiscussionPosts, newDiscussionTopic, removeDiscussionMember, setDiscussionProjects, MEMBER_STATUS_LABEL, mentionedMembers, postToDiscussion, renameDiscussion, useDiscussionPosts } from '../discussions'
+import { discussionComposerDraft, EMPTY_DISCUSSION_DRAFT, saveDiscussionComposerDraft, sendDiscussionDraft, uploadDiscussionDraft, useDiscussionComposer, type DiscussionComposerDraft } from '../discussion-composer-drafts'
 import { agentLabel, messageTime, reasonText } from '../labels'
 import { setPreference, usePreferences } from '../preferences'
 import { ChatMarkdown } from './ChatMarkdown'
@@ -22,6 +23,8 @@ import { CopyButton } from './CopyButton'
 import { ChatFind, useChatFindState } from './ChatFind'
 import { DiscussionAttachments, useDiscussionAttachments } from './DiscussionAttachments'
 import { askConfirm } from '../confirm-dialog'
+import { useVoiceInput } from '../voice/use-voice-input'
+import { VoiceErrorNotice, VoiceInputButton, VoicePreviewBar } from './VoiceInputButton'
 
 const ACTIONS: Array<{ action: DiscussionAction; label: string; hint: string }> = localized(() => ([
   { action: 'pause', label: t('DiscussionView.pause'), hint: t('DiscussionView.pauseAfterThisRoundFinishes') },
@@ -471,27 +474,50 @@ function Rounds({ discussion, posts }: { discussion: Discussion; posts: readonly
 }
 
 export function DiscussionView({ id }: { id: string }) {
+  return <DiscussionViewBody key={id} id={id} />
+}
+
+function DiscussionViewBody({ id }: { id: string }) {
   const sendLabel = useShortcutHint('send-message', t('ChatComposer.send'))
   const discussion = useCore((s) => s.discussions[id])
   const posts = useDiscussionPosts((all) => all[id])
   const width = usePreferences((s) => s.chatWidth)
   const typeface = useChatTypeface()
   const [renaming, setRenaming] = useState(false)
-  const [text, setText] = useState('')
-  const [busy, setBusy] = useState(false)
-  // The next send moves the group on to a new topic rather than adding to this one.
-  const [asTopic, setAsTopic] = useState(false)
+  const draft = useDiscussionComposer((state) => state.drafts.get(id) ?? EMPTY_DISCUSSION_DRAFT)
+  const sending = useDiscussionComposer((state) => state.sending.has(id))
+  const uploading = useDiscussionComposer((state) => state.uploading.has(id))
+  const [acting, setActing] = useState(false)
+  const busy = acting || sending
+  const { text, asTopic } = draft
+  const updateDraft = <Field extends keyof DiscussionComposerDraft>(field: Field, change: SetStateAction<DiscussionComposerDraft[Field]>) => {
+    if (!useCore.getState().discussions[id]) return
+    const current = discussionComposerDraft(id)
+    saveDiscussionComposerDraft(id, { ...current, [field]: typeof change === 'function' ? change(current[field]) : change })
+  }
+  const setText = (change: SetStateAction<string>) => updateDraft('text', change)
   const input = useRef<HTMLTextAreaElement>(null)
-  const mentionMenu = useDiscussionMentionMenu({ text, setText, members: asTopic ? [] : discussion?.members ?? [], input })
   const topicsSupported = useDiscussionTopicsSupported()
+  const steps = stepwise(discussion?.format)
+  const sendAsTopic = asTopic && topicsSupported && !steps
+  const mentionMenu = useDiscussionMentionMenu({ text, setText, members: sendAsTopic ? [] : discussion?.members ?? [], input })
   // An archived group is read-only until it is taken out again.
   const archived = (discussion?.archivedAt ?? null) !== null
-  const attachments = useDiscussionAttachments(busy || archived)
+  const voice = useVoiceInput({ textarea: input, setText, disabled: archived || busy, hidden: archived, resetKey: id })
+  const attachments = useDiscussionAttachments(busy || archived, {
+    images: draft.images,
+    files: draft.files,
+    setImages: (change) => updateDraft('images', change),
+    setFiles: (change) => updateDraft('files', change),
+    uploading,
+    upload: (run) => uploadDiscussionDraft(id, run)
+  })
   // Archived before it loaded is not archived just now.
   const membersEditable = useDiscussionMembersSupported() && !archived && !stepwise(discussion?.format)
   // A group begun without projects has none to change.
   const projectsEditable = useDiscussionProjectsSupported() && (discussion?.projectPaths.length ?? 0) > 0 && !archived
   const projectsBlocked = discussion ? checkEditDiscussionProjects(discussion) !== null : true
+  const presetsSupported = useDiscussionPresetsSupported()
   const list = useRef<HTMLDivElement>(null)
   const view = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
@@ -506,37 +532,29 @@ export function DiscussionView({ id }: { id: string }) {
   }, [posts, find.open])
 
   if (!discussion) return null
-  const mentions = asTopic ? [] : mentionedMembers(text, discussion.members)
+  const mentions = sendAsTopic ? [] : mentionedMembers(text, discussion.members)
   const busyNamed = discussion.members.filter((member) => mentions.includes(member.id) && member.status !== 'idle')
   const topicBlocked = checkNewDiscussionTopic(discussion) !== null
   const review = discussion.format === 'review'
   const research = discussion.format === 'research'
-  const steps = stepwise(discussion.format)
   // In a review names wait until nothing is out, so no reviewer sees another's review.
   const mentionBlocked = mentions.length > 0 && checkDiscussionMention(discussion) !== null
-  const canSend = !archived && !busy && !attachments.waiting && (!attachments.hasAttachments || attachments.enabled)
-    && (text.trim() !== '' || attachments.hasAttachments) && busyNamed.length === 0 && !mentionBlocked && !(asTopic && topicBlocked)
+  const canSend = !archived && !busy && !voice.active && !attachments.waiting && (!attachments.hasAttachments || attachments.enabled)
+    && (text.trim() !== '' || attachments.hasAttachments) && busyNamed.length === 0 && !mentionBlocked && !(sendAsTopic && topicBlocked)
   const chairId = discussion.chairId
 
   const act = async (action: DiscussionAction) => {
-    setBusy(true)
+    setActing(true)
     await controlDiscussion(id, action)
-    setBusy(false)
+    setActing(false)
   }
-  // The input empties as the words go, as a chat app's does; refused, they come back, unless
-  // something new was typed meanwhile.
   const send = async () => {
     if (!canSend) return
-    const said = text.trim()
-    setBusy(true)
-    setText('')
     pinned.current = true
-    const sent = asTopic ? await newDiscussionTopic(id, said, attachments.value) : await postToDiscussion(id, said, mentions, attachments.value)
-    setBusy(false)
-    if (sent) {
-      setAsTopic(false)
-      attachments.clear()
-    } else setText((current) => current || said)
+    const said = text.trim()
+    await sendDiscussionDraft(id, draft, () => sendAsTopic
+      ? newDiscussionTopic(id, said, attachments.value)
+      : postToDiscussion(id, said, mentions, attachments.value))
   }
   const mention = (member: DiscussionMember) => {
     const tag = `@${member.name} `
@@ -567,6 +585,11 @@ export function DiscussionView({ id }: { id: string }) {
               {label}
             </button>
           ))}
+          {presetsSupported && (
+            <button type="button" className="button discussion-action" data-tooltip={t('DiscussionView.saveAsConfigHint')} onClick={() => openSaveDiscussionPreset(discussion)}>
+              {t('DiscussionView.saveAsConfig')}
+            </button>
+          )}
           <button type="button" className="button discussion-action" data-tooltip={t('DiscussionView.startAnotherGroupChatWithTheseMembersProjects')} onClick={() => openDiscussionDraft(discussion)}>{t('DiscussionView.newGroupWithSameMembers')}</button>
           <span className="toolbar-separator" aria-hidden="true" />
           <button type="button" className="tool-button" aria-label={t('BackdropPicker.close')} data-tooltip={t('BackdropPicker.close')} onClick={openOverview}><CloseIcon /></button>
@@ -631,7 +654,7 @@ export function DiscussionView({ id }: { id: string }) {
                   ? discussion.state === 'done' || discussion.state === 'paused' ? t('DiscussionView.reviewComposerStopped') : t('DiscussionView.reviewComposerRunning')
                   : research
                   ? discussion.state === 'done' || discussion.state === 'paused' ? t('DiscussionView.researchComposerStopped') : t('DiscussionView.researchComposerRunning')
-                  : asTopic
+                  : sendAsTopic
                   ? t('DiscussionView.writeANewTopicIndependentAnswersUpTo', { value1: discussion.maxRounds })
                   : discussion.state === 'done' || discussion.state === 'paused'
                   ? t('DiscussionView.addThoughtsOrQuestionsForAnotherRoundMember')
@@ -642,30 +665,32 @@ export function DiscussionView({ id }: { id: string }) {
                   mentionMenu.track(event.target)
                 }}
                 onKeyDown={(event) => {
-                  if (mentionMenu.onKeyDown(event)) return
+                  if (voice.onKeyDown(event) || mentionMenu.onKeyDown(event)) return
                   if (!sendsMessage(event)) return
                   event.preventDefault()
                   void send()
                 }}
               />
+              <VoicePreviewBar voice={voice} />
+              <VoiceErrorNotice voice={voice} />
               <div className="chat-options">
                 {attachments.picker}
                 {topicsSupported && !steps && (
                   <div className="segmented discussion-send-mode" role="radiogroup" aria-label={t('DiscussionView.sentMessages')}>
                     {SEND_MODES.map(({ topic, label, hint }) => {
-                      const blocked = topic && topicBlocked && !asTopic
+                      const blocked = topic && topicBlocked && !sendAsTopic
                       return (
                         <button
                           key={label}
                           type="button"
                           role="radio"
-                          aria-checked={asTopic === topic}
+                          aria-checked={sendAsTopic === topic}
                           aria-disabled={blocked || undefined}
                           disabled={busy}
                           data-tooltip={blocked ? t('DiscussionView.membersAreStillSpeakingPauseOrWaitUntil') : hint}
                           onClick={() => {
                             if (blocked) return
-                            setAsTopic(topic)
+                            updateDraft('asTopic', topic)
                             input.current?.focus()
                           }}
                         >
@@ -675,10 +700,11 @@ export function DiscussionView({ id }: { id: string }) {
                     })}
                   </div>
                 )}
-                {asTopic && topicBlocked && <span className="chat-options-note muted">{t('DiscussionView.membersAreStillSpeakingPauseOrWaitUntil_917')}</span>}
+                {sendAsTopic && topicBlocked && <span className="chat-options-note muted">{t('DiscussionView.membersAreStillSpeakingPauseOrWaitUntil_917')}</span>}
                 {mentionBlocked && <span className="chat-options-note muted">{t('DiscussionView.namesWaitForTheReview')}</span>}
                 {busyNamed.length > 0 && <span className="chat-options-note muted">{tr('DiscussionView.isStillSpeakingWaitBeforeAskingAgain', { value1: busyNamed.map((member) => member.name).join('、') })}</span>}
                 <span className="chat-dock-spacer" />
+                <VoiceInputButton voice={voice} />
                 <button type="button" className="chat-input-button" aria-label={sendLabel} data-tooltip={sendLabel} data-tooltip-side="top-end" disabled={!canSend} onClick={() => void send()}>
                   <EnterIcon />
                 </button>

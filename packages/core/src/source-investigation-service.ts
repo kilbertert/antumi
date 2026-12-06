@@ -63,7 +63,7 @@ const FATAL = new Set(['invalid-configuration', 'source-not-found', 'source-forb
 // Only an instruction from the user's own chat turn can authorize a repair.
 export function repairReply(text: string): 'as-proposed' | 'with-scope' | null {
   const value = text.trim()
-  if (/[?？]|[吗么呢][。！!\s]*$/u.test(value)) return null
+  if (/[?？]|[吗么呢][。！!\s]*$|(?:不(?:用|要|需要)?|无需|别)(?:新建|创建|建)任务/u.test(value)) return null
   const start = /^(?:(?:请|麻烦)?(?:帮我)?(?:直接|现在|可以)?(?:开始(?:修复|执行)|确认(?:修复|执行)|修复这个(?:问题|缺陷|Bug)|修复它|修一下|(?:就)?按(?:这个|当前|以上)?方案(?:修(?:复)?|执行))|(?:please\s+)?(?:start (?:the )?(?:repair|work)|fix (?:this|it|the issue|the bug))(?=$|[\s,.:;!]))/iu.exec(value)
   const scoped = start ? null : /^(?:(?:请|麻烦|帮我|直接)\s*)*(?:[只仅](?:改|修改|修复)|(?:请|麻烦|帮我|直接)\s*修复)/u.exec(value)
   const prefix = start ?? scoped
@@ -114,7 +114,7 @@ export class SourceInvestigationService {
     const task = this.deps.investigationTask?.(id)
     const conversation = this.deps.getConversation(id)
     const run = this.store.run(id)
-    if (!task?.sourceInvestigationOnly || run?.conversationId !== id || !conversation || conversation.archivedAt != null || !this.deps.idle(id)) return
+    if (!task?.sourceInvestigationOnly || run?.conversationId !== id || this.isPullRequest(run) || !conversation || conversation.archivedAt != null || !this.deps.idle(id)) return
     const draft = intent === 'as-proposed' ? this.taskDraft(id) : null
     const request = { ref, delivered: false, completed: false, draftId: draft?.id }
     this.repairReplies.set(id, request)
@@ -281,13 +281,17 @@ export class SourceInvestigationService {
     if (running) this.preparing.add(id)
     else if (this.preparing.delete(id)) this.changed()
   }
-  canonical(id: string, key: string): void {
+  canonical(id: string, key: string, issueTypeId?: string): void {
     const run = this.require(id)
-    if (run.key === key || run.aliases.includes(key)) return
+    const typed = issueTypeId === undefined ? run : { ...run, issueTypeId }
+    if (run.key === key || run.aliases.includes(key)) {
+      if (typed.issueTypeId !== run.issueTypeId) this.store.saveRun(typed)
+      return
+    }
     if (this.store.seen(run.binding, key)) throw new Rejection('source-already-investigated', '问题已处理')
     this.store.transaction(() => {
       this.store.remember(run.binding, key, run.id)
-      this.store.saveRun({ ...run, aliases: [...run.aliases, key] })
+      this.store.saveRun({ ...typed, aliases: [...run.aliases, key] })
     })
   }
   submitted(id: string): void {
@@ -402,7 +406,7 @@ export class SourceInvestigationService {
   }
   async createTask(id: string, proposal: SourceTaskProposal): Promise<Task> {
     // The agent calling proves it went on, even before its answer's items reached a pass.
-    const run = this.resume(this.require(id))
+    const run = this.resume(this.taskProposalRun(id))
     if (this.draftAlreadyLinked(run)) throw new Rejection('source-already-imported', '这个事项已有任务')
     if (!ACTIVE.has(run.status)) throw new Rejection('invalid-configuration', '这个会话已不是进行中的自动分析，不能新建任务')
     if (!this.store.setting(run.provider, run.instance)?.config.autoFix?.enabled) throw new Rejection('invalid-configuration', '这个来源的事项自动化不允许新建任务')
@@ -410,7 +414,7 @@ export class SourceInvestigationService {
     return this.deps.createTask(proposal, run)
   }
   async proposeTask(id: string, proposal: SourceTaskProposal): Promise<RpcResult<'sources.proposeTask'>> {
-    const run = this.require(id)
+    const run = this.taskProposalRun(id)
     const conversation = this.deps.getConversation(id)
     if (conversation?.taskId) throw new Rejection('source-already-imported', '这个会话已成为任务会话')
     if (run.status !== 'handed-over' && run.status !== 'completed' && !this.repairReplies.has(id)) {
@@ -435,7 +439,21 @@ export class SourceInvestigationService {
 
   taskDraft(id: string): SourceTaskDraft | null {
     const run = this.store.run(id)
-    return run && (run.status === 'handed-over' || run.status === 'completed') && run.conversationId === id && run.taskDraft && !this.draftAlreadyLinked(run) ? run.taskDraft : null
+    return run && (run.status === 'handed-over' || run.status === 'completed') && run.conversationId === id && run.taskDraft && !this.isPullRequest(run) && !this.draftAlreadyLinked(run) ? run.taskDraft : null
+  }
+
+  private taskProposalRun(id: string): InvestigationRun {
+    const run = this.require(id)
+    if (this.isPullRequest(run)) throw new Rejection('source-pull-request', 'PR 类事项请在当前会话按用户授权处理，无需新建任务')
+    return run
+  }
+
+  private isPullRequest(run: InvestigationRun): boolean {
+    if (run.issueTypeId === 'pull-request' || /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+(?:\/?[?#]|\/?$)/i.test(run.url)) return true
+    if (run.issueTypeId !== undefined) return false
+    const snapshot = this.deps.snapshot(run.provider, run.instance)
+    return snapshot?.binding === run.binding && snapshot.issues.some((issue) =>
+      (issue.key === run.key || run.aliases.includes(issue.key)) && (issue.typeId === 'pull-request' || issue.type === 'Pull Request'))
   }
 
   private draftAlreadyLinked(run: InvestigationRun): boolean {

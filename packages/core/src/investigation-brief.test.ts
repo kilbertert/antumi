@@ -30,10 +30,13 @@ describe('automaticInstructions', () => {
   it('explains automatic creation and the draft available after takeover', () => {
     const allowed = automaticInstructions('', true)
     expect(allowed).toContain('source_task_create')
-    expect(allowed).toContain('PR 类事项只做审查')
     const refused = automaticInstructions('', false)
     expect(refused).toContain('只有工具返回方案待确认时，才提示用户可在结论下点「开始执行」')
-    expect(refused).toContain('source_task_create 提交执行方案')
-    for (const text of [allowed, refused]) expect(text).toContain('source_report')
+    expect(refused).toContain('source_task_create 保存执行方案')
+    for (const text of [allowed, refused]) {
+      expect(text).toContain('PR 类事项按用户授权在本会话审查、修复、验证和合并')
+      expect(text).toContain('在本会话直接处理或不建任务时，按当前权限在本会话继续')
+      expect(text).toContain('source_report')
+    }
   })
 })

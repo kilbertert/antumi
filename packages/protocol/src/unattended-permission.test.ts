@@ -18,6 +18,12 @@ describe('unattendedPermission', () => {
     for (const agent of ['codex', 'opencode', 'pi', 'dsh', 'gemini'] as const) expect(careful(agent)).toBe('acceptEdits')
   })
 
+  it.each(['agy-cli', 'managed-acp'])('uses the configured unattended permission on Antigravity %s', (backend) => {
+    const offered = startModes('antigravity', undefined, backend)
+    expect(unattendedPermission('antigravity', 'acceptEdits', offered)).toBe('acceptEdits')
+    expect(unattendedPermission('antigravity', 'bypass', offered)).toBe('bypass')
+  })
+
   it('allows everything only where it is offered, and gives nothing for an agent with none of its modes', () => {
     expect(unattendedPermission('codex', 'bypass', startModes('codex', model()))).toBe('bypass')
     expect(unattendedPermission('codex', 'bypass', ['ask', 'acceptEdits'])).toBeNull()

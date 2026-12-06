@@ -2,20 +2,22 @@ import { TeamCallCard } from './TeamCalls'
 import { useTeamCalls } from '../team-calls'
 import { getLocale, t, tr } from '../i18n'
 import { HelperTurnCost } from './HelperTurnCost'
+import { TurnPerformance } from './TurnPerformance'
 import { addQuote } from '../chat-quotes'
 import { focusChatInput } from '../helper-conversations'
 import { Fragment, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { agentDescriptor, CODEX_IMAGE_GENERATION, cursorProviderError, isBrowserTool, isPlanApproval, isPreviewTool, chatReferencesIn, parseHandoffMessage, toolImagePath, type AgentKind, type ChatItem, type Conversation, type ConversationStage } from '@antumi/protocol'
 import { ChatBrowserTabs, firstBrowserCall, shouldOpenBrowser, useWatchBrowserTabs } from '../browser-state'
 import { ChatBrowserCard, ChatBrowserRun, ChatShotCard } from './ChatBrowserCard'
-import { chatBlocks, finalReplies, foldsOfTools, itemKey, pathShortener, prependChatPage, previousTodos, saidText, stageAgents, thoughtDurations, timeline, useChat, type ChatBlock, type TimelineEntry, type TurnAgent, type TurnFile } from '../chat-state'
+import { chatBlocks, disclosuresOfTools, finalReplies, itemKey, pathShortener, prependChatPage, previousTodos, saidText, stageAgents, thoughtDurations, timeline, useChat, type ChatBlock, type TimelineEntry, type TurnAgent, type TurnFile } from '../chat-state'
 import { DelegationRequests } from './AgentRequests'
 import { holdChat } from '../chat-watch'
 import { ChatDisclosureScope, ChatFindExpansion, setOpened, useDisclosure } from '../chat-disclosure'
 import { isCompaction, noticeSummary, readableNotice } from '../chat-notices'
 import { parseQuotes, withoutQuoteMarkers } from '../chat-quotes'
 import { formatTokens, isSubagent, thoughtFor, workedFor } from '../chat-tools'
-import { perform, useCore } from '../core-store'
+import { clearChatTodoReveal, perform, useCore } from '../core-store'
+import { findTodoChatTool } from '../todo-chat-locate'
 import { SourceTaskDraftButton, useSourceRepair } from './SourceTaskDraftButton'
 import { shownAccountName } from '../agent-accounts'
 import { ChatSurfaceContext, conversationSurface, useChatSurface, type ChatSurface } from './chat-surface'
@@ -497,7 +499,7 @@ function AssistantReply({ conversationId, item, completedAt, ending, blockKey }:
         <div className="chat-message-actions">
           <CopyButton text={shown} label={shown !== text ? t('ChatContextMenu.copyTranslation') : t('ConversationChat.copyReply')} />
           {completedAt !== undefined && <MessageTime at={completedAt} />}
-          {ending && (!compact || ending.state !== 'completed' || !foldedTurns.has(itemKey(ending))) && <><span className="chat-turn chat-turn-inline" data-state={ending.state}>{compact && ending.state === 'completed' ? helperDuration(ending) : turnText(ending)}</span>{compact && <HelperTurnCost turn={ending} />}</>}
+          {ending && (!compact || ending.state !== 'completed' || !foldedTurns.has(itemKey(ending))) && <><span className="chat-turn chat-turn-inline" data-state={ending.state}>{compact && ending.state === 'completed' ? helperDuration(ending) : turnText(ending)}</span>{!compact && <TurnPerformance turn={ending} agent={byStage.get(ending.stageId)?.agent ?? current.agent} collapsible />}{compact && <HelperTurnCost turn={ending} />}</>}
           {translated.foreign && <TranslateButton translated={translated} what={t('ConversationChat.thisReply')} />}
           <ForkButton item={item} />
           {parentId && <button type="button" className="link-button helper-quote-button" onClick={() => { addQuote(parentId, null, shown); focusChatInput(parentId) }}>{t('ConversationChat.quoteInMainConversation')}</button>}
@@ -511,6 +513,7 @@ function Item({ conversationId, item, completedAt, blockKey }: { conversationId:
   const ending = useContext(Endings).get(blockKey)
   const tools = useContext(ToolItems)
   const compact = useContext(ChatVariant) === 'compact'
+  const { byStage, current } = useContext(ChatAgent)
   switch (item.kind) {
     case 'user':
       if (isAgentCallResult(item)) return <AgentDelegationResult conversationId={conversationId} item={item} />
@@ -528,7 +531,7 @@ function Item({ conversationId, item, completedAt, blockKey }: { conversationId:
     case 'question':
       return <ChatRequestLine item={item} />
     case 'turn':
-      return <div className="chat-turn" data-state={item.state}>{compact && item.state === 'completed' ? helperDuration(item) : turnText(item)}{compact && <HelperTurnCost turn={item} />}</div>
+      return <div className="chat-turn" data-state={item.state}><span>{compact && item.state === 'completed' ? helperDuration(item) : turnText(item)}</span>{!compact && <TurnPerformance turn={item} agent={byStage.get(item.stageId)?.agent ?? current.agent} />}{compact && <HelperTurnCost turn={item} />}</div>
     case 'notice':
       return <ChatNotice conversationId={conversationId} item={item} />
     case 'todos':
@@ -634,6 +637,7 @@ function TurnChanges({ conversationId, fold, files, turn, reply, collapsible }: 
   const noBox = useRef<HTMLElement>(null)
   const translated = useTranslated(reply ? conversationId : null, reply?.key ?? '', reply?.text ?? '', reply !== null, noBox)
   const folds = useContext(Folds)
+  const { byStage, current } = useContext(ChatAgent)
   const surface = useChatSurface()
   const shorten = useContext(ChatPaths)
   const { added, removed } = files.reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 })
@@ -695,6 +699,7 @@ function TurnChanges({ conversationId, fold, files, turn, reply, collapsible }: 
         {reply && <CopyButton text={translated.shown} label={translated.shown !== reply.text ? t('ChatContextMenu.copyTranslation') : t('ConversationChat.copyReply')} />}
         {reply && <MessageTime at={turn.at} />}
         <span className="chat-turn-summary-static" data-state={turn.state}>{turnText(turn)}</span>
+        <TurnPerformance turn={turn} agent={byStage.get(turn.stageId)?.agent ?? current.agent} />
         {translated.foreign && <TranslateButton translated={translated} what={t('ConversationChat.thisReply')} />}
         <ForkButton item={turn} />
       </div>
@@ -987,12 +992,11 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
 
   // Brings a call into view from the working line's list of background work: opens the fold that
   // holds it and the call itself, then marks it for a moment so the eye finds it.
-  const foldOf = useMemo(() => foldsOfTools(blocks), [blocks])
-  const revealTool = useCallback((tool: Extract<ChatItem, { kind: 'tool' }>) => {
+  const disclosuresOf = useMemo(() => disclosuresOfTools(blocks), [blocks])
+  const revealTool = useCallback((tool: Extract<ChatItem, { kind: 'tool' }>, openDetails = true) => {
     const key = itemKey(tool)
-    const fold = foldOf.get(key)
-    if (fold) setOpened(id, fold, true)
-    setOpened(id, `call:${key}`, true)
+    for (const disclosure of disclosuresOf.get(key) ?? []) setOpened(id, disclosure, true)
+    if (openDetails) setOpened(id, `call:${key}`, true)
     pinned.current = false
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const element = list.current
@@ -1002,7 +1006,7 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
       target.dataset.flash = ''
       setTimeout(() => delete target.dataset.flash, 1500)
     }))
-  }, [id, foldOf])
+  }, [id, disclosuresOf])
 
   // Brings one of the user's messages into view, and marks it for a moment so the eye finds it.
   const jumpTo = useCallback((key: string) => jump(key), [])
@@ -1033,6 +1037,43 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
     olderRequest.current = { id, promise }
     return promise
   }, [id])
+
+  // Inspector to-dos locate their creating user_todo_add call (loading older history as needed),
+  // falling back to in-chat keyword find for manually added or unlinked items.
+  const todoReveal = useCore((s) => s.chatTodoReveal?.conversationId === id ? s.chatTodoReveal : null)
+  const { setOpen: setFindOpen } = find
+  useEffect(() => {
+    if (!todoReveal || !page || variant === 'compact') return
+    let cancelled = false
+    const finishFound = (tool: Extract<ChatItem, { kind: 'tool' }>) => {
+      clearChatTodoReveal(todoReveal.seq)
+      setFindOpen(false)
+      revealTool(tool, false)
+    }
+    const finishSearch = () => {
+      clearChatTodoReveal(todoReveal.seq)
+      findOpened()
+      seekFound(todoReveal.text, null)
+    }
+    const outcome = findTodoChatTool(items, todoReveal, Boolean(page.before))
+    if (outcome.kind === 'found') {
+      finishFound(outcome.tool)
+      return
+    }
+    if (outcome.kind === 'not-found') {
+      finishSearch()
+      return
+    }
+    void loadOlder().then((result) => {
+      if (cancelled || result === 'loaded') return
+      // Another caller may have prepended history while loadOlder settled; wait for that render's fresh disclosures.
+      if (useChat.getState()[id]?.items !== page.items) return
+      const fallback = findTodoChatTool(items, todoReveal, false)
+      if (fallback.kind === 'found') finishFound(fallback.tool)
+      else finishSearch()
+    })
+    return () => { cancelled = true }
+  }, [todoReveal, page, items, variant, id, loadOlder, revealTool, setFindOpen, findOpened, seekFound])
 
   const roots = useMemo(
     () => (conversation.projectPaths.length ? conversation.projectPaths : [conversation.workspacePath]),

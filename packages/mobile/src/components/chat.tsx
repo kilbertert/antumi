@@ -1,18 +1,19 @@
-import { createContext, useContext, useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react'
+import { Fragment, createContext, useContext, useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react'
 import { ActivityIndicator, Animated, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native'
 import {
-  Brain, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleX, FilePen, FileText, Globe, Hand, Info, ListChecks, RotateCcw, Search, ShieldQuestion, Terminal, Users, Wrench,
+  Brain, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleX, Clock, FilePen, FileText, Gauge, Globe, Hand, Info, ListChecks, RotateCcw, Search, ShieldQuestion, Terminal, Users, Wrench,
   type LucideIcon
 } from 'lucide-react-native'
 import {
-  CONTEXT_COMPACTED, agentResultCallIds, browserToolKind, commandExitCode, deliveredResults, diffCounts, formatTokens, isCommandTool, isPlanApproval, isPreviewTool, isSubagent,
-  isTerminalRunTool, parseHandoffMessage, parseQuotes, subagentBrief, terminalToolKind, toolDisplayStatus, toolRunStatus, withoutBranchSwitchNote, withoutDelegationWritingNote,
+  CONTEXT_COMPACTED, agentDescriptor, agentResultCallIds, browserToolKind, commandExitCode, deliveredResults, diffCounts, formatTokens, isCommandTool, isPlanApproval, isPreviewTool, isSubagent,
+  isTerminalRunTool, parseHandoffMessage, parseQuotes, shouldShowTurnPerformance, subagentBrief, terminalToolKind, toolDisplayStatus, toolRunStatus, withoutBranchSwitchNote, withoutDelegationWritingNote,
   type AgentKind, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatPermissionMode, type ChatQuestion, type Conversation
 } from '@antumi/protocol'
-import { readableNotice, turnText, usageLimitText, workedFor } from '../chat-text'
+import { readableNotice, turnMetricValues, turnPerformanceText, turnRequestLines, turnText, usageLimitText, workedFor } from '../chat-text'
+import { parseDiffLines } from '../diff-lines'
 import { strings, t } from '../i18n'
 import { agentName, isCommandRequest, modeName, relativePath } from '../labels'
-import { canOperate, imageUri, respond, retryTurn, viewsOnly } from '../session'
+import { canOperate, computerOf, discardImageUri, imageUri, respond, retryTurn, useSession, viewsOnly } from '../session'
 import { runSummary, toolLabel } from '../tool-labels'
 import { mono, radius, space, type, useTheme } from '../theme'
 import { AgentMark } from './agent-mark'
@@ -34,21 +35,42 @@ export type Tool = Extract<ChatItem, { kind: 'tool' }>
 
 export function ChatImageView({ image, size }: { image: ChatImage; size?: number }) {
   const theme = useTheme()
-  const [uri, setUri] = useState<string | null>(null)
+  const status = useSession((state) => state.status)
+  const computer = useSession((state) => state.current)
+  const pairedAt = useSession((state) => computerOf(state)?.pairedAt)
+  const key = computer + '/' + pairedAt + '/' + image.id
+  const [result, setResult] = useState<{ key: string; status: typeof status; uri: string | null } | null>(null)
+  const [retry, setRetry] = useState(0)
+  const [viewing, setViewing] = useState<string | null>(null)
   useEffect(() => {
     let live = true
-    void imageUri(image.id).then((loaded) => { if (live) setUri(loaded) })
+    void imageUri(image.id).then((uri) => { if (live) setResult({ key, status, uri }) })
     return () => { live = false }
-  }, [image.id])
-  const [viewing, setViewing] = useState(false)
+  }, [key, image.id, status, retry])
+  const uri = result?.key === key ? result.uri : null
+  const failed = !uri && result?.key === key && result.status === status && status !== 'connecting'
+  const open = () => {
+    if (uri) setViewing(key)
+    else if (failed) {
+      setResult(null)
+      setRetry((count) => count + 1)
+    }
+  }
   const width = size ?? Math.min(220, image.width)
   const height = size ?? (width * image.height) / image.width
   return (
     <>
-      <Pressable accessibilityRole="imagebutton" accessibilityLabel={t('viewImage')} disabled={!uri} onPress={() => setViewing(true)} style={[styles.image, { width, height, backgroundColor: theme.raised }]}>
-        {uri ? <Image source={{ uri }} style={StyleSheet.absoluteFill} resizeMode="cover" /> : <ActivityIndicator color={theme.text3} />}
+      <Pressable accessibilityRole="imagebutton" accessibilityLabel={t(failed ? 'retryImage' : 'viewImage')} disabled={!uri && !failed} onPress={open} style={[styles.image, { width, height, backgroundColor: theme.raised }]}>
+        {uri ? <Image source={{ uri }} style={StyleSheet.absoluteFill} resizeMode="cover" onError={() => {
+          discardImageUri(image.id, uri)
+          setResult({ key, status, uri: null })
+          setViewing(null)
+        }} /> : failed ? <>
+          <RotateCcw size={18} color={theme.textMuted} />
+          {width >= 120 ? <Text style={[type.caption, { color: theme.textMuted }]}>{t('retry')}</Text> : null}
+        </> : <ActivityIndicator color={theme.text3} />}
       </Pressable>
-      {viewing && uri ? <ImageViewer uri={uri} width={image.width} height={image.height} onClose={() => setViewing(false)} /> : null}
+      {viewing === key && uri ? <ImageViewer uri={uri} width={image.width} height={image.height} onClose={() => setViewing(null)} /> : null}
     </>
   )
 }
@@ -145,7 +167,7 @@ const DIFF_LINES = 300
 function DiffView({ diff }: { diff: ChatDiff }) {
   const theme = useTheme()
   const relative = useRelative()
-  const lines = diff.patch.split('\n').filter((line) => !/^(diff --git|index |--- |\+\+\+ )/.test(line))
+  const lines = parseDiffLines(diff.patch)
   const shown = lines.slice(0, DIFF_LINES)
   const change = diff.change === 'add' ? `${t('newFile')} ` : diff.change === 'delete' ? `${t('deletedFile')} ` : ''
   return (
@@ -154,14 +176,14 @@ function DiffView({ diff }: { diff: ChatDiff }) {
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
         <View>
           {shown.map((line, index) => {
-            const added = line.startsWith('+')
-            const removed = line.startsWith('-')
-            const hunk = line.startsWith('@@')
+            const added = line.kind === 'added'
+            const removed = line.kind === 'removed'
+            const hunk = line.kind === 'hunk'
             return (
               <Text key={index} style={[styles.outputText, {
                 color: added ? theme.success : removed ? theme.danger : hunk ? theme.text3 : theme.textMuted,
                 backgroundColor: added ? theme.successSoft : removed ? theme.dangerSoft : 'transparent'
-              }]}>{line || ' '}</Text>
+              }]}>{line.text || ' '}</Text>
             )
           })}
         </View>
@@ -539,11 +561,52 @@ export function UsageLimitLine({ item }: { item: Extract<ChatItem, { kind: 'usag
   return <NoticeLine text={usageLimitText(item)} tone={item.status === 'continued' ? 'info' : 'warning'} />
 }
 
-// How a turn ended: a quiet line when it completed, a notice when it did not.
-export function TurnEnd({ item }: { item: Extract<ChatItem, { kind: 'turn' }> }) {
+// How a turn ended: a quiet line when it completed, a notice when it did not, with per-request TTFB and TPS.
+export function TurnEnd({ item, agent }: { item: Extract<ChatItem, { kind: 'turn' }>; agent: AgentKind }) {
   const theme = useTheme()
-  if (item.state !== 'completed') return <NoticeLine text={turnText(item)} tone={item.state === 'interrupted' ? 'warning' : 'error'} />
-  return <Text style={[type.micro, styles.turnEnd, { color: theme.text3 }]}>{turnText(item)}</Text>
+  const [open, setOpen] = useState(false)
+  const capability = agentDescriptor(agent).capabilities.turnMetrics
+  const showMetrics = shouldShowTurnPerformance(item, capability)
+  const requests = showMetrics ? turnRequestLines(item, capability) : []
+  const expandable = requests.length > 1
+  const count = expandable ? t('turnRequestsCount', { count: requests.length }) : null
+  const muted = [type.micro, { color: theme.text3 }]
+  return (
+    <View style={styles.turnWrap}>
+      {item.state !== 'completed'
+        ? <NoticeLine text={turnText(item)} tone={item.state === 'interrupted' ? 'warning' : 'error'} />
+        : <Text style={[type.micro, styles.turnEnd, { color: theme.text3 }]}>{turnText(item)}</Text>}
+      {showMetrics ? (
+        <Pressable
+          accessible
+          accessibilityLabel={[turnPerformanceText(item, capability), count].filter(Boolean).join(' · ')}
+          accessibilityRole={expandable ? 'button' : undefined}
+          accessibilityState={expandable ? { expanded: open } : undefined}
+          disabled={!expandable}
+          onPress={() => setOpen((value) => !value)}
+          style={styles.turnMetricsRow}
+        >
+          {/* Icons in place of the names, which the expanded list spells out. */}
+          {turnMetricValues(item, capability).map(({ metric, value }, index) => (
+            <Fragment key={metric}>
+              {index > 0 ? <Text style={muted}>·</Text> : null}
+              {metric === 'ttfb' ? <Clock size={12} color={theme.text3} /> : <Gauge size={12} color={theme.text3} />}
+              <Text style={muted}>{value}</Text>
+            </Fragment>
+          ))}
+          {count ? <Text style={muted}>· {count}</Text> : null}
+          {expandable ? (open ? <ChevronDown size={12} color={theme.text3} /> : <ChevronRight size={12} color={theme.text3} />) : null}
+        </Pressable>
+      ) : null}
+      {showMetrics && expandable && open ? (
+        <View style={[styles.turnRequestsList, { borderLeftColor: theme.border }]}>
+          {requests.map((line, index) => (
+            <Text key={index} style={[type.micro, { color: theme.textMuted }]}>{line}</Text>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  )
 }
 
 export function TodosCard({ item }: { item: Extract<ChatItem, { kind: 'todos' }> }) {
@@ -593,7 +656,7 @@ export function WorkingLine({ doing }: { doing: string | null }) {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  image: { borderRadius: radius.md, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
+  image: { borderRadius: radius.md, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', gap: space.xs },
   userRow: { alignItems: 'flex-end', gap: space.xs },
   userImages: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs, justifyContent: 'flex-end' },
   bubble: { maxWidth: '86%', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 20, borderBottomRightRadius: 6 },
@@ -615,7 +678,10 @@ const styles = StyleSheet.create({
   divider: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   rule: { flex: 1, height: StyleSheet.hairlineWidth },
   retry: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: radius.pill, paddingHorizontal: space.md, paddingVertical: 7, marginLeft: space.lg },
+  turnWrap: { gap: 2 },
   turnEnd: { paddingHorizontal: space.xs },
+  turnMetricsRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: space.xs },
+  turnRequestsList: { marginLeft: space.sm, paddingLeft: space.sm, borderLeftWidth: StyleSheet.hairlineWidth, gap: 2 },
   stepDetail: { flex: 1 },
   output: { borderRadius: radius.sm, padding: space.sm, marginBottom: space.sm },
   outputText: { fontFamily: mono, fontSize: 12, lineHeight: 18 },

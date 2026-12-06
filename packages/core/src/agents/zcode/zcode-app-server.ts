@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { z } from 'zod'
-import { CONTEXT_COMPACTED, RESERVED_MCP_SERVER_NAME, type ApprovalChoice, type ChatDecision, type ChatImage, type ChatModel, type ChatOption, type ChatTodo, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
+import { CONTEXT_COMPACTED, RESERVED_MCP_SERVER_NAME, type ApprovalChoice, type ChatDecision, type ChatImage, type ChatModel, type ChatModelRequest, type ChatOption, type ChatTodo, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
 import { antumiReadTools } from '../../agent-command'
 import { offeredCommand } from '../../agent-commands'
 import { startNote } from '../../agent-prompt'
@@ -13,6 +13,7 @@ import { ChatQueue } from '../../chat-queue'
 import { StageState } from '../../chat-stage-state'
 import { referencePathIn } from '../../reference-paths'
 import { Rejection } from '../../rejection'
+import { createRequestDraft, finalizeRequestDraft, recordVisibleText, visibleOutputTokens, type RequestDraft } from '../../turn-requests'
 import { describeClaudeTool, inputDiffs, inputText } from '../claude/claude-stream'
 import { antumiMode, isZCodeMode, ZCODE_MODES, type ZCodePermissionMode } from './zcode-modes'
 import { CommandAck, DeltaOp, Frame, PermissionRequest, ResumedSession, Row, RowChange, RowDelta, SessionState, Snapshot, StateUpdated, StorageState, SubagentRow, TextRow, ToolRow, TopicFrame, TurnHeaderRow, UserInputRequest, UserInputRow, WireFrame, type SessionConfig, type SessionSettings } from './zcode-schema'
@@ -55,10 +56,16 @@ type Turn = {
   began: number
   // The turnHeader row ZCode keeps for it, once it does.
   rowId: number | null
+  turnId: string | null
   resumed: boolean
   reply: string
   // What the session had used when the turn began, to tell what the turn itself used.
   used: { input: number; output: number; cacheRead: number; cacheWrite: number }
+  requests: RequestDraft[]
+  currentRequest: RequestDraft | null
+  activeTools: Set<string>
+  settledTools: Set<string>
+  sawRowDelta: boolean
   model: string | null
 }
 
@@ -80,8 +87,8 @@ export class ZCodeAppServer implements ChatDriver {
   private readonly optionErrors = new Map<string, string>()
   // Answers owed to ZCode's requests, by its request id.
   private readonly owed = new Map<string, unknown>()
-  // Initial switches a resumed session still needs to match what the conversation chose, sent one
-  // at a time: a second sent on the same revision is refused as stale.
+  // Initial switches a session still needs to match what the conversation chose, sent one at a
+  // time: a second sent on the same revision is refused as stale.
   private readonly initial = new Map<string, unknown>()
   private readonly initialTried = new Set<'mode' | 'model'>()
   // The revision the last of them was sent on, until the state it changed comes back.
@@ -108,6 +115,8 @@ export class ZCodeAppServer implements ChatDriver {
   private baseline = 0
   // The frame a fragment completed, for the log to keep in its place.
   private readonly assembled = new Map<string, unknown>()
+  // The deltas of the batch being applied that come after the current one.
+  private ahead: unknown[] = []
   private sessionId: string | null
   private persisted: boolean
   private snapshotRead = false
@@ -126,6 +135,7 @@ export class ZCodeAppServer implements ChatDriver {
   private serial = 0
   private turns = 0
   private turn: Turn | null = null
+  private turnRequests: Array<{ turn: string; requests: ChatModelRequest[] }> = []
   private messages: StageMessage[] = []
 
   constructor(stageId: string, private readonly options: ChatStageOptions, private readonly catalogOnly = false) {
@@ -156,8 +166,18 @@ export class ZCodeAppServer implements ChatDriver {
         break
       case 'item': this.items.put(entry.item, entry.at); break
       case 'ask':
-      case 'answer': this.antumi.apply(entry); break
+      case 'answer':
+        if (entry.dir === 'ask') {
+          const req = this.ensureTurnRequest()
+          if (req) req.hadToolCall = true
+        }
+        this.antumi.apply(entry)
+        if (entry.dir === 'answer' && this.turn && !this.antumi.pending && this.pending.size === 0 && this.turn.activeTools.size === 0) {
+          this.closeTurnRequest()
+        }
+        break
       case 'exit': this.ended(entry.stderr, entry.at); break
+      case 'requests': this.items.attachRequests(entry.turn, entry.requests, entry.at); break
       case 'reply': break
     }
     if (this.snapshotRead && this.settingsRead) this.checkInitial()
@@ -195,6 +215,7 @@ export class ZCodeAppServer implements ChatDriver {
   providerSessionId(): string | null { return this.persisted ? this.sessionId : null }
   canSteer(): boolean { return Boolean(this.turn && this.turn.rowId !== null && !this.stopping) }
   queuedToSend() { return this.ready() && !this.turn && !this.changing() ? this.queue.next() : null }
+  takeTurnRequests(): Array<{ turn: string; requests: ChatModelRequest[] }> { const taken = this.turnRequests; this.turnRequests = []; return taken }
   takeMessages(): StageMessage[] { const taken = this.messages; this.messages = []; return taken }
 
   explainFailure(stderr: string): string | null {
@@ -270,8 +291,7 @@ export class ZCodeAppServer implements ChatDriver {
       const model = models.find((each) => each.id === value)
       if (!model) throw new Rejection('chat-option-invalid', `ZCode 没有提供模型 ${value}`)
       const [provider, ...rest] = value.split('/')
-      const thought = config.thought && model.efforts.includes(config.thought) ? config.thought : model.efforts[0] ?? config.thought ?? 'disabled'
-      return this.command('switchModelConfig', { provider, model: rest.join('/'), thought }, { baseRevision: this.session.revision ?? 0 }, id)
+      return this.command('switchModelConfig', { provider, model: rest.join('/'), thought: this.thoughtFor(value, null) ?? (config.thought || 'disabled') }, { baseRevision: this.session.revision ?? 0 }, id)
     }
     const current = models.find((each) => each.id === this.currentModelId())
     if (!current?.efforts.includes(value) || !config.provider || !config.model) throw new Rejection('chat-option-invalid', `当前模型不支持 effort: ${value}`)
@@ -398,8 +418,10 @@ export class ZCodeAppServer implements ChatDriver {
     const frame = this.command('createSession', {
       workspaceId: this.options.cwd,
       ...(this.directories().length ? { additionalDirectories: this.directories() } : {}),
-      // Always named: left out, ZCode starts a session in its workspace default, which is yolo.
-      config: { mode: mode.mode, planEnabled: mode.planEnabled, ...(preferred ? { provider: preferred.provider, model: preferred.model } : {}), ...(this.options.preferred?.effort ? { thought: this.options.preferred.effort } : {}) },
+      // Mode always named: left out, ZCode starts a session in its workspace default, which is yolo.
+      // No effort: ZCode 4.1 drops the whole config for one it does not offer, so it is switched to
+      // once the session's levels are known.
+      config: { mode: mode.mode, planEnabled: mode.planEnabled, ...(preferred ? { provider: preferred.provider, model: preferred.model } : {}) },
       ...(this.catalogOnly ? {} : { mcpServers: this.mcpServers() })
     }, {}, ID.create)
     return frame
@@ -418,31 +440,61 @@ export class ZCodeAppServer implements ChatDriver {
     return provider && rest.length ? { provider, model: rest.join('/') } : null
   }
 
-  // A resumed session runs as it last did; what the conversation chose since is switched to once.
+  // A resumed session runs as it last did, and a new one may lack a reasoning level: what the
+  // conversation chose is switched to once.
   private checkInitial(): void {
     if (this.initialSettled || this.initial.size) return
     if (this.catalogOnly) { this.initialSettled = true; return }
     // A switch is judged on the state it changed, which comes with a newer revision.
     if (this.initialRevision !== null && (this.session.revision ?? 0) <= this.initialRevision) return
-    const next = this.options.resume ? this.nextInitial() : null
+    const next = this.nextInitial()
     if (!next) { this.settle(); return }
     this.initialTried.add(next.step)
     this.initialRevision = this.session.revision ?? 0
     this.initial.set(`zcode-initial-${next.step}`, next.frame)
   }
 
-  // What a resumed session still needs to run as the conversation chose: its mode, then its model
-  // with the effort chosen for it.
+  // What a session still needs to run as the conversation chose: a resumed one its mode, then its
+  // model; either one a reasoning level its model offers, as ZCode 4.1 fails every turn of a
+  // selection without one (4.0 filled in its default).
   private nextInitial(): { step: 'mode' | 'model'; frame: unknown } | null {
     const config = this.session.config ?? {}
     const mode = this.startMode()
-    if (!this.initialTried.has('mode') && antumiMode(config, this.readOnlyChosen) !== mode) return { step: 'mode', frame: this.change('permissionMode', mode, 'zcode-initial-mode') }
-    const model = this.intendedModel()
-    const effort = this.intendedEffort(model)
-    if (this.initialTried.has('model') || !model || (model.id === this.currentModelId() && (!effort || effort === config.thought))) return null
-    const [provider, ...rest] = model.id.split('/')
-    const thought = effort ?? (config.thought && model.efforts.includes(config.thought) ? config.thought : model.efforts[0] ?? config.thought ?? 'disabled')
-    return { step: 'model', frame: this.command('switchModelConfig', { provider, model: rest.join('/'), thought }, { baseRevision: this.session.revision ?? 0 }, 'zcode-initial-model') }
+    const resumed = Boolean(this.options.resume)
+    if (resumed && !this.initialTried.has('mode') && antumiMode(config, this.readOnlyChosen) !== mode) return { step: 'mode', frame: this.change('permissionMode', mode, 'zcode-initial-mode') }
+    if (this.initialTried.has('model')) return null
+    // A new session runs the model it was made with; one ZCode did not take is for settle() to refuse.
+    const current = this.currentModelId()
+    const target = resumed ? this.intendedModel()?.id ?? null : current
+    if (!target) return null
+    const thought = this.thoughtFor(target, this.options.preferred?.effort ?? null)
+    if (target === current && (thought === null || thought === config.thought)) return null
+    const [provider, ...rest] = target.split('/')
+    return { step: 'model', frame: this.command('switchModelConfig', { provider, model: rest.join('/'), thought: thought ?? (config.thought || 'disabled') }, { baseRevision: this.session.revision ?? 0 }, 'zcode-initial-model') }
+  }
+
+  // The level to run a model at, among those ZCode offers for it: the one chosen, else the session's
+  // own, else ZCode's default. None where it offers none.
+  private thoughtFor(id: string, chosen: string | null): string | null {
+    const { levels, defaultLevel } = this.reasoning(id)
+    const own = this.session.config?.thought
+    if (chosen && levels.includes(chosen)) return chosen
+    if (own && levels.includes(own)) return own
+    return defaultLevel && levels.includes(defaultLevel) ? defaultLevel : levels[0] ?? null
+  }
+
+  private reasoning(id: string): { levels: string[]; defaultLevel: string | null } {
+    return this.ownReasoning(id) ?? { levels: this.offered().find((model) => model.id === id)?.efforts ?? [], defaultLevel: null }
+  }
+
+  // ZCode's own levels for a model, which may differ from a model provider's efforts for it: from
+  // its catalog, else the session's for the model it runs.
+  private ownReasoning(id: string): { levels: string[]; defaultLevel: string | null } | null {
+    const listed = this.settings?.model?.available.find((model) => modelId(model.ref.providerId, model.ref.modelId) === id)?.reasoning
+    if (listed) return { levels: listed.levels.map((level) => level.value), defaultLevel: listed.defaultLevel ?? null }
+    const config = this.session.config ?? {}
+    if (id === this.currentModelId() && config.thoughtLevels?.length) return { levels: config.thoughtLevels, defaultLevel: null }
+    return null
   }
 
   // The model the conversation chose, where the stage offers it; none chosen, the one it runs; on a
@@ -452,11 +504,6 @@ export class ZCodeAppServer implements ChatDriver {
     const offered = this.offered()
     const wanted = preferred ? modelId(preferred.provider, preferred.model) : this.currentModelId()
     return offered.find((model) => model.id === wanted) ?? (this.options.providerModels ? offered.find((model) => model.isDefault) ?? offered[0] ?? null : null)
-  }
-
-  private intendedEffort(model: ChatModel | null): string | null {
-    const effort = this.options.preferred?.effort
-    return effort && model?.efforts.includes(effort) ? effort : null
   }
 
   // Ready, once the session runs as chosen: in the chosen mode, as a stage may not run freer than
@@ -513,17 +560,64 @@ export class ZCodeAppServer implements ChatDriver {
     else if (!steer) this.open(message, at)
   }
 
+  private ensureTurnRequest(): RequestDraft | null {
+    const turn = this.turn
+    if (!turn) return null
+    if (!turn.currentRequest) {
+      turn.currentRequest = createRequestDraft(null)
+    }
+    return turn.currentRequest
+  }
+
+  private closeTurnRequest(): void {
+    const turn = this.turn
+    if (!turn) return
+    if (turn.currentRequest) {
+      turn.requests.push(turn.currentRequest)
+      turn.currentRequest = null
+    }
+  }
+
+  private belongsToCurrentTurn(row: { rowId: number; turnId?: string }): boolean {
+    const turn = this.turn
+    if (!turn) return false
+    if (turn.turnId && row.turnId && row.turnId !== turn.turnId) return false
+    if (turn.rowId !== null && row.rowId < turn.rowId) return false
+    return true
+  }
+
   private open(message: Sent, at: number): Turn {
     this.queue.sent(message.ref)
     this.turns++
     this.stopping = false
     const used = this.session.usage?.cumulative
-    const turn: Turn = { ref: message.ref, began: at, rowId: null, resumed: false, reply: '', used: { input: used?.inputTokens ?? 0, output: used?.outputTokens ?? 0, cacheRead: used?.cacheReadTokens ?? 0, cacheWrite: used?.cacheWriteTokens ?? 0 }, model: this.currentModelId() }
+    const cumOut = used?.outputTokens ?? 0
+    const turn: Turn = {
+      ref: message.ref,
+      began: at,
+      rowId: null,
+      turnId: null,
+      resumed: false,
+      reply: '',
+      used: { input: used?.inputTokens ?? 0, output: cumOut, cacheRead: used?.cacheReadTokens ?? 0, cacheWrite: used?.cacheWriteTokens ?? 0 },
+      requests: [],
+      currentRequest: null,
+      activeTools: new Set(),
+      settledTools: new Set(),
+      sawRowDelta: false,
+      model: this.currentModelId()
+    }
     this.turn = turn
     this.state.set({ turnUsage: null })
     this.items.put({ id: `u:${message.ref}`, kind: 'user', text: message.text, images: message.images }, at)
     this.messages.push({ role: 'user', text: messageText(message.text, message.images), eventKey: `chat:${message.ref}:user`, complete: false })
     return turn
+  }
+
+  private finishPending(): void {
+    if (this.turn && this.pending.size === 0 && !this.antumi.pending && this.turn.activeTools.size === 0) {
+      this.closeTurnRequest()
+    }
   }
 
   // Our answer to one of ZCode's requests: the card it answered shows how.
@@ -535,13 +629,18 @@ export class ZCodeAppServer implements ChatDriver {
     if (!pending) return
     const item = this.items.get(pending.itemId)
     if (pending.kind === 'question') {
-      if (item?.kind !== 'question') return
-      const answer = z.looseObject({ action: z.string(), content: z.looseObject({ answers: z.record(z.string(), z.string()).optional() }).optional() }).safeParse(result).data
-      const answers = answer?.action === 'accept' && answer.content?.answers ? Object.fromEntries(Object.entries(answer.content.answers).map(([question, labels]) => [question, labels.split(', ')])) : null
-      this.items.put({ ...item, answers, resolution: answers ? 'answered' : 'cancelled' }, at)
+      if (item?.kind === 'question') {
+        const answer = z.looseObject({ action: z.string(), content: z.looseObject({ answers: z.record(z.string(), z.string()).optional() }).optional() }).safeParse(result).data
+        const answers = answer?.action === 'accept' && answer.content?.answers ? Object.fromEntries(Object.entries(answer.content.answers).map(([question, labels]) => [question, labels.split(', ')])) : null
+        this.items.put({ ...item, answers, resolution: answers ? 'answered' : 'cancelled' }, at)
+      }
+      this.finishPending()
       return
     }
-    if (item?.kind !== 'approval') return
+    if (item?.kind !== 'approval') {
+      this.finishPending()
+      return
+    }
     if (pending.kind === 'plan') {
       const answer = z.looseObject({ action: z.string(), content: z.looseObject({ answer: z.string().optional() }).optional() }).safeParse(result).data
       const approved = answer?.action === 'accept' && answer.content?.answer === 'approve'
@@ -550,6 +649,7 @@ export class ZCodeAppServer implements ChatDriver {
       const mode = approved ? this.planMode ?? antumiMode({ mode: this.session.config?.mode }, this.readOnlyChosen) : null
       this.planMode = null
       this.items.put({ ...item, resolution: approved ? (mode && mode !== 'ask' ? 'allowedForSession' : 'allowed') : cancelled ? 'cancelled' : 'denied', ...(mode ? { mode } : {}) }, at)
+      this.finishPending()
       return
     }
     // The answer is the chosen option's own response, or a refusal in the user's words.
@@ -559,6 +659,7 @@ export class ZCodeAppServer implements ChatDriver {
     const decision = option ? decisionOf(option.kind) : 'deny'
     if (decision === 'deny') this.denied.add(pending.toolItemId)
     this.items.put({ ...item, resolution: decision === 'allow' ? 'allowed' : decision === 'allowForSession' ? 'allowedForSession' : this.stopping ? 'cancelled' : 'denied', chosen: option?.optionId ?? null }, at)
+    this.finishPending()
   }
 
   private receive(raw: unknown, at: number): void {
@@ -630,6 +731,7 @@ export class ZCodeAppServer implements ChatDriver {
       // Nothing changed, so no newer revision comes: what follows need not wait for one.
       if (refused || ack?.status === 'noop' || ack?.status === 'duplicate') this.initialRevision = null
       if (refused && id === 'zcode-initial-model') {
+        if (!this.options.resume) { this.items.notice('warning', `ZCode 没能设置思考强度：${reason}`, at); return }
         if (this.options.providerModels) { this.startError = `ZCode 没能切到服务商的模型：${reason}`; return }
         this.items.notice('warning', `ZCode 未采用保存的模型：${reason}`, at)
       }
@@ -674,6 +776,8 @@ export class ZCodeAppServer implements ChatDriver {
   private permission(rawId: string | number, raw: unknown, at: number): void {
     const request = PermissionRequest.safeParse(raw).data
     if (!request) { this.owed.set(String(rawId), { id: rawId, error: { code: -32602, message: 'unreadable permission request' } }); return }
+    const req = this.ensureTurnRequest()
+    if (req) req.hadToolCall = true
     const input = record(request.input)
     const toolItemId = `tool:${request.toolCallId}`
     const itemId = `a:${request.requestId}`
@@ -723,6 +827,8 @@ export class ZCodeAppServer implements ChatDriver {
   private userInput(rawId: string | number, raw: unknown, at: number): void {
     const request = UserInputRequest.safeParse(raw).data
     if (!request) { this.owed.set(String(rawId), { id: rawId, result: { action: 'cancel' } }); return }
+    const req = this.ensureTurnRequest()
+    if (req) req.hadToolCall = true
     const input = record(request.input)
     if (request.schema?.interaction === 'plan_approval' || request.toolName === 'ExitPlanMode') {
       const itemId = `a:${request.requestId}`
@@ -758,7 +864,12 @@ export class ZCodeAppServer implements ChatDriver {
     const topic = TopicFrame.safeParse(whole).data
     if (!topic) return
     if (topic.payload.kind === 'snapshot') { this.snapshot(topic.payload.snapshot, at); return }
-    for (const delta of topic.payload.deltas) this.delta(delta, at)
+    const deltas = topic.payload.deltas
+    deltas.forEach((delta, index) => {
+      this.ahead = deltas.slice(index + 1)
+      this.delta(delta, at)
+    })
+    this.ahead = []
   }
 
   private snapshot(raw: unknown, at: number): void {
@@ -785,6 +896,14 @@ export class ZCodeAppServer implements ChatDriver {
         const delta = RowDelta.safeParse(raw).data
         const text = TextRow.safeParse(delta ? this.rows.get(delta.rowId) : undefined).data
         if (!delta || !text || delta.rowId <= this.baseline) return
+        if (this.turn && this.belongsToCurrentTurn(text)) {
+          this.turn.sawRowDelta = true
+          const req = this.ensureTurnRequest()
+          if (req) {
+            if (text.kind === 'reasoning') req.hadThinking = true
+            else recordVisibleText(req, delta.append, at)
+          }
+        }
         this.rows.set(delta.rowId, { ...text, text: text.text + delta.append })
         this.items.append(`${text.kind === 'assistantText' ? 'assistant' : 'reasoning'}:${delta.rowId}`, delta.append)
         return
@@ -804,12 +923,24 @@ export class ZCodeAppServer implements ChatDriver {
     const window = this.session.usage?.contextWindow
     if (window) this.state.setContext({ used: window.usedTokens, window: window.maxTokens })
     const phase = this.session.control?.phase
-    if (this.turn && this.turn.rowId === null && phase && /^completed|^error$/.test(phase) && this.turnStarted) this.finish(phaseState(phase), this.lastError(), at)
+    if (this.turn && this.turn.rowId === null && phase && /^completed|^error$/.test(phase) && this.turnStarted) {
+      this.finish(phaseState(phase), this.lastError(), at)
+    }
     if (phase === 'running' || phase === 'prewarming') this.turnStarted = true
   }
 
   private lastError(): string | null {
-    return this.session.control?.lastError?.message ?? null
+    return errorText(this.session.control?.lastError)
+  }
+
+  // ZCode sends a failed turn's header ahead of the state saying why, in the same batch: the reason
+  // is read from there rather than reordering the batch, which turn handling depends on.
+  private errorAhead(): string | null {
+    for (const delta of this.ahead) {
+      const control = StateUpdated.safeParse(delta).data?.patch.control
+      if (control) return errorText(control.lastError)
+    }
+    return null
   }
 
   private row(row: Row, at: number): void {
@@ -822,6 +953,10 @@ export class ZCodeAppServer implements ChatDriver {
     const text = TextRow.safeParse(row)
     if (text.success) {
       const kind = text.data.kind === 'assistantText' ? 'assistant' : 'reasoning'
+      if (this.belongsToCurrentTurn(text.data)) {
+        const req = this.ensureTurnRequest()
+        if (req && kind === 'reasoning') req.hadThinking = true
+      }
       if (!text.data.text && text.data.state === 'streaming') { this.items.put({ id: `${kind}:${row.rowId}`, kind, text: '', streaming: true }, at); return }
       this.items.put({ id: `${kind}:${row.rowId}`, kind, text: text.data.text, streaming: text.data.state === 'streaming' }, at)
       if (kind === 'assistant' && this.turn && text.data.text.trim()) this.turn.reply = text.data.text
@@ -831,6 +966,25 @@ export class ZCodeAppServer implements ChatDriver {
     if (tool.success) return this.tool(tool.data, at)
     const subagent = SubagentRow.safeParse(row)
     if (subagent.success) {
+      if (this.turn && this.belongsToCurrentTurn(subagent.data)) {
+        const subId = `subagent:${row.rowId}`
+        const settled = subagent.data.status !== 'running'
+        if (!settled) {
+          if (!this.turn.settledTools.has(subId)) {
+            const req = this.ensureTurnRequest()
+            if (req) req.hadToolCall = true
+            this.turn.activeTools.add(subId)
+          }
+        } else if (!this.turn.settledTools.has(subId)) {
+          this.turn.settledTools.add(subId)
+          this.turn.activeTools.delete(subId)
+          const req = this.ensureTurnRequest()
+          if (req) req.hadToolCall = true
+          if (this.turn.activeTools.size === 0 && this.pending.size === 0 && !this.antumi.pending) {
+            this.closeTurnRequest()
+          }
+        }
+      }
       const status = subagent.data.status === 'running' ? 'running' : subagent.data.status === 'success' ? 'done' : subagent.data.status === 'cancelled' ? 'interrupted' : 'failed'
       this.items.put({ id: `tool:sub:${row.rowId}`, kind: 'tool', name: 'Agent', title: subagent.data.subagentType, input: null, status, output: subagent.data.summaryText ? clip(subagent.data.summaryText) : null, diffs: [] }, at)
       return
@@ -843,23 +997,44 @@ export class ZCodeAppServer implements ChatDriver {
     const message = row.sourceCommandId ? this.sent.get(row.sourceCommandId) : undefined
     if (row.state === 'running') {
       this.turnStarted = true
-      if (this.turn && this.turn.rowId === null && (!message || message.ref === this.turn.ref)) { this.turn.rowId = row.rowId; return }
+      if (this.turn && this.turn.rowId === null && (!message || message.ref === this.turn.ref)) {
+        this.turn.rowId = row.rowId
+        this.turn.turnId = row.turnId ?? null
+        return
+      }
       if (this.turn) return
       // A turn ZCode started itself (background work reporting back), or a message sent into the
       // last turn that it ran on its own after all.
       if (message && row.sourceCommandId) {
         this.sent.set(row.sourceCommandId, { ...message, steer: false })
-        this.open(message, at).rowId = row.rowId
+        const opened = this.open(message, at)
+        opened.rowId = row.rowId
+        opened.turnId = row.turnId ?? null
         return
       }
       this.turns++
       const used = this.session.usage?.cumulative
-      this.turn = { ref: `zcode:${row.rowId}`, began: row.startedAt ?? at, rowId: row.rowId, resumed: true, reply: '', used: { input: used?.inputTokens ?? 0, output: used?.outputTokens ?? 0, cacheRead: used?.cacheReadTokens ?? 0, cacheWrite: used?.cacheWriteTokens ?? 0 }, model: this.currentModelId() }
+      const cumOut = used?.outputTokens ?? 0
+      this.turn = {
+        ref: `zcode:${row.rowId}`,
+        began: row.startedAt ?? at,
+        rowId: row.rowId,
+        turnId: row.turnId ?? null,
+        resumed: true,
+        reply: '',
+        used: { input: used?.inputTokens ?? 0, output: cumOut, cacheRead: used?.cacheReadTokens ?? 0, cacheWrite: used?.cacheWriteTokens ?? 0 },
+        requests: [],
+        currentRequest: null,
+        activeTools: new Set(),
+        settledTools: new Set(),
+        sawRowDelta: false,
+        model: this.currentModelId()
+      }
       return
     }
     // A row of an earlier turn comes again with others; only this turn's own ends it.
     if (this.turn && (this.turn.rowId === row.rowId || (this.turn.rowId === null && message?.ref === this.turn.ref))) {
-      this.finish(headerState(row.state), row.state === 'failed' ? this.lastError() ?? 'ZCode 回合失败' : null, at, row)
+      this.finish(headerState(row.state), row.state === 'failed' ? this.errorAhead() ?? this.lastError() ?? 'ZCode 回合失败' : null, at, row)
     }
   }
 
@@ -875,6 +1050,7 @@ export class ZCodeAppServer implements ChatDriver {
     if (message) {
       // Into a turn already running: shown once ZCode took it.
       if (message.steer) {
+        if (this.turn) this.closeTurnRequest()
         this.queue.sent(message.ref)
         this.items.put({ id: `u:${message.ref}`, kind: 'user', text: message.text, images: message.images, steer: true }, at)
         this.messages.push({ role: 'user', text: messageText(message.text, message.images), eventKey: `chat:${message.ref}:user`, complete: false })
@@ -883,10 +1059,31 @@ export class ZCodeAppServer implements ChatDriver {
     }
     // A message from another of ZCode's clients, or one it wrote itself.
     if (row.origin !== 'realUser') return
+    if (this.turn && this.turn.rowId !== null) {
+      this.closeTurnRequest()
+    }
     this.items.put({ id: `u:zcode:${row.rowId}`, kind: 'user', text: row.text, images: [], ...(this.turn && this.turn.rowId !== null ? { steer: true } : {}) }, at)
   }
 
   private tool(row: z.infer<typeof ToolRow>, at: number): void {
+    if (this.turn && this.belongsToCurrentTurn(row)) {
+      const settled = row.status === 'success' || row.status === 'error' || row.status === 'cancelled'
+      if (!settled) {
+        if (!this.turn.settledTools.has(row.toolCallId)) {
+          const req = this.ensureTurnRequest()
+          if (req) req.hadToolCall = true
+          this.turn.activeTools.add(row.toolCallId)
+        }
+      } else if (!this.turn.settledTools.has(row.toolCallId)) {
+        this.turn.settledTools.add(row.toolCallId)
+        this.turn.activeTools.delete(row.toolCallId)
+        const req = this.ensureTurnRequest()
+        if (req) req.hadToolCall = true
+        if (this.turn.activeTools.size === 0 && this.pending.size === 0 && !this.antumi.pending) {
+          this.closeTurnRequest()
+        }
+      }
+    }
     const input = record(row.input ?? safeJson(row.inputText))
     if (row.toolName === 'TodoWrite') {
       const todos = z.array(TODO).catch([]).parse(input.todos).map((todo): ChatTodo => ({ content: todo.content, status: todo.status === 'completed' || todo.status === 'in_progress' ? todo.status : 'pending', activeForm: todo.activeForm ?? null }))
@@ -919,6 +1116,7 @@ export class ZCodeAppServer implements ChatDriver {
   private finish(state: ChatTurnState, error: string | null, at: number, header?: z.infer<typeof TurnHeaderRow>): void {
     const turn = this.turn
     if (!turn) return
+    this.closeTurnRequest()
     for (const item of this.items.list()) if ((item.kind === 'assistant' || item.kind === 'reasoning') && item.streaming) this.items.put({ ...item, streaming: false }, at)
     this.items.settleTools(state === 'failed' ? 'failed' : 'interrupted', at, true)
     const used = this.session.usage?.cumulative
@@ -927,8 +1125,22 @@ export class ZCodeAppServer implements ChatDriver {
     const cacheRead = Math.max(0, (used?.cacheReadTokens ?? 0) - turn.used.cacheRead)
     const cacheWrite = Math.max(0, (used?.cacheWriteTokens ?? 0) - turn.used.cacheWrite)
     const metered = input + output > 0
+    if (state === 'completed' && turn.requests.length === 1) {
+      const only = turn.requests[0]
+      if (only) {
+        only.outputTokens = visibleOutputTokens({
+          totalOutput: output > 0 ? output : undefined,
+          hadThinking: only.hadThinking,
+          hadToolCall: only.hadToolCall
+        })
+      }
+    }
+    const liveRequests = turn.sawRowDelta && turn.requests.length > 0
+      ? turn.requests.map(finalizeRequestDraft)
+      : undefined
+    const id = `turn:${turn.ref}`
     this.items.put({
-      id: `turn:${turn.ref}`,
+      id,
       kind: 'turn',
       state,
       error,
@@ -940,6 +1152,7 @@ export class ZCodeAppServer implements ChatDriver {
       } : {}),
       ...(turn.resumed ? { resumed: true } : {})
     }, at)
+    if (liveRequests) this.turnRequests.push({ turn: id, requests: liveRequests })
     if (turn.reply) this.messages.push({ role: 'assistant', text: turn.reply, eventKey: `chat:${turn.ref}:assistant`, complete: state === 'completed' })
     this.queue.turnEnded(state)
     this.state.endTurn()
@@ -980,9 +1193,15 @@ export class ZCodeAppServer implements ChatDriver {
     return model ? { images: Boolean(model.properties?.inputFormat?.supportsImage) } : null
   }
 
-  // The models it offers: a model provider's in place of ZCode's own, which has the user's too.
+  // The models it offers: a model provider's in place of ZCode's own, which has the user's too, at
+  // the levels ZCode runs them at where it names any.
   private offered(): ChatModel[] {
-    if (this.options.providerModels) return [...this.options.providerModels]
+    if (this.options.providerModels) {
+      return this.options.providerModels.map((model) => {
+        const levels = this.ownReasoning(model.id)?.levels
+        return levels?.length ? { ...model, efforts: levels } : model
+      })
+    }
     const current = this.currentModelId()
     return (this.settings?.model?.available ?? []).map((model) => {
       const id = modelId(model.ref.providerId, model.ref.modelId)
@@ -1031,6 +1250,14 @@ function phaseState(phase: string): ChatTurnState {
   if (phase === 'completedSuccess') return 'completed'
   if (phase === 'completedInterrupted') return 'interrupted'
   return 'failed'
+}
+
+// ZCode's message, with the provider's own words where they add to it.
+function errorText(error: { message?: string; underlyingErrorMessage?: string } | null | undefined): string | null {
+  const message = error?.message?.trim()
+  const underlying = error?.underlyingErrorMessage?.trim()
+  if (!message) return underlying || null
+  return underlying && !message.includes(underlying) ? `${message}（${underlying}）` : message
 }
 
 function safeJson(text: string): unknown {

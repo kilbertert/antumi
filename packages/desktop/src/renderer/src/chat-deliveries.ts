@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { z } from 'zod'
-import { ChatImage, ChatReference, RPC_ERROR, RpcError, type ChatItem } from '@antumi/protocol'
+import { ChatImage, ChatReference, RPC_ERROR, RpcError, type ChatItem, type ChatQueued } from '@antumi/protocol'
 import { t } from './i18n'
 import { reasonText } from './labels'
 
@@ -12,6 +12,8 @@ const Delivery = z.object({
   stageId: z.string(),
   at: z.number(),
   steer: z.boolean().optional(),
+  // Sent while the agent worked: it waits above the input, never in the transcript, until it fails.
+  queued: z.boolean().optional(),
   phase: z.enum(['sending', 'sent', 'failed']),
   error: z.string().nullable(),
   uncertain: z.boolean().optional(),
@@ -57,7 +59,7 @@ export function forgetChatDelivery(id: string, ref: string): void {
   useChatDeliveries.setState((state) => ({ [id]: (state[id] ?? []).filter((message) => message.ref !== ref || message.phase !== 'failed') }))
 }
 
-function update(id: string, ref: string, change: Partial<Pick<ChatDelivery, 'phase' | 'error' | 'uncertain' | 'acknowledged' | 'submitting' | 'attempt'>>): void {
+function update(id: string, ref: string, change: Partial<Pick<ChatDelivery, 'phase' | 'error' | 'uncertain' | 'acknowledged' | 'submitting' | 'attempt' | 'queued'>>): void {
   useChatDeliveries.setState((state) => ({ [id]: (state[id] ?? []).map((message) => message.ref === ref ? { ...message, ...change } : message) }))
 }
 
@@ -108,7 +110,8 @@ export function deliverChatMessage(id: string, ref: string, send: (message: Chat
     const detail = error instanceof RpcError && error.reason ? reasonText(error.reason, error.message)
       : error instanceof Error ? error.message : String(error)
     const uncertain = submitted && (!(error instanceof RpcError) || error.code === RPC_ERROR.internal || error.reason === 'delivery-uncertain')
-    update(id, ref, { phase: 'failed', error: detail, uncertain, submitting: false })
+    // Failed, it stays in the transcript with its way out, and a retry does not move it.
+    update(id, ref, { phase: 'failed', error: detail, uncertain, submitting: false, queued: false })
   }).finally(() => deliveries.delete(ref))
   deliveries.set(ref, delivery)
   return delivery
@@ -121,7 +124,7 @@ export function withChatDeliveries(items: readonly ChatItem[], messages: readonl
   const recorded = new Map(items.filter((item) => item.kind === 'user' && pending.has(item.id)).map((item) => [item.id, item]))
   const result = items.filter((item) => item.kind !== 'user' || !recorded.has(item.id) || recorded.get(item.id) === item)
   for (const message of messages) {
-    if (recorded.has(`u:${message.ref}`)) continue
+    if (recorded.has(`u:${message.ref}`) || waitsInQueue(message)) continue
     const item: ChatItem = {
       kind: 'user', id: `u:${message.ref}`, stageId: message.stageId, revision: 0, at: message.at,
       text: message.text, images: message.images, references: message.references, steer: message.steer
@@ -131,4 +134,17 @@ export function withChatDeliveries(items: readonly ChatItem[], messages: readonl
     else result.splice(next, 0, item)
   }
   return result
+}
+
+function waitsInQueue(message: ChatDelivery): boolean {
+  return message.queued === true && message.phase !== 'failed'
+}
+
+// Core's queue, then the user's sends it has yet to report, so a queued send never shows first as a
+// message in the transcript and then jumps above the input.
+export function withQueuedDeliveries(queue: readonly ChatQueued[], messages: readonly ChatDelivery[]): readonly ChatQueued[] {
+  const known = new Set(queue.map((entry) => entry.ref))
+  const pending = messages.filter((message) => waitsInQueue(message) && !known.has(message.ref))
+  if (!pending.length) return queue
+  return [...queue, ...pending.map((message): ChatQueued => ({ ref: message.ref, text: message.text, held: false, images: message.images, references: message.references }))]
 }

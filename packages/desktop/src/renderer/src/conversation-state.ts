@@ -33,6 +33,16 @@ export function timeAgo(at: number, now: number): string {
   return t('SourceInboxView.monthAndDay', { value1: date.getMonth() + 1, value2: date.getDate() })
 }
 
+// The sidebar's age: a number and a unit, as narrow as a column can be (`3m`, `2h`, `5d`).
+export function shortTimeAgo(at: number, now: number): string {
+  const minutes = Math.floor((now - at) / 60_000)
+  if (minutes < 1) return t('conversationState.now')
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}h`
+  return `${Math.floor(hours / 24)}d`
+}
+
 // One wording for the list, the header and grouping. A conversation has no stopped state: its
 // agent starts again with the next message and goes when idle, so what it is doing, or how it
 // last failed, is all there is to say.

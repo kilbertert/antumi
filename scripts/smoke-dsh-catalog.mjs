@@ -20,9 +20,10 @@ const nativeModel = 'native-fixture-model'
 const routedModel = 'routed-fixture-model'
 const nativeValue = JSON.stringify(['native-fixture', nativeModel])
 
-async function check(label, args, route) {
+async function check(label, args, { route, expectedModel = nativeValue, preload } = {}) {
   const launch = dshCommand({ providerSessionId: null, resume: false, handoffPath: null, extraProjects: [], provider: route })
-  const child = spawn(process.execPath, [cli, ...launch.args, ...args], { cwd: home, env: { ...env, ...launch.env }, stdio: ['pipe', 'pipe', 'pipe'] })
+  const nodeArgs = preload ? ['--import', preload] : []
+  const child = spawn(process.execPath, [...nodeArgs, cli, ...launch.args, ...args], { cwd: home, env: { ...env, ...launch.env }, stdio: ['pipe', 'pipe', 'pipe'] })
   let stderr = ''
   let serial = 0
   const requests = new Map()
@@ -53,7 +54,7 @@ async function check(label, args, route) {
     assert.equal(init._meta?.antumiDshRuntime, 1, label)
     const catalog = await ask('_antumi/models', {})
     const values = catalog.models.map((model) => model.value)
-    assert(values.includes(route ? JSON.stringify(['antumi-fixture', routedModel]) : nativeValue), `${label}: expected model missing from the catalog`)
+    assert(values.includes(expectedModel), `${label}: expected model missing from the catalog`)
     if (route) assert(!values.includes(nativeValue), `${label}: native provider should not leak into the routed catalog`)
     if (args.length) {
       const session = await ask('session/new', { cwd: home, mcpServers: [] })
@@ -82,9 +83,36 @@ try {
   await check('native session with the Antumi overlay', ['--patch', overlay])
   await writeFile(overlay, dshOverlay(true))
   await check('session routed through an Antumi provider', ['--patch', overlay], {
-    providerId: 'fixture', endpoint: { wire: 'openai-chat', baseUrl: 'http://127.0.0.1:1/v1', anthropic: null },
-    defaultModel: routedModel, smallModel: routedModel, apiKey: 'fixture', headers: {},
-    models: [{ id: routedModel, label: 'Routed Fixture Model', efforts: [] }]
+    expectedModel: JSON.stringify(['antumi-fixture', routedModel]),
+    route: {
+      providerId: 'fixture', endpoint: { wire: 'openai-chat', baseUrl: 'http://127.0.0.1:1/v1', anthropic: null },
+      defaultModel: routedModel, smallModel: routedModel, apiKey: 'fixture', headers: {},
+      models: [{ id: routedModel, label: 'Routed Fixture Model', efforts: [] }]
+    }
+  })
+
+  const preload = path.join(home, 'mock-account-catalog.mjs')
+  await writeFile(preload, `
+globalThis.fetch = async (input, options) => {
+  const url = new URL(input)
+  if (url.origin === 'https://api.deepseek.com' && url.pathname === '/models' &&
+      new Headers(options?.headers).get('x-dsh-auth-token') === 'catalog-fixture') {
+    return Response.json({ data: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', api_capabilities: { anthropic_messages: {} } }] })
+  }
+  throw new Error('Network is disabled in the account catalog test')
+}
+`)
+  await writeFile(path.join(home, '.credentials.yaml'), JSON.stringify({
+    version: 1,
+    records: {
+      'deepseek-account-platform/default': {
+        kind: 'grant',
+        payload: { version: 1, token: 'catalog-fixture', issuer: 'https://platform.deepseek.com' }
+      }
+    }
+  }), { mode: 0o600 })
+  await check('signed-in account models on the first catalog request', [], {
+    expectedModel: JSON.stringify(['deepseek-account', 'deepseek-flash']), preload
   })
 } finally {
   await rm(home, { recursive: true, force: true })

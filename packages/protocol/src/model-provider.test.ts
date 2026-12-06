@@ -34,6 +34,15 @@ describe('model provider presets', () => {
     expect(read).toMatchObject({ preset: 'custom', anthropic: provider().anthropic, openai: provider().openai })
     expect(ModelProvider.parse(provider({ preset: 'deepseek' })).preset).toBe('deepseek')
   })
+
+  it('drops a plan reading it cannot parse rather than the provider', () => {
+    const planUsage = { status: 'ok', plan: 'Plus', error: null, updatedAt: 1, windows: [{ kind: 'session', model: null, usedPercent: 40, windowMinutes: 300, resetsAt: null }] }
+    expect(ModelProvider.parse({ ...provider(), planUsage }).planUsage).toEqual(planUsage)
+    const later = { ...planUsage, windows: [{ ...planUsage.windows[0], kind: 'hourly' }] }
+    const read = ModelProvider.parse({ ...provider(), planUsage: later })
+    expect(read.planUsage).toBeUndefined()
+    expect(read.id).toBe('p1')
+  })
 })
 
 describe('providerUrlProblem', () => {

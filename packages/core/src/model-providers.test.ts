@@ -47,6 +47,29 @@ describe('ModelProviderStore', () => {
     expect(JSON.stringify(store.list())).not.toContain(KEY)
   })
 
+  it('shows a plan reading only while the provider is as it was read', async () => {
+    const changed = vi.fn()
+    store = new ModelProviderStore(file, credentials, changed, (kind) => `${kind}-${++seq}`)
+    await store.load()
+    const saved = await store.save(preset({ name: 'MiniMax', preset: 'minimax-cn', models: [...MODEL_PROVIDER_PRESETS['minimax-cn'].models], defaultModel: MODEL_PROVIDER_PRESETS['minimax-cn'].defaultModel, smallModel: MODEL_PROVIDER_PRESETS['minimax-cn'].smallModel, agents: ['claude'] }))
+    const [first] = store.planUsageTargets()
+    expect(first).toMatchObject({ provider: { id: saved.id }, apiKey: KEY })
+    const reading = { status: 'ok' as const, windows: [], plan: 'Plus', error: null, updatedAt: 1 }
+    changed.mockClear()
+    store.setPlanUsage(saved.id, first?.identity ?? '', reading)
+    expect(store.get(saved.id)?.planUsage).toEqual(reading)
+    expect(changed).toHaveBeenCalledTimes(1)
+    // Renamed, the same plan: the reading stays.
+    await store.save(preset({ ...saved, id: saved.id, name: 'Renamed', apiKey: null }))
+    expect(store.get(saved.id)?.planUsage).toEqual(reading)
+    // A new key is another plan: the old reading goes, and one taken with the old key is refused.
+    await store.save(preset({ ...saved, id: saved.id, apiKey: 'sk-new-key-5678' }))
+    expect(store.get(saved.id)?.planUsage).toBeUndefined()
+    store.setPlanUsage(saved.id, first?.identity ?? '', reading)
+    expect(store.get(saved.id)?.planUsage).toBeUndefined()
+    expect(store.planUsageTargets()[0]?.identity).not.toBe(first?.identity)
+  })
+
   it('polls once per enabled provider, preserves old-client edits and ignores a reply after disabling', async () => {
     const responses = (key: number) => Response.json({ code: true, data: { unlimited_quota: false, total_available: key } })
     let finish!: (value: Response) => void

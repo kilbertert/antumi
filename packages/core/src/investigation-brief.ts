@@ -23,13 +23,15 @@ export function investigationBrief(source: TaskSource, snapshot: SourceSnapshot,
 // which the user does not edit so that it always matches what core does.
 export function automaticInstructions(prompt: string, tasks: boolean): string {
   const rules = tasks
-    ? `需要改代码时，先用 ${SOURCE_TASK_READ_TOOLS[0]} 查已登记的项目、可用的执行 Agent 和服务商，用 ${SOURCE_TASK_READ_TOOLS[1]} 查模型和推理强度，再调用 ${SOURCE_TASK_CREATE_TOOL} 为当前事项提交执行方案。分析结束后，Antumi 会为执行创建 worktree，并在独立工作区继续使用这条会话。方案被退回时按错误修正后再试。PR 类事项只做审查。`
-    : `这个来源由用户在会话里确认后才开始执行。只有在确认需要修复的 Bug 时，先用 ${SOURCE_TASK_READ_TOOLS[0]} 选已登记的项目和执行 Agent，再用 ${SOURCE_TASK_CREATE_TOOL} 保存执行方案。只有工具返回方案待确认时，才提示用户可在结论下点「开始执行」。用户也可直接在会话里要求开始执行。PR 类事项只做审查。`
+    ? `需要走任务流程时，先用 ${SOURCE_TASK_READ_TOOLS[0]} 查已登记的项目、可用的执行 Agent 和服务商，用 ${SOURCE_TASK_READ_TOOLS[1]} 查模型和推理强度，再用 ${SOURCE_TASK_CREATE_TOOL} 提交执行方案。分析结束后，Antumi 会为任务创建 worktree，并在独立工作区继续使用这条会话。方案被退回时按错误修正后再试。`
+    : `这个来源由用户在会话里确认后才开始执行。确认需要修复的 Bug 可以先用 ${SOURCE_TASK_READ_TOOLS[0]} 选项目和执行 Agent，再用 ${SOURCE_TASK_CREATE_TOOL} 保存执行方案。只有工具返回方案待确认时，才提示用户可在结论下点「开始执行」。`
   return [
     prompt.trim() || DEFAULT_INVESTIGATION_PROMPT['zh-CN'],
     '## 和 Antumi 的配合',
+    'PR 类事项按用户授权在本会话审查、修复、验证和合并，无需新建任务。需要隔离时可以使用独立的 Git worktree，并在本会话继续。',
+    '用户明确要求在本会话直接处理或不建任务时，按当前权限在本会话继续。不要提交建任务方案或要求用户点「开始执行」。',
     rules,
-    `如果用户在会话中明确要求开始执行或修复，按最新要求确认要修改的仓库和仅供参考的仓库，并用 ${SOURCE_TASK_CREATE_TOOL} 提交执行方案。直接接受现有方案时可以沿用它。项目不清楚时先问用户，不要猜，也不要直接在分析目录里改代码。`,
+    '走任务流程时，按最新要求区分要修改的仓库和仅供参考的仓库。用户直接接受已有方案时可以沿用。项目不清楚时先问用户。任务流程的代码修改在执行工作区进行。',
     `事项的状态和评论由 Antumi 按回写规则处理，不要自己去改。结束前用 ${SOURCE_REPORT_TOOL} 写一条结论；仅需回答或审查时用 answered，缺少信息时用 needs_input。最终回复直接说明结论和用户需要关注的事项，省略工具调用和内部结果字段。`
   ].join('\n\n')
 }

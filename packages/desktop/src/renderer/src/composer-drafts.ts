@@ -54,6 +54,11 @@ export function composerDraft(conversationId: string | null): ComposerDraft {
   return drafts[keyOf(conversationId)] ?? EMPTY_DRAFT
 }
 
+export function useComposerDraft(conversationId: string): ComposerDraft {
+  const snapshot = () => composerDraft(conversationId)
+  return useSyncExternalStore(subscribe, snapshot, snapshot)
+}
+
 export function queueEditsOf(conversationId: string | null): readonly ChatQueued[] {
   return drafts[keyOf(conversationId)]?.queueEdits ?? NO_EDITS
 }
@@ -72,9 +77,8 @@ function storeDraft(conversationId: string | null, value: ComposerDraft, queueEd
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)) } catch {
     if (durable) return false
   }
-  const queueChanged = queueEdits !== queueEditsOf(conversationId)
   drafts = next
-  if (queueChanged) listeners.forEach((listener) => listener())
+  listeners.forEach((listener) => listener())
   return true
 }
 

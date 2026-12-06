@@ -53,7 +53,8 @@ export type SessionConfig = z.infer<typeof SessionConfig>
 
 export const Control = z.looseObject({
   phase: z.string(),
-  lastError: z.looseObject({ message: z.string().optional(), code: z.string().optional() }).nullish()
+  // message is ZCode's; underlyingErrorMessage the provider's (or the same again).
+  lastError: z.looseObject({ message: z.string().optional(), code: z.string().optional(), underlyingErrorMessage: z.string().optional() }).nullish()
 })
 
 export const InputRouting = z.looseObject({ mode: z.string() })

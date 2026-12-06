@@ -63,8 +63,8 @@ describe('ChatHost', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  async function started(sink: ChatSink = recordingSink().sink) {
-    const host = new ChatHost(daemon, root, attachments, sink)
+  async function started(sink: ChatSink = recordingSink().sink, now: () => number = Date.now) {
+    const host = new ChatHost(daemon, root, attachments, sink, now)
     daemon.deliver = (event) => {
       if (event.event === 'data') host.handleData(event.sessionId, event.offset, event.data)
       if (event.event === 'exit') host.handleExit(event.sessionId, event.exitCode)
@@ -100,6 +100,24 @@ describe('ChatHost', () => {
     expect(kinds(host.items(STAGE))).toEqual(['user', 'assistant', 'turn'])
     expect(recorded.messages.map((message) => [message.role, message.text])).toEqual([['user', 'hello'], ['assistant', 'echo: hello']])
     expect(recorded.offsets.at(-1)).toBe(daemon.sessions.get(sessionId)?.output.length)
+  })
+
+  it('counts an agent idle though it writes frames the driver drops, until it writes one it keeps', async () => {
+    let clock = 1_000_000
+    const { host, sessionId } = await started(recordingSink().sink, () => clock)
+    await host.send(STAGE.conversationId, 'hello')
+    await flushMicrotasks()
+    const idleFrom = clock
+    for (let minute = 1; minute <= 31; minute++) {
+      clock = idleFrom + minute * 60_000
+      daemon.emit(sessionId, { type: 'keep_alive' })
+    }
+    expect(host.idleSince(idleFrom + 30 * 60_000)).toEqual([STAGE.conversationId])
+
+    await host.send(STAGE.conversationId, 'next')
+    await flushMicrotasks()
+    expect(host.idle(STAGE.conversationId)).toBe(true)
+    expect(host.idleSince(idleFrom + 30 * 60_000)).toEqual([])
   })
 
   it('accepts a stop arriving after the turn has already ended', async () => {
@@ -644,7 +662,7 @@ describe('ChatHost', () => {
     async function startedAntigravity(backend: 'agy-cli' | 'managed-acp', now: () => number = Date.now) {
       const recorded = recordingSink()
       const prompts: string[] = []
-      const host = new ChatHost(daemon, root, attachments, { ...recorded.sink, prompt: (_stage, ref) => prompts.push(ref) }, now)
+      const host = new ChatHost(daemon, root, attachments, { ...recorded.sink, prompt: (_stage, ref) => { prompts.push(ref) } }, now)
       const stage: ChatStage = { ...STAGE, agent: 'antigravity', options: { ...STAGE.options, backend } }
       daemon.deliver = (event) => {
         if (event.event === 'data') host.handleData(event.sessionId, event.offset, event.data)
@@ -732,6 +750,42 @@ describe('ChatHost', () => {
     const timing = { ...STEER_TIMING }
     beforeEach(() => { STEER_TIMING.settleMs = 40; STEER_TIMING.answerMs = 80 })
     afterEach(() => { Object.assign(STEER_TIMING, timing) })
+
+    it.each(['accepted', 'refused', 'unknown'])('waits for a Codex image steer to be %s', async (outcome) => {
+      const stage: ChatStage = { ...STAGE, agent: 'codex' }
+      const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+      daemon.deliver = (event) => {
+        if (event.event === 'data') host.handleData(event.sessionId, event.offset, event.data)
+      }
+      const { sessionId } = await daemon.request('spawnPipe', { command: 'codex', args: [], cwd: '/work/repo', env: {} })
+      await host.open(stage, sessionId, 0, false)
+      daemon.emit(sessionId, { id: 'antumi-init', result: {} })
+      await flushMicrotasks()
+      daemon.emit(sessionId, { id: 'antumi-thread', result: { thread: { id: 'thread-1' } } })
+      await flushMicrotasks()
+      await host.send(stage.conversationId, 'first')
+      daemon.emit(sessionId, { method: 'turn/started', params: { threadId: 'thread-1', turn: { id: 'turn-1' } } })
+
+      const image = await attachments.put(pngBytes(4, 3))
+      const pending = host.steerInto(stage.conversationId, '', [image], 'screenshot')
+      const settled = vi.fn()
+      void pending.then(settled, settled)
+      await flushMicrotasks()
+      expect(settled).not.toHaveBeenCalled()
+      expect(daemon.written(sessionId).at(-1)).toMatchObject({
+        id: 'antumi-steer-1', method: 'turn/steer', params: { input: [{ type: 'localImage' }], expectedTurnId: 'turn-1' }
+      })
+      if (outcome === 'accepted') {
+        daemon.emit(sessionId, { id: 'antumi-steer-1', result: { turnId: 'turn-1' } })
+        await expect(pending).resolves.toBeUndefined()
+        expect(host.items(stage).find((item) => item.id === 'u:screenshot')).toMatchObject({ kind: 'user', text: '', images: [{ id: image.id }] })
+      } else {
+        if (outcome === 'refused') daemon.emit(sessionId, { id: 'antumi-steer-1', error: { code: -32600, message: 'no active turn to steer' } })
+        await expect(pending).rejects.toMatchObject({ reason: outcome === 'refused' ? 'chat-no-steer' : 'delivery-uncertain' })
+        expect(host.items(stage).find((item) => item.id === 'u:screenshot')).toBeUndefined()
+        expect(host.items(stage).find((item) => item.kind === 'state')).toMatchObject({ queue: [] })
+      }
+    })
 
     it('goes into the turn under way, which stays the same one', async () => {
       const { host, sessionId } = await started()

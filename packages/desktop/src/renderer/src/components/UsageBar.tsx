@@ -1,5 +1,5 @@
 import { getLocale, t, tr } from '../i18n'
-import { useCallback, useEffect, useId, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useOccludesBrowser } from '../browser-occlusion'
 import {
@@ -11,12 +11,15 @@ import {
   scheduledQuotaReset,
   tightestWindow,
   usageAccount,
+  usagePresentable,
   windowPace,
   usageLevel,
   type AgentAccount,
   type AgentKind,
   type AgentUsage,
   type GlobalResets,
+  type ModelProvider,
+  type ProviderPlanUsage,
   type QuotaAdvice,
   type ResetCredit,
   type ResetCreditOutcome,
@@ -30,8 +33,9 @@ import { useInstalledAgents } from '../installed-agents'
 import { agentLabel } from '../labels'
 import { usePreferences, type Preferences } from '../preferences'
 import { adviceText, alternativeAgent, lighterWorkStep, paceText, spacedText } from '../quota-advice-text'
-import { clearsText, elapsedPercent, formatClock, formatDuration, globalResetText, percentText, resetText, shownPercent, SPEND_OUTCOME_TEXT, spendNote, useNow, windowLabel } from '../usage-format'
+import { clearsText, elapsedPercent, formatClock, formatDuration, globalResetText, percentText, resetText, shownPercent, SPEND_OUTCOME_TEXT, spendNote, subscriptionText, useNow, walletText, windowLabel } from '../usage-format'
 import { AgentIcon, CheckIcon, InfoIcon, WarningIcon } from './icons'
+import { ProviderMark } from './ProviderMark'
 import { Spinner } from './Spinner'
 import { forecastRunsOut, useQuotaForecasts } from '../quota-forecast'
 
@@ -39,6 +43,11 @@ function errorText(usage: AgentUsage): string {
   return usage.error === 'auth-expired'
     ? t('UsageBar.signInCredentialsExpiredRunToRefresh', { value1: agentDescriptor(usage.agent).cli })
     : t('UsageBar.failedToLoadRetriesAutomatically')
+}
+
+// A plan's key is the user's to update under the provider, not a CLI's to refresh.
+export function planErrorText(usage: Pick<ProviderPlanUsage, 'error'>): string {
+  return usage.error === 'auth-expired' ? t('UsageBar.providerKeyRejected') : t('UsageBar.failedToLoadRetriesAutomatically')
 }
 
 // A credit this close to expiring is worth a nudge.
@@ -285,6 +294,9 @@ function AccountList({ accounts, active, now }: { accounts: readonly AgentAccoun
           const usage = accountUsage(readings, account.agent, account.id)
           const tightest = tightestWindow(usage?.windows.filter((window) => window.model === null) ?? [])
           const spent = quotaVerdict(usage, now).state === 'exhausted'
+          // A service that reports only a wallet has no window to be the tightest: show its balance
+          // (or what stands in for a missing one) where the window would be.
+          const fact = tightest ? null : usage?.wallet ? walletText(usage.wallet) : usage?.subscription ? subscriptionText(usage.subscription) : null
           const chosen = account.id === active
           return (
             <button
@@ -308,7 +320,8 @@ function AccountList({ accounts, active, now }: { accounts: readonly AgentAccoun
                     {spent ? t('AgentAccounts.spent') : `${windowLabel(tightest)} ${percentText(tightest, display)}`}
                   </span>
                 </>
-              ) : <span className="usage-card-account-value">{t('AgentAccounts.noUsage')}</span>}
+              ) : fact ? <span className="usage-card-account-value">{fact}</span>
+                : <span className="usage-card-account-value">{t('AgentAccounts.noUsage')}</span>}
             </button>
           )
         })}
@@ -323,120 +336,12 @@ const CARD_WIDTH = 340
 const CARD_DELAY_MS = 300
 const CARD_HIDE_DELAY_MS = 200
 
-// Every window in full, above the segment. Rendered into <body> at a fixed position: inside the
-// status bar it would be clipped, and a button may not contain it.
-function UsageCard({ usage, accounts, accountLabel, now, advice, alternative, showPace, anchor, id, cardRef, onEnter, onLeave, onRefresh, refreshing, spending, onSpend, onSpendingChange }: {
-  usage: AgentUsage
-  // The agent's accounts, where it has more than one to switch between; the shown one's name.
-  accounts: readonly AgentAccount[]
-  accountLabel: string | null
-  now: number
-  // Empty, and no pace beside the windows, while the user has quota advice off.
-  advice: readonly QuotaAdvice[]
-  alternative: AgentKind | null
-  showPace: boolean
-  anchor: DOMRect
-  id: string
-  cardRef: RefObject<HTMLDivElement | null>
-  onEnter: () => void
-  onLeave: () => void
-  onRefresh: () => void
-  refreshing: boolean
-  spending: Spending | null
-  onSpend: (requestId: string, creditId?: string) => void
-  onSpendingChange: (spending: Spending | null) => void
-}) {
-  useOccludesBrowser()
-  const left = Math.max(8, Math.min(anchor.left, window.innerWidth - CARD_WIDTH - 8))
-  const display = usePreferences((s) => s.usageDisplay)
-  // Read against its time mark, a meter's fill shows the pace at a glance.
-  const timed = usage.windows.some((window) => elapsedPercent(window, now) !== null)
-  const forecasts = useQuotaForecasts().filter((entry) => entry.agent === usage.agent && entry.account === usageAccount(usage))
-  const bottom = window.innerHeight - anchor.top + 6
-  const footer =
-    usage.status === 'error'
-      ? `${errorText(usage)}${usage.windows.length > 0 ? t('UsageBar.dataAsOf', { value1: formatClock(usage.updatedAt, now) }) : ''}`
-      : t('UsageBar.updatedAgo', { value1: formatDuration(now - usage.updatedAt) })
-  return (
-    <div
-      id={id}
-      ref={cardRef}
-      role="dialog"
-      data-non-modal=""
-      aria-label={t('UsageBar.usageQuota', { value1: agentLabel(usage.agent) })}
-      className="usage-card"
-      style={{ left, bottom, width: CARD_WIDTH }}
-      onMouseEnter={onEnter}
-      onMouseLeave={onLeave}
-      onFocusCapture={onEnter}
-      onBlurCapture={onLeave}
-    >
-      <div className="usage-card-title">
-        <span>
-          {agentLabel(usage.agent)}
-          {accountLabel && <span className="muted"> · {accountLabel}</span>}
-          {usage.plan && <span className="muted"> · {usage.plan}</span>}
-        </span>
-        {timed && <MeterHint display={display} />}
-      </div>
-      {usage.windows.map((window) => (
-        <UsageWindowRow
-          key={`${window.kind}-${window.model}`}
-          window={window}
-          now={now}
-          display={display}
-          showPace={showPace}
-          forecast={forecasts.find((forecast) => forecast.window.kind === window.kind && forecast.window.model === window.model)}
-          advice={advice.filter((item) => item.window.kind === window.kind && item.window.model === window.model)}
-          alternative={alternative}
-          usage={usage}
-        />
-      ))}
-      {usage.resetCredits && (usage.resetCredits.available > 0 || usage.resetCredits.blockedBy || spending) && (
-        <ResetCreditList usage={usage} credits={usage.resetCredits} now={now} spending={spending} onSpend={onSpend} onChange={onSpendingChange} />
-      )}
-      {usage.globalResets && <GlobalResetList resets={usage.globalResets} now={now} />}
-      {accounts.length > 1 && <AccountList accounts={accounts} active={usageAccount(usage)} now={now} />}
-      <div className="usage-card-footer">
-        <span>{footer}</span>
-        <button type="button" className="link-button usage-card-refresh" disabled={refreshing} onClick={onRefresh}>
-          {refreshing ? t('UsageBar.refreshing') : t('UsageBar.refreshNow')}
-        </button>
-      </div>
-    </div>
-  )
-}
-
-// Model-specific caps only take footer space once they are the ones about to bite.
-function inlineWindows(windows: readonly UsageWindow[]): UsageWindow[] {
-  return windows.filter((window) => window.model === null || usageLevel(window.usedPercent) !== 'normal')
-}
-
-function UsageSegment({ usage, now }: { usage: AgentUsage; now: number }) {
-  const display = usePreferences((s) => s.usageDisplay)
-  const adviceOn = usePreferences((s) => s.quotaAdvice)
-  const allUsage = useCore((s) => s.usage)
-  const installed = useInstalledAgents()
-  const requested = useCore((s) => s.usageCardAgent === usage.agent)
-  const allAccounts = useCore((s) => s.accounts)
-  const accounts = accountsOf(allAccounts, usage.agent)
-  const shownAccount = accounts.length > 1 ? accounts.find((account) => account.id === usageAccount(usage)) : undefined
-  const accountLabel = shownAccount ? accountName(shownAccount) : null
-  const advice = adviceOn ? agentAdvice(usage, now) : []
-  const usages = AGENT_KINDS.map((agent) => allUsage?.[agent]).filter((entry) => entry !== undefined)
-  const alternative = advice.length > 0 ? alternativeAgent(usage.agent, usages, installed, now) : null
-  // Worth a mark on the status bar: quota about to go unused, or running out early.
-  const nudge = advice.find((item) => item.kind === 'use-more' || item.kind === 'slow-down')
-  const windows = inlineWindows(usage.windows)
-  // The meter follows the numbers beside it, so a model's cap moves it once it is shown.
-  const tightest = tightestWindow(windows)
+// A segment's card: opened by hover after a delay, pinned by a click, closed by Escape or a click
+// elsewhere. While `holding`, it stays put however the pointer wanders.
+function useUsageCard(holding: boolean) {
   const cardId = useId()
   const [anchor, setAnchor] = useState<DOMRect | null>(null)
   const [pinned, setPinned] = useState(false)
-  const [refreshing, setRefreshing] = useState(false)
-  const [spending, setSpending] = useState<Spending | null>(null)
-  // Asking, waiting or failed: the card stays put however the pointer wanders.
-  const holding = spending !== null && spending.phase !== 'done'
   const trigger = useRef<HTMLButtonElement>(null)
   const card = useRef<HTMLDivElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -444,6 +349,12 @@ function UsageSegment({ usage, now }: { usage: AgentUsage; now: number }) {
     clearTimeout(timer.current)
     setPinned(false)
     setAnchor(null)
+  }, [])
+  const open = useCallback(() => {
+    if (!trigger.current) return
+    clearTimeout(timer.current)
+    setAnchor(trigger.current.getBoundingClientRect())
+    setPinned(true)
   }, [])
   const show = (element: HTMLElement, delay: number) => {
     if (pinned) return
@@ -455,28 +366,7 @@ function UsageSegment({ usage, now }: { usage: AgentUsage; now: number }) {
     if (!pinned && !holding) timer.current = setTimeout(() => setAnchor(null), CARD_HIDE_DELAY_MS)
   }
   const keepOpen = () => clearTimeout(timer.current)
-  const refresh = async () => {
-    if (refreshing) return
-    setRefreshing(true)
-    try {
-      await refreshUsage()
-    } finally {
-      setRefreshing(false)
-    }
-  }
-  const spend = async (requestId: string, creditId?: string) => {
-    setSpending({ phase: 'pending', creditId, requestId })
-    try {
-      setSpending({ phase: 'done', outcome: await spendResetCredit(usage.agent, requestId, creditId, usageAccount(usage)) })
-    } catch (error) {
-      setSpending({ phase: 'failed', creditId, requestId, error: error instanceof Error ? error.message : String(error) })
-    }
-  }
   useEffect(() => () => clearTimeout(timer.current), [])
-  // A closed card starts over, but one still spending reports when it is next opened.
-  useEffect(() => {
-    if (!anchor) setSpending((spending) => (spending?.phase === 'pending' ? spending : null))
-  }, [anchor])
   useEffect(() => {
     if (!anchor) return
     const onPointerDown = (event: PointerEvent) => {
@@ -499,51 +389,235 @@ function UsageSegment({ usage, now }: { usage: AgentUsage; now: number }) {
     // Past the info buttons: focused, one would open its tooltip over the card unasked.
     if (pinned) card.current?.querySelector<HTMLButtonElement>('button:not(.usage-card-meter-info, .usage-card-global-info)')?.focus()
   }, [pinned])
-  // A quota notification clicked: open this card as a click on it would.
-  useEffect(() => {
-    if (!requested || !trigger.current) return
-    clearTimeout(timer.current)
-    setAnchor(trigger.current.getBoundingClientRect())
-    setPinned(true)
-    openUsageCard(null)
-  }, [requested])
+  const triggerProps = {
+    ref: trigger,
+    'aria-haspopup': 'dialog' as const,
+    'aria-expanded': anchor !== null,
+    'aria-controls': anchor ? cardId : undefined,
+    onMouseEnter: (event: ReactMouseEvent<HTMLButtonElement>) => show(event.currentTarget, CARD_DELAY_MS),
+    onMouseLeave: hide,
+    onClick: () => (pinned ? close() : open())
+  }
+  return { anchor, cardId, card, open, keepOpen, hide, triggerProps }
+}
+
+function useRefreshing(): [boolean, () => void] {
+  const [refreshing, setRefreshing] = useState(false)
+  const refresh = async () => {
+    if (refreshing) return
+    setRefreshing(true)
+    try {
+      await refreshUsage()
+    } finally {
+      setRefreshing(false)
+    }
+  }
+  return [refreshing, () => void refresh()]
+}
+
+type CardFrame = {
+  anchor: DOMRect
+  id: string
+  cardRef: RefObject<HTMLDivElement | null>
+  onEnter: () => void
+  onLeave: () => void
+  onRefresh: () => void
+  refreshing: boolean
+}
+
+// Every window in full, above the segment. Rendered into <body> at a fixed position: inside the
+// status bar it would be clipped, and a button may not contain it.
+function UsageCardFrame({ label, title, timed, frame, footer, children }: {
+  label: string
+  title: ReactNode
+  // Whether any window has a time mark, which the meter hint explains.
+  timed: boolean
+  frame: CardFrame
+  footer: string
+  children: ReactNode
+}) {
+  useOccludesBrowser()
+  const { anchor, id, cardRef, onEnter, onLeave, onRefresh, refreshing } = frame
+  const left = Math.max(8, Math.min(anchor.left, window.innerWidth - CARD_WIDTH - 8))
+  const display = usePreferences((s) => s.usageDisplay)
+  const bottom = window.innerHeight - anchor.top + 6
+  return (
+    <div
+      id={id}
+      ref={cardRef}
+      role="dialog"
+      data-non-modal=""
+      aria-label={label}
+      className="usage-card"
+      style={{ left, bottom, width: CARD_WIDTH }}
+      onMouseEnter={onEnter}
+      onMouseLeave={onLeave}
+      onFocusCapture={onEnter}
+      onBlurCapture={onLeave}
+    >
+      <div className="usage-card-title">
+        <span>{title}</span>
+        {timed && <MeterHint display={display} />}
+      </div>
+      {children}
+      <div className="usage-card-footer">
+        <span>{footer}</span>
+        <button type="button" className="link-button usage-card-refresh" disabled={refreshing} onClick={onRefresh}>
+          {refreshing ? t('UsageBar.refreshing') : t('UsageBar.refreshNow')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function footerText(usage: Pick<AgentUsage, 'status' | 'windows' | 'updatedAt'>, error: string, now: number): string {
+  return usage.status === 'error'
+    ? `${error}${usage.windows.length > 0 ? t('UsageBar.dataAsOf', { value1: formatClock(usage.updatedAt, now) }) : ''}`
+    : t('UsageBar.updatedAgo', { value1: formatDuration(now - usage.updatedAt) })
+}
+
+// Read against its time mark, a meter's fill shows the pace at a glance.
+const timedWindows = (windows: readonly UsageWindow[], now: number) => windows.some((window) => elapsedPercent(window, now) !== null)
+
+function UsageCard({ usage, accounts, accountLabel, now, advice, alternative, showPace, frame, spending, onSpend, onSpendingChange }: {
+  usage: AgentUsage
+  // The agent's accounts, where it has more than one to switch between; the shown one's name.
+  accounts: readonly AgentAccount[]
+  accountLabel: string | null
+  now: number
+  // Empty, and no pace beside the windows, while the user has quota advice off.
+  advice: readonly QuotaAdvice[]
+  alternative: AgentKind | null
+  showPace: boolean
+  frame: CardFrame
+  spending: Spending | null
+  onSpend: (requestId: string, creditId?: string) => void
+  onSpendingChange: (spending: Spending | null) => void
+}) {
+  const display = usePreferences((s) => s.usageDisplay)
+  const forecasts = useQuotaForecasts().filter((entry) => entry.agent === usage.agent && entry.account === usageAccount(usage))
+  const title = (
+    <>
+      {agentLabel(usage.agent)}
+      {accountLabel && <span className="muted"> · {accountLabel}</span>}
+      {usage.plan && <span className="muted"> · {usage.plan}</span>}
+    </>
+  )
+  return (
+    <UsageCardFrame label={t('UsageBar.usageQuota', { value1: agentLabel(usage.agent) })} title={title} timed={timedWindows(usage.windows, now)} frame={frame} footer={footerText(usage, errorText(usage), now)}>
+      {/* What the service reports beside its windows. Neither is a meter, since neither came with a period. */}
+      {usage.wallet && (
+        <div className="usage-card-fact">
+          <span className="usage-card-label">{t('AgentAccounts.wallet')}</span>
+          <span className="usage-card-value">{walletText(usage.wallet)}</span>
+        </div>
+      )}
+      {usage.subscription && (
+        <div className="usage-card-fact">
+          <span className="usage-card-label">{t('AgentAccounts.subscription')}</span>
+          <span className="usage-card-value">{subscriptionText(usage.subscription)}</span>
+        </div>
+      )}
+      {usage.windows.map((window) => (
+        <UsageWindowRow
+          key={`${window.kind}-${window.model}`}
+          window={window}
+          now={now}
+          display={display}
+          showPace={showPace}
+          forecast={forecasts.find((forecast) => forecast.window.kind === window.kind && forecast.window.model === window.model)}
+          advice={advice.filter((item) => item.window.kind === window.kind && item.window.model === window.model)}
+          alternative={alternative}
+          usage={usage}
+        />
+      ))}
+      {usage.resetCredits && (usage.resetCredits.available > 0 || usage.resetCredits.blockedBy || spending) && (
+        <ResetCreditList usage={usage} credits={usage.resetCredits} now={now} spending={spending} onSpend={onSpend} onChange={onSpendingChange} />
+      )}
+      {usage.globalResets && <GlobalResetList resets={usage.globalResets} now={now} />}
+      {accounts.length > 1 && <AccountList accounts={accounts} active={usageAccount(usage)} now={now} />}
+    </UsageCardFrame>
+  )
+}
+
+// Model-specific caps only take footer space once they are the ones about to bite.
+function inlineWindows(windows: readonly UsageWindow[]): UsageWindow[] {
+  return windows.filter((window) => window.model === null || usageLevel(window.usedPercent) !== 'normal')
+}
+
+// The windows on the segment itself, behind a meter of the tightest: the meter follows the numbers
+// beside it, so a model's cap moves it once it is shown.
+function SegmentWindows({ windows }: { windows: readonly UsageWindow[] }) {
+  const display = usePreferences((s) => s.usageDisplay)
+  const tightest = tightestWindow(windows)
   return (
     <>
-      <button
-        ref={trigger}
-        type="button"
-        className="usage-segment"
-        data-stale={usage.status === 'error' || undefined}
-        aria-haspopup="dialog"
-        aria-expanded={anchor !== null}
-        aria-controls={anchor ? cardId : undefined}
-        onMouseEnter={(event) => show(event.currentTarget, CARD_DELAY_MS)}
-        onMouseLeave={hide}
-        onClick={(event) => {
-          if (pinned) close()
-          else {
-            clearTimeout(timer.current)
-            setAnchor(event.currentTarget.getBoundingClientRect())
-            setPinned(true)
-          }
-        }}
-      >
+      {tightest && (
+        <span className="usage-meter" data-level={usageLevel(tightest.usedPercent)} aria-hidden="true">
+          <span style={{ width: `${shownPercent(tightest, display)}%` }} />
+        </span>
+      )}
+      {windows.map((window, index) => (
+        <span key={`${window.kind}-${window.model}`} className="usage-window" data-level={usageLevel(window.usedPercent)}>
+          {index > 0 && <span className="usage-separator">·</span>}
+          {windowLabel(window)} {percentText(window, display)}
+        </span>
+      ))}
+    </>
+  )
+}
+
+function UsageSegment({ usage, now }: { usage: AgentUsage; now: number }) {
+  const adviceOn = usePreferences((s) => s.quotaAdvice)
+  const allUsage = useCore((s) => s.usage)
+  const installed = useInstalledAgents()
+  const requested = useCore((s) => s.usageCardAgent === usage.agent)
+  const allAccounts = useCore((s) => s.accounts)
+  const accounts = accountsOf(allAccounts, usage.agent)
+  const shownAccount = accounts.length > 1 ? accounts.find((account) => account.id === usageAccount(usage)) : undefined
+  const accountLabel = shownAccount ? accountName(shownAccount) : null
+  const advice = adviceOn ? agentAdvice(usage, now) : []
+  const usages = AGENT_KINDS.map((agent) => allUsage?.[agent]).filter((entry) => entry !== undefined)
+  const alternative = advice.length > 0 ? alternativeAgent(usage.agent, usages, installed, now) : null
+  // Worth a mark on the status bar: quota about to go unused, or running out early.
+  const nudge = advice.find((item) => item.kind === 'use-more' || item.kind === 'slow-down')
+  const windows = inlineWindows(usage.windows)
+  // A service that reports only a wallet or a subscription has no window to put here; its figure
+  // stands in for the rows, missing balance included.
+  const fact = usage.windows.length === 0 ? usage.wallet ? walletText(usage.wallet) : usage.subscription ? subscriptionText(usage.subscription) : null : null
+  const [refreshing, refresh] = useRefreshing()
+  const [spending, setSpending] = useState<Spending | null>(null)
+  // Asking, waiting or failed: the card stays put however the pointer wanders.
+  const holding = spending !== null && spending.phase !== 'done'
+  const { anchor, cardId, card, open, keepOpen, hide, triggerProps } = useUsageCard(holding)
+  const spend = async (requestId: string, creditId?: string) => {
+    setSpending({ phase: 'pending', creditId, requestId })
+    try {
+      setSpending({ phase: 'done', outcome: await spendResetCredit(usage.agent, requestId, creditId, usageAccount(usage)) })
+    } catch (error) {
+      setSpending({ phase: 'failed', creditId, requestId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  // A closed card starts over, but one still spending reports when it is next opened.
+  useEffect(() => {
+    if (!anchor) setSpending((spending) => (spending?.phase === 'pending' ? spending : null))
+  }, [anchor])
+  // A quota notification clicked: open this card as a click on it would.
+  useEffect(() => {
+    if (!requested) return
+    open()
+    openUsageCard(null)
+  }, [requested, open])
+  return (
+    <>
+      <button type="button" className="usage-segment" data-stale={usage.status === 'error' || undefined} {...triggerProps}>
         {/* Just the mark: the card that opens on hover leads with the full name. */}
         <span className="usage-agent" role="img" aria-label={agentLabel(usage.agent)}>
           <AgentIcon agent={usage.agent} />
         </span>
         {accountLabel && <span className="usage-account">{accountLabel}</span>}
-        {tightest && (
-          <span className="usage-meter" data-level={usageLevel(tightest.usedPercent)} aria-hidden="true">
-            <span style={{ width: `${shownPercent(tightest, display)}%` }} />
-          </span>
-        )}
-        {windows.map((window, index) => (
-          <span key={`${window.kind}-${window.model}`} className="usage-window" data-level={usageLevel(window.usedPercent)}>
-            {index > 0 && <span className="usage-separator">·</span>}
-            {windowLabel(window)} {percentText(window, display)}
-          </span>
-        ))}
+        <SegmentWindows windows={windows} />
+        {fact && <span className="usage-window">{fact}</span>}
         {usage.resetCredits && usage.resetCredits.available > 0 && (
           <span className="usage-credits" data-soon={expiresSoon(usage.resetCredits.credits[0]?.expiresAt ?? null, now) || undefined}>{tr('UsageBar.resetCards_2190', { value1: usage.resetCredits.available })}</span>
         )}
@@ -564,13 +638,7 @@ function UsageSegment({ usage, now }: { usage: AgentUsage; now: number }) {
           advice={advice}
           alternative={alternative}
           showPace={adviceOn}
-          anchor={anchor}
-          id={cardId}
-          cardRef={card}
-          onEnter={keepOpen}
-          onLeave={hide}
-          onRefresh={() => void refresh()}
-          refreshing={refreshing}
+          frame={{ anchor, id: cardId, cardRef: card, onEnter: keepOpen, onLeave: hide, onRefresh: refresh, refreshing }}
           spending={spending}
           onSpend={(requestId, creditId) => void spend(requestId, creditId)}
           onSpendingChange={setSpending}
@@ -581,29 +649,89 @@ function UsageSegment({ usage, now }: { usage: AgentUsage; now: number }) {
   )
 }
 
+// A model provider's plan, read with its key: the same segment and card, without an account's extras.
+function ProviderUsageSegment({ provider, usage, now }: { provider: ModelProvider; usage: ProviderPlanUsage; now: number }) {
+  const display = usePreferences((s) => s.usageDisplay)
+  const showPace = usePreferences((s) => s.quotaAdvice)
+  const [refreshing, refresh] = useRefreshing()
+  const { anchor, cardId, card, keepOpen, hide, triggerProps } = useUsageCard(false)
+  const error = planErrorText(usage)
+  const title = (
+    <>
+      {provider.name}
+      {usage.plan && <span className="muted"> · {usage.plan}</span>}
+    </>
+  )
+  return (
+    <>
+      <button type="button" className="usage-segment" data-stale={usage.status === 'error' || undefined} {...triggerProps}>
+        <span className="usage-agent" role="img" aria-label={provider.name}>
+          <ProviderMark preset={provider.preset} />
+        </span>
+        <SegmentWindows windows={inlineWindows(usage.windows)} />
+        {usage.status === 'error' && (
+          <span className="usage-stale" role="img" aria-label={error}>
+            ⚠
+          </span>
+        )}
+      </button>
+      {anchor && createPortal(
+        <UsageCardFrame
+          label={t('UsageBar.usageQuota', { value1: provider.name })}
+          title={title}
+          timed={timedWindows(usage.windows, now)}
+          frame={{ anchor, id: cardId, cardRef: card, onEnter: keepOpen, onLeave: hide, onRefresh: refresh, refreshing }}
+          footer={footerText(usage, error, now)}
+        >
+          {usage.windows.map((window) => (
+            <UsageWindowRow key={`${window.kind}-${window.model}`} window={window} now={now} display={display} showPace={showPace} forecast={undefined} advice={[]} alternative={null} />
+          ))}
+        </UsageCardFrame>,
+        document.body
+      )}
+    </>
+  )
+}
+
 export function UsageBar() {
   const usage = useCore((s) => s.usage)
+  const providers = useCore((s) => s.modelProviders)
   const visible = usePreferences((s) => s.showUsage)
   const hidden = usePreferences((s) => s.hiddenUsageAgents)
+  const hiddenProviders = usePreferences((s) => s.hiddenUsageProviders)
   const now = useNow(60_000)
 
-  // An older core has no usage methods: show nothing rather than a dead segment.
-  if (usage === null || !visible) {
+  if (!visible) {
     return null
   }
-  const known = AGENT_KINDS.map((agent) => usage[agent]).filter((entry) => entry !== undefined)
+  // As with an agent, a failed read keeps its segment even with nothing read yet.
+  const plans = providers.flatMap((provider) => {
+    const plan = provider.planUsage
+    return plan && !hiddenProviders.includes(provider.id) && (plan.status === 'error' || usagePresentable(plan)) ? [{ provider, plan }] : []
+  })
+  // An older core has no usage methods: no agent segment rather than a dead one.
+  const known = usage === null ? [] : AGENT_KINDS.map((agent) => usage[agent]).filter((entry) => entry !== undefined)
   const selected = known.filter((entry) => !hidden.includes(entry.agent))
-  if (known.length > 0 && selected.length === 0) return null
-  const shown = selected.filter((entry) => entry.status !== 'signed-out')
+  // Only a reading with something to show gets a segment; an empty one (an older CLI, no answer) is
+  // not a sign-in failure, so it is not named in the hint either. A failed read keeps its segment
+  // even with nothing read yet: its warning is what tells the user to sign in again.
+  const shown = selected.filter((entry) => entry.status === 'error' || usagePresentable(entry))
+  const signedOut = selected.filter((entry) => entry.status === 'signed-out')
+  const loading = usage !== null && known.length === 0 && plans.length === 0
+  const signInHint = shown.length === 0 && signedOut.length > 0
+  if (!loading && !signInHint && shown.length === 0 && plans.length === 0) return null
 
   return (
     <div className="statusbar-group" aria-label={t('UsageBar.agentUsageQuota')}>
-      {known.length === 0 && <span className="statusbar-hint">{t('UsageBar.loadingUsageQuota')}</span>}
-      {known.length > 0 && shown.length === 0 && (
-        <span className="statusbar-hint">{tr('UsageBar.noSignInDetectedForUsageQuotaAppears', { value1: new Intl.ListFormat(getLocale(), { type: 'disjunction' }).format(selected.map((entry) => agentLabel(entry.agent))) })}</span>
+      {loading && <span className="statusbar-hint">{t('UsageBar.loadingUsageQuota')}</span>}
+      {signInHint && (
+        <span className="statusbar-hint">{tr('UsageBar.noSignInDetectedForUsageQuotaAppears', { value1: new Intl.ListFormat(getLocale(), { type: 'disjunction' }).format(signedOut.map((entry) => agentLabel(entry.agent))) })}</span>
       )}
       {shown.map((entry) => (
         <UsageSegment key={entry.agent} usage={entry} now={now} />
+      ))}
+      {plans.map(({ provider, plan }) => (
+        <ProviderUsageSegment key={provider.id} provider={provider} usage={plan} now={now} />
       ))}
     </div>
   )

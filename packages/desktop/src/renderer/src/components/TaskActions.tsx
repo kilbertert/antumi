@@ -34,7 +34,7 @@ import { OtherProjectsHint } from './OtherProjectsHint'
 import { PickerItem } from './ChatPicker'
 import { effortLabel, modeLabel, modeOptions } from './ChatOptionsBar'
 import { ContextMenu, MenuItem, type MenuPoint } from './ContextMenu'
-import { ChatIcon, CheckIcon, ChevronDownIcon, ClockIcon, CloseIcon, CopyIcon, DocumentIcon, FolderRemoveIcon, InspectorIcon, LinkIcon, MergeIcon, MoreIcon, PencilIcon, PinIcon, PlayIcon, RefreshIcon, ReopenIcon, SubmitIcon, TrashIcon } from './icons'
+import { ArrowUpIcon, ChatIcon, CheckIcon, ChevronDownIcon, ClockIcon, CloseIcon, CopyIcon, DocumentIcon, FolderRemoveIcon, InspectorIcon, LinkIcon, MergeIcon, MoreIcon, PencilIcon, PinIcon, PlayIcon, RefreshIcon, ReopenIcon, SubmitIcon, TrashIcon } from './icons'
 import { CreatePullRequestDialog } from './CreatePullRequestDialog'
 import { livePullRequests, openPullRequest, pullRequestsHost, refreshPullRequests, unlinkPullRequests, usePullRequests, usePullRequestsSupported } from '../pull-requests'
 import { pinConversation } from './ConversationActions'
@@ -810,12 +810,14 @@ export function TaskStatusMenu({ task }: { task: Task }) {
 // The row's right-click menu: the toolbar's one-step actions, under the same rules.
 // `chat`: the task's conversation, when the menu is opened on the task's row in the conversation
 // list, where the row can be pinned like a conversation's.
-export function TaskContextMenu({ task, at, onClose, onRename, chat = null }: {
+export function TaskContextMenu({ task, at, onClose, onRename, chat = null, onOpenSource = null }: {
   task: Task
   at: MenuPoint
   onClose: () => void
   onRename: () => void
   chat?: Conversation | null
+  // Opens the investigation it was drafted from, while that is still there.
+  onOpenSource?: (() => void) | null
 }) {
   const tasks = useCore((s) => s.tasks)
   const dependencies = task.dependsOn.map((id) => tasks[id]).filter((dependency) => dependency !== undefined)
@@ -869,7 +871,8 @@ export function TaskContextMenu({ task, at, onClose, onRename, chat = null }: {
   return (
     <ContextMenu at={at} label={t('TaskActions.actionsForTask', { value1: task.title })} onClose={onClose}>
       {actions}
-      {actions.length > 0 && <div className="menu-separator" role="separator" />}
+      {onOpenSource && <MenuItem label={t('ConversationList.openSource')} icon={<ArrowUpIcon />} onSelect={pick(onOpenSource)} />}
+      {(actions.length > 0 || onOpenSource) && <div className="menu-separator" role="separator" />}
       {pinnable && chat && <MenuItem label={pinned ? t('ConversationActions.unpin') : t('ConversationActions.pin')} icon={<PinIcon />} onSelect={pick(() => void pinConversation(chat.id, !pinned))} />}
       <MenuItem label={t('ConversationActions.rename')} icon={<PencilIcon />} onSelect={pick(onRename)} />
       <MenuItem label={t('TaskActions.copyTaskId_2008')} icon={<CopyIcon />} hint={`${shortTaskId(task.id)}…`} onSelect={pick(() => copyTaskId(task.id))} />

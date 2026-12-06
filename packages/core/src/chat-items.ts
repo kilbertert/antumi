@@ -1,4 +1,4 @@
-import { validChatReferences, type ChatReference, type ChatItem } from '@antumi/protocol'
+import { validChatReferences, type ChatModelRequest, type ChatReference, type ChatItem } from '@antumi/protocol'
 
 // An item as a driver writes it; the book stamps the stage, revision and first-seen time.
 export type ChatItemBody = ChatItem extends infer Item
@@ -18,6 +18,17 @@ const MAX_TEXT = 20_000
 // Keeps a tool's output or input readable in the list without holding a whole log in memory.
 export function clip(text: string, max = MAX_TEXT): string {
   return text.length <= max ? text : `${text.slice(0, max)}\n…（已截断，共 ${text.length} 字）`
+}
+
+// Read the final reply as the chat shows it. Some agents store the whole turn as their answer.
+export function turnReply(items: readonly ChatItem[], turn: Pick<ChatItem, 'id' | 'stageId'>): string {
+  const end = items.findIndex((item) => item.id === turn.id && item.stageId === turn.stageId)
+  for (let index = end - 1; index >= 0; index--) {
+    const item = items[index]!
+    if (item.stageId !== turn.stageId || item.kind === 'turn' || (item.kind === 'user' && !item.steer)) break
+    if (item.kind === 'assistant' && item.text.trim()) return item.text.trim()
+  }
+  return ''
 }
 
 // One stage's items in the order they first appeared.
@@ -71,6 +82,11 @@ export class ChatItems {
     this.items.set(body.id, item)
     this.changed.add(body.id)
     return item
+  }
+
+  attachRequests(id: string, requests: ChatModelRequest[], at: number): void {
+    const item = this.items.get(id)
+    if (item?.kind === 'turn') this.put({ ...item, requests }, at)
   }
 
   // An imported snapshot already owns its revision, including after an atomic rewrite.

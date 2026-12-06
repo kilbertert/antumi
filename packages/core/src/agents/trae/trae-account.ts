@@ -3,7 +3,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { z } from 'zod'
 import { linkShared, type SharedEntry } from '../../agent-account-home'
-import { parseJson } from '../../usage-source'
 import type { AccountSupport } from '../agent-adapter'
 // The user's own folder, as TRAE CLI finds it without Antumi (TRAE_HOME, or ~/.trae).
 export function traeDefaultHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -28,19 +27,30 @@ async function prepare(home: string): Promise<void> {
   const rest = names.filter((name) => !OWN_CLI.test(name) && !/-(wal|shm|journal)$/.test(name) && !/\.lock$/.test(name)).map((name) => ({ name }))
   await linkShared(path.join(home, 'cli'), path.join(own, 'cli'), rest)
 }
-const Auth = z.object({ trae: z.object({ user_name: z.string().nullish(), user_id: z.string().nullish() }).nullish() })
-// The name its sign-in holds, for the account's label. Read only; no token is read.
-export function traeIdentity(auth: unknown): { email: string | null } {
-  const user = Auth.safeParse(auth).data?.trae
-  return { email: user?.user_name?.trim() || null }
-}
-async function readAuth(home: string | undefined): Promise<unknown> {
-  return parseJson(await readFile(path.join(home ?? traeDefaultHome(), 'cli', 'auth.json'), 'utf8').catch(() => null))
+const Auth = z.object({
+  trae: z.object({ user_name: z.unknown().optional(), user_id: z.unknown().optional(), refresh_token: z.unknown().optional() }).nullish()
+})
+const authString = (value: unknown): string | null => typeof value === 'string' ? value.trim() || null : null
+const unknownIdentity = { email: null, identity: null, signedIn: null }
+const signedOut = { ...unknownIdentity, signedIn: false }
+
+async function checkTraeIdentity(home: string | undefined) {
+  try {
+    const parsed = Auth.safeParse(JSON.parse(await readFile(path.join(home ?? traeDefaultHome(), 'cli', 'auth.json'), 'utf8')))
+    if (!parsed.success) return unknownIdentity
+    const user = parsed.data.trae
+    const token = user?.refresh_token
+    if (token == null || token === '') return signedOut
+    if (typeof token !== 'string') return unknownIdentity
+    return { email: authString(user?.user_name), identity: authString(user?.user_id), signedIn: true }
+  } catch (error) {
+    // The CLI removes the file on logout. A file we failed to read or parse says nothing.
+    return error instanceof Error && 'code' in error && error.code === 'ENOENT' ? signedOut : unknownIdentity
+  }
 }
 // Signed in when its auth.json holds a sign-in with a refresh token: a signed-out one has none.
 export async function hasTraeCredentials(home?: string): Promise<boolean> {
-  const parsed = z.object({ trae: z.object({ refresh_token: z.string().min(1) }).nullish() }).safeParse(await readAuth(home))
-  return parsed.success && parsed.data.trae != null
+  return (await checkTraeIdentity(home)).signedIn === true
 }
 // Its sign-in is the enterprise one unless told otherwise: a bare `traecli login` opens the enterprise
 // SSO page (console.enterprise.trae.cn), which a personal account cannot sign in at. The personal
@@ -57,11 +67,22 @@ export const TRAE_SITES: Record<string, { TRAECLI_LOGIN_URL: string; TRAECLI_ACC
   cn: null,
   intl: { TRAECLI_LOGIN_URL: 'https://www.trae.ai', TRAECLI_ACCOUNT_API_HOST: 'https://api-sg-central.trae.ai' }
 }
+// The variables a site is set by. A slot saved with a site owns both: it clears whatever the
+// process that started Antumi had (on Windows in any case), then the international site sets its
+// own. The China site leaves them cleared, so the CLI's own default stands.
+const TRAE_SITE_ENV = ['TRAECLI_LOGIN_URL', 'TRAECLI_ACCOUNT_API_HOST'] as const
+export function traeSiteEnv(site: string | null): { env: Record<string, string>; unsetEnv: string[] } {
+  // The user's own folder has no saved site: its environment is the user's, as any other process.
+  if (site === null) return { env: {}, unsetEnv: [] }
+  const config = TRAE_SITES[site]
+  return { env: config ? { ...config } : {}, unsetEnv: [...TRAE_SITE_ENV] }
+}
 export const traeAccounts: AccountSupport = {
   env: (home) => ({ TRAE_HOME: home }),
   prepare,
-  identity: async (home) => traeIdentity(await readAuth(home)),
+  identity: async (home) => ({ email: (await checkTraeIdentity(home)).email }),
+  checkIdentity: checkTraeIdentity,
   login: PERSONAL_SIGN_IN,
   logout: ['logout'],
-  site: (site): Record<string, string> => ({ ...TRAE_SITES[site] })
+  site: (site) => traeSiteEnv(site)
 }

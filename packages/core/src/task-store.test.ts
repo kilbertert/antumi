@@ -450,6 +450,21 @@ describe('TaskStore migrations', () => {
     conversations.close()
   })
 
+  it('keeps existing routines in independent conversation mode on upgrade', () => {
+    const raw = new DatabaseSync(file)
+    const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('ADD COLUMN conversation_mode'))
+    applyLegacyMigrations(raw, MIGRATIONS.slice(0, upgrade))
+    raw.prepare("INSERT INTO routines (id, title, schedule, target, created_at, updated_at) VALUES ('routine', 'Daily', '{}', '{}', 1, 1)").run()
+    raw.close()
+    new TaskStore(file).close()
+
+    const schema = new DatabaseSync(file)
+    try {
+      expect(schema.prepare('SELECT id, conversation_mode AS mode, conversation_id AS conversationId FROM routines').get())
+        .toEqual({ id: 'routine', mode: 'new', conversationId: null })
+    } finally { schema.close() }
+  })
+
   it('keeps the issue a conversation looks into, and reads an unreadable one as none', () => {
     new TaskStore(file).close()
     const conversations = new ConversationStore(file)
@@ -540,6 +555,32 @@ describe('TaskStore migrations', () => {
     expect(schema.prepare("SELECT id FROM requirements WHERE id = 'req-106'").get()).toEqual({ id: 'req-106' })
     expect(schema.prepare("SELECT name FROM requirement_projects WHERE id = 'proj-106'").get()).toEqual({ name: 'Orders' })
     expect(schema.prepare("SELECT name FROM pragma_table_info('conversations') WHERE name = 'read_only_by_instruction'").get()).toEqual({ name: 'read_only_by_instruction' })
+    expect(schema.prepare("SELECT name FROM pragma_table_info('routines') WHERE name = 'conversation_mode'").get()).toEqual({ name: 'conversation_mode' })
+    schema.close()
+  })
+
+  it('upgrades a fork 0.22.4 database at version 107 without losing requirements or skipping upstream migrations', () => {
+    const raw = new DatabaseSync(file)
+    raw.exec('PRAGMA foreign_keys = ON')
+    // Legacy fork 0.22.4 ran upstream 0..104 (version 105) followed by requirements (106) and requirement_projects (107).
+    const forkBase = MIGRATIONS.findIndex((sql) => sql.includes('conversation_mode'))
+    const reqMigrations = MIGRATIONS.slice(-2)
+    applyLegacyMigrations(raw, [...MIGRATIONS.slice(0, forkBase), ...reqMigrations])
+    expect(Number(raw.prepare('PRAGMA user_version').get()?.user_version)).toBe(107)
+    raw.prepare(`INSERT INTO requirements (id, provider, instance, source_key, binding, version, data, updated_at)
+      VALUES ('req-107', 'zentao', 'default', 'ST-107', 'b', 1, '{}', 100)`).run()
+    raw.prepare(`INSERT INTO requirement_projects (id, name, archived, created_at, updated_at)
+      VALUES ('proj-107', 'Shipping', 0, 100, 100)`).run()
+    raw.close()
+
+    new TaskStore(file).close()
+    const schema = new DatabaseSync(file)
+    expect(Number(schema.prepare('PRAGMA user_version').get()?.user_version)).toBe(MIGRATIONS.length)
+    expect(schema.prepare("SELECT id FROM requirements WHERE id = 'req-107'").get()).toEqual({ id: 'req-107' })
+    expect(schema.prepare("SELECT name FROM requirement_projects WHERE id = 'proj-107'").get()).toEqual({ name: 'Shipping' })
+    expect(schema.prepare("SELECT name FROM pragma_table_info('routines') WHERE name = 'conversation_mode'").get()).toEqual({ name: 'conversation_mode' })
+    expect(schema.prepare("SELECT name FROM pragma_table_info('discussion_members') WHERE name = 'permission_mode'").get()).toEqual({ name: 'permission_mode' })
+    expect(schema.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'discussion_presets'").get()).toEqual({ name: 'discussion_presets' })
     schema.close()
   })
 })

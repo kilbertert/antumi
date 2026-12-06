@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { RpcError, type ChatImage, type ChatItem, type ChatReference } from '@antumi/protocol'
-import { acknowledgeChatDeliveries, deliverChatMessage, discardChatDelivery, forgetChatDelivery, keepChatDelivery, restoredChatDeliveries, useChatDeliveries, withChatDeliveries } from './chat-deliveries'
+import { acknowledgeChatDeliveries, deliverChatMessage, discardChatDelivery, forgetChatDelivery, keepChatDelivery, restoredChatDeliveries, useChatDeliveries, withChatDeliveries, withQueuedDeliveries } from './chat-deliveries'
 
 const id = 'conversation'
 const ref = '11111111-1111-4111-8111-111111111111'
@@ -13,6 +13,20 @@ const current = () => useChatDeliveries.getState()[id] ?? []
 beforeEach(() => useChatDeliveries.setState({}, true))
 
 describe('chat delivery', () => {
+  it('shows a send made while the agent works in the queue, never in the transcript, until it fails', async () => {
+    keepChatDelivery(id, { ...message, queued: true })
+    const pending = Promise.withResolvers<void>()
+    const delivery = deliverChatMessage(id, ref, () => pending.promise)
+    expect(withChatDeliveries([], current())).toEqual([])
+    expect(withQueuedDeliveries([], current())).toMatchObject([{ ref, text: message.text, held: false, images: [image] }])
+    const reported = [{ ref, text: message.text, held: false, images: [image] }]
+    expect(withQueuedDeliveries(reported, current())).toBe(reported)
+    pending.reject(new Error('connection lost'))
+    await delivery
+    expect(withQueuedDeliveries([], current())).toEqual([])
+    expect(withChatDeliveries([], current())).toMatchObject([{ kind: 'user', id: `u:${ref}` }])
+  })
+
   it('shows a local message immediately, with its images and references, while delivery waits', async () => {
     keepChatDelivery(id, message)
     const pending = Promise.withResolvers<void>()

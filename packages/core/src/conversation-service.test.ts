@@ -910,6 +910,244 @@ describe('ConversationService', () => {
     })
   })
 
+  describe('scheduled approval boundaries', () => {
+    const approval = (requestId = 'command') => ({ type: 'control_request', request_id: requestId,
+      request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'fixture-command' }, tool_use_id: `tool-${requestId}` } })
+    const card = (id: string) => service.chatPage(id).items.findLast((item) => item.kind === 'approval')
+
+    it('leaves a busy manual turn awaiting approval when the mode switch fails', async () => {
+      const chat = await service.create('claude', [])
+      daemon.reply = () => {}
+      await service.send(chat.id, 'manual turn')
+      vi.spyOn(daemon, 'request').mockRejectedValueOnce(new Error('mode unavailable'))
+      await expect(service.runScheduled(chat.id, 'later', [], 'bypass', async () => {}, 'scheduled'))
+        .rejects.toMatchObject({ reason: 'chat-busy' })
+      daemon.emit(chat.sessionId!, approval())
+      await settle()
+      expect(card(chat.id)).toMatchObject({ resolution: null })
+      expect(service.isUnattended(chat.id)).toBe(false)
+    })
+
+    it.each(['ready', 'send'] as const)('does not leave a marker after %s fails', async (failure) => {
+      const chat = await service.create('claude', [], true, { deferStart: failure === 'ready' })
+      if (failure === 'send') service.setGitGuard(async () => { throw new Error('send failed') })
+      await expect(service.runScheduled(chat.id, 'later', [], 'bypass', async () => { throw new Error('ready failed') }, 'scheduled')).rejects.toThrow(`${failure} failed`)
+      expect(service.isUnattended(chat.id)).toBe(false)
+    })
+
+    it('preserves a legitimate unattended run when a different scheduled send fails', async () => {
+      const chat = await service.create('claude', [], true)
+      service.markUnattended(chat.id, 'acceptEdits', 'acceptEdits')
+      service.setGitGuard(async () => { throw new Error('send failed') })
+      await expect(service.runScheduled(chat.id, 'later', [], 'bypass', async () => {}, 'scheduled')).rejects.toThrow('send failed')
+      daemon.emit(chat.sessionId!, approval())
+      await settle()
+      expect(card(chat.id)).toMatchObject({ resolution: 'denied' })
+      expect(service.isUnattended(chat.id)).toBe(true)
+    })
+
+    it('installs the queued run only when its prompt starts, before an immediate approval', async () => {
+      const chat = await service.create('claude', [], true, { permissionMode: 'bypass' })
+      await service.setOption(chat.id, 'permissionMode', 'bypass')
+      daemon.reply = () => {}
+      await service.send(chat.id, 'manual turn')
+      await service.runScheduled(chat.id, 'later', [], 'bypass', async () => {}, 'scheduled')
+      daemon.emit(chat.sessionId!, approval('manual'))
+      await settle()
+      expect(card(chat.id)).toMatchObject({ requestId: 'manual', resolution: null })
+      await service.respond(chat.id, 'manual', { decision: 'deny' })
+      daemon.reply = (sessionId) => daemon.emit(sessionId, approval('scheduled'))
+      daemon.emit(chat.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'done', terminal_reason: 'completed' })
+      await settle()
+      expect(card(chat.id)).toMatchObject({ requestId: 'scheduled', resolution: 'allowed' })
+    })
+
+    it('does not change a busy manual turn to bypass even when the stage supports it', async () => {
+      const chat = await service.create('claude', [], true)
+      daemon.reply = () => {}
+      await service.send(chat.id, 'manual turn')
+      const writes = daemon.writes.length
+      await expect(service.runScheduled(chat.id, 'later', [], 'bypass', async () => {}, 'scheduled')).rejects.toMatchObject({ reason: 'chat-busy' })
+      expect(daemon.writes).toHaveLength(writes)
+      expect(service.isUnattended(chat.id)).toBe(false)
+    })
+
+    it.each([false, true])('rolls back only its own marker when the prompt write fails (existing=%s)', async (existing) => {
+      const chat = await service.create('claude', [], true)
+      if (existing) service.markUnattended(chat.id, 'acceptEdits', 'acceptEdits')
+      const request = daemon.request
+      vi.spyOn(daemon, 'request').mockImplementation((method, params) => {
+        if (method === 'write' && JSON.stringify(params).includes('later')) return Promise.reject(new Error('write failed'))
+        return request(method, params)
+      })
+      await expect(service.runScheduled(chat.id, 'later', [], 'bypass', async () => {}, 'scheduled')).rejects.toThrow()
+      expect(service.isUnattended(chat.id)).toBe(existing)
+      if (existing) {
+        daemon.emit(chat.sessionId!, approval())
+        await settle()
+        expect(card(chat.id)).toMatchObject({ resolution: 'denied' })
+      }
+    })
+
+    it('preserves a newer owner when an older prompt write fails', async () => {
+      const chat = await service.create('claude', [], true)
+      const request = daemon.request
+      vi.spyOn(daemon, 'request').mockImplementation((method, params) => {
+        if (method === 'write' && JSON.stringify(params).includes('later')) {
+          service.markUnattended(chat.id, 'acceptEdits', 'acceptEdits')
+          return Promise.reject(new Error('write failed'))
+        }
+        return request(method, params)
+      })
+      await expect(service.runScheduled(chat.id, 'later', [], 'bypass', async () => {}, 'scheduled')).rejects.toThrow()
+      daemon.emit(chat.sessionId!, approval())
+      await settle()
+      expect(card(chat.id)).toMatchObject({ resolution: 'denied' })
+    })
+
+    it('rolls back a scheduled plan takeover if its permission change fails', async () => {
+      const chat = await service.create('claude', [], true)
+      daemon.reply = (sessionId) => daemon.emit(sessionId, { type: 'control_request', request_id: 'plan',
+        request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '# Plan' }, tool_use_id: 'plan-tool' } })
+      await service.send(chat.id, 'plan')
+      const request = daemon.request
+      vi.spyOn(daemon, 'request').mockImplementation((method, params) => {
+        if (method === 'write' && JSON.stringify(params).includes('set_permission_mode')) return Promise.reject(new Error('mode unavailable'))
+        return request(method, params)
+      })
+      await expect(service.runScheduled(chat.id, '', [], 'bypass', async () => {}, 'scheduled')).rejects.toThrow('mode unavailable')
+      expect(service.isUnattended(chat.id)).toBe(false)
+    })
+  })
+
+  describe('ACP stage request ownership', () => {
+    async function acp(readOnly = false) {
+      if (!antigravity.launch) throw new Error('missing Antigravity launch')
+      vi.spyOn(antigravity.launch, 'prepare').mockResolvedValue({})
+      vi.spyOn(antigravity, 'resolveBackend').mockResolvedValue('agy-cli')
+      const request = daemon.request
+      vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+        const result = await request(method, params)
+        if (method !== 'write') return result
+        const write = daemon.writes.at(-1)
+        const frame = write?.frame
+        if (!write || !frame || typeof frame !== 'object') return result
+        const id = Reflect.get(frame, 'id')
+        if (id === 'antigravity-init') daemon.emit(write.sessionId, { id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } }, authMethods: [{ id: 'oauth-personal' }] } })
+        if (id === 'antigravity-auth') daemon.emit(write.sessionId, { id, result: {} })
+        if (id === 'antigravity-session') daemon.emit(write.sessionId, { id, result: { sessionId: 'provider-thread', modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }, { id: 'auto_edit', name: 'Edit' }] } } })
+        if (Reflect.get(frame, 'method') === 'session/set_mode') daemon.emit(write.sessionId, { id, result: {} })
+        return result
+      })
+      const chat = await service.create('antigravity', [], false, { readOnly, permissionMode: 'ask' })
+      expect(service.get(chat.id).sessionId).not.toBeNull()
+      return service.get(chat.id)
+    }
+    function ask(sessionId: string, id = 11) {
+      daemon.emit(sessionId, { id, method: 'session/request_permission', params: {
+        sessionId: 'provider-thread', toolCall: { toolCallId: `command-${id}`, title: 'fixture-command', kind: 'execute', rawInput: { command_line: 'fixture-command' } },
+        options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }]
+      } })
+    }
+    const answers = (sessionId: string) => daemon.written(sessionId).filter((frame) => JSON.stringify(frame).includes('"outcome":"selected"'))
+
+    it('keeps commands in a forced read-only conversation awaiting confirmation under global bypass', async () => {
+      const chat = await acp(true)
+      await service.send(chat.id, 'inspect')
+      const error = await service.runScheduled(chat.id, 'later', [], 'bypass', async () => {}, 'scheduled').then(() => null, (error: unknown) => error)
+      ask(chat.sessionId!)
+      expect(answers(chat.sessionId!)).toHaveLength(0)
+      expect(service.get(chat.id).chat?.request).toMatchObject({ kind: 'approval' })
+      expect(error).toMatchObject({ reason: 'chat-option-invalid' })
+    })
+
+    it.each([false, true])('answers the same ACP number once per stage (channel=%s)', async (channel) => {
+      const chat = await acp()
+      service.markUnattended(chat.id, 'bypass', 'bypass')
+      await service.send(chat.id, 'first stage')
+      ask(chat.sessionId!)
+      ask(chat.sessionId!)
+      await settle()
+      expect(answers(chat.sessionId!)).toHaveLength(1)
+      await service.stop(chat.id)
+      await service.continue(chat.id)
+      const next = service.get(chat.id).sessionId!
+      if (channel) {
+        // The channel refusal shares deduplication with unattended answers.
+        service.attend(chat.id)
+        store.setChannel(chat.id, { channelId: randomUUID(), platform: 'slack', asker: 'U1', place: 'C1' })
+      }
+      await service.send(chat.id, 'second stage')
+      ask(next)
+      ask(next)
+      await settle()
+      expect(answers(next)).toHaveLength(1)
+      expect(answers(next)[0]).toMatchObject({ id: 11, result: { outcome: { optionId: channel ? 'no' : 'yes' } } })
+    })
+
+    it('does not apply an old question timer to a new stage reusing the request id', async () => {
+      const chat = await codexOpens(service.create('codex', []))
+      service.questionWaitMs = 10_000
+      const timers = vi.spyOn(globalThis, 'setTimeout')
+      service.markUnattended(chat.id, 'acceptEdits', 'acceptEdits')
+      const askQuestion = (sessionId: string) => daemon.emit(sessionId, { id: 4, method: 'item/tool/requestUserInput', params: {
+        threadId: 'thread-1', turnId: 'turn-1', questions: [{ id: 'q1', header: 'Question', question: 'Continue?', options: [{ label: 'yes' }] }]
+      } })
+      await service.send(chat.id, 'first stage')
+      askQuestion(chat.sessionId!)
+      const timerIndex = timers.mock.calls.findIndex((call) => call[1] === 10_000)
+      const callback = timers.mock.calls[timerIndex]?.[0]
+      if (typeof callback !== 'function') throw new Error('missing question timer')
+      const timer = timers.mock.results[timerIndex]
+      if (timer?.type === 'return') clearTimeout(timer.value)
+      await service.stop(chat.id)
+      await codexOpens(service.continue(chat.id))
+      const next = service.get(chat.id).sessionId!
+      await service.send(chat.id, 'second stage')
+      askQuestion(next)
+      expect(service.get(chat.id).chat?.request).toMatchObject({ kind: 'question' })
+      // The previous stage's timer must not settle the new stage's same-numbered question.
+      callback()
+      await settle()
+      expect(service.get(chat.id).chat?.request).toMatchObject({ kind: 'question' })
+      service.attend(chat.id)
+    })
+
+    it('holds independent timers for the same question number in different stages', async () => {
+      const chat = await codexOpens(service.create('codex', []))
+      service.questionWaitMs = 10_000
+      service.markUnattended(chat.id, 'acceptEdits', 'acceptEdits')
+      const askQuestion = () => daemon.emit(service.get(chat.id).sessionId!, { id: 4, method: 'item/tool/requestUserInput', params: {
+        threadId: 'thread-1', turnId: 'turn-1', questions: [{ id: 'q1', header: 'Question', question: 'Continue?', options: [{ label: 'yes' }] }]
+      } })
+      await service.send(chat.id, 'first stage')
+      askQuestion()
+      await service.stop(chat.id)
+      await codexOpens(service.continue(chat.id))
+      service.questionWaitMs = 20
+      await service.send(chat.id, 'second stage')
+      askQuestion()
+      expect(service.get(chat.id).chat?.request).toMatchObject({ kind: 'question' })
+      await vi.waitFor(() => expect(service.get(chat.id).chat?.request).toBeUndefined())
+      service.attend(chat.id)
+    })
+
+    it('does not treat an old held question as a user answer to the current stage', async () => {
+      const chat = await codexOpens(service.create('codex', []))
+      service.questionWaitMs = 10_000
+      service.markUnattended(chat.id, 'acceptEdits', 'acceptEdits')
+      await service.send(chat.id, 'first stage')
+      daemon.emit(chat.sessionId!, { id: 4, method: 'item/tool/requestUserInput', params: {
+        threadId: 'thread-1', turnId: 'turn-1', questions: [{ id: 'q1', header: 'Question', question: 'Continue?', options: [{ label: 'yes' }] }]
+      } })
+      await service.stop(chat.id)
+      await codexOpens(service.continue(chat.id))
+      // No question was held in this stage, even though the old stage used the same number.
+      service.userAnswers(chat.id, '4')
+      expect(service.isUnattended(chat.id)).toBe(false)
+    })
+  })
+
   it('synchronizes a turn retry without changing an unattended question or quota resume', async () => {
     const chat = await codexOpens(service.create('codex', [], false, { title: 'Unattended retry' }))
     await withLimits(async (limits, schedules) => {
@@ -1631,6 +1869,11 @@ describe('ConversationService', () => {
     service.setCapacity({ maxConcurrentAgents: 2, agentConcurrency: { claude: 1, codex: 2 } }, () => { released++ })
     const claude = await service.create('claude', [])
     const codex = await codexOpens(service.create('codex', []))
+    // Each at work: an idle one would be stopped to make room.
+    daemon.reply = () => {}
+    await service.send(claude.id, 'still going')
+    await service.send(codex.id, 'still going')
+    await settle()
     expect(service.capacityAvailable('claude')).toBe(false)
     expect(service.capacityAvailable('codex')).toBe(false)
     await expect(service.create('claude', [])).rejects.toMatchObject({ reason: 'agent-capacity' })
@@ -1646,8 +1889,83 @@ describe('ConversationService', () => {
     expect(service.get(codex.id).sessionId).toBe(codex.sessionId)
   })
 
+  it('stops the chat idle longest of the same agent to start one past its limit', async () => {
+    service.setCapacity({ maxConcurrentAgents: 10, agentConcurrency: { claude: 2 } }, () => {})
+    const oldest = await service.create('claude', [])
+    await service.send(oldest.id, 'first')
+    await settle()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const newer = await service.create('claude', [])
+    await service.send(newer.id, 'second')
+    await settle()
+    const started = await service.create('claude', [])
+    expect(started.sessionId).not.toBeNull()
+    expect(service.get(oldest.id).sessionId).toBeNull()
+    expect(daemon.killed).toEqual([{ sessionId: oldest.sessionId, force: false }])
+    expect(service.get(newer.id).sessionId).toBe(newer.sessionId)
+    // Its next message starts it again, on the same session, in turn stopping the one idle longest.
+    await service.continue(oldest.id)
+    expect(daemon.spawns.at(-1)?.args).toEqual(expect.arrayContaining(['--resume', service.stages(oldest.id)[0]?.providerSessionId]))
+    expect(service.get(newer.id).sessionId).toBeNull()
+  })
+
+  it('never stops a chat at work, nor an idle one of another agent, to start past an agent limit', async () => {
+    service.setCapacity({ maxConcurrentAgents: 10, agentConcurrency: { claude: 1, codex: 2 } }, () => {})
+    const codex = await codexOpens(service.create('codex', []))
+    daemon.reply = () => {}
+    const working = await service.create('claude', [])
+    await service.send(working.id, 'still going')
+    await settle()
+    expect(service.capacityAvailable('claude')).toBe(false)
+    await expect(service.create('claude', [])).rejects.toMatchObject({ reason: 'agent-capacity' })
+    expect(daemon.killed).toEqual([])
+    expect(service.get(working.id).sessionId).not.toBeNull()
+    expect(service.get(codex.id).sessionId).not.toBeNull()
+  })
+
+  it('stops an idle chat of any agent when only the overall limit is reached', async () => {
+    service.setCapacity({ maxConcurrentAgents: 2, agentConcurrency: { claude: 5, codex: 5 } }, () => {})
+    const idle = await service.create('claude', [])
+    await service.send(idle.id, 'first')
+    await settle()
+    daemon.reply = () => {}
+    const working = await service.create('claude', [])
+    await service.send(working.id, 'still going')
+    await settle()
+    const codex = await codexOpens(service.create('codex', []))
+    expect(codex.sessionId).not.toBeNull()
+    expect(service.get(idle.id).sessionId).toBeNull()
+    expect(service.get(working.id).sessionId).not.toBeNull()
+  })
+
+  it('lets two launches at once count on one idle chat only, and never on the chat itself', async () => {
+    service.setCapacity({ maxConcurrentAgents: 10, agentConcurrency: { claude: 1 } }, () => {})
+    const idle = await service.create('claude', [])
+    await service.send(idle.id, 'first')
+    await settle()
+    expect(service.capacityAvailable('claude', idle.id)).toBe(true)
+    // The idle chat's stop is held, so both launches are under way while it goes.
+    let stopped = () => {}
+    const held = new Promise<void>((resolve) => { stopped = resolve })
+    const request = daemon.request
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      if (method === 'kill') await held
+      return request(method, params)
+    })
+    const first = service.create('claude', [])
+    while (!vi.mocked(daemon.request).mock.calls.some(([method]) => method === 'kill')) await settle()
+    await expect(service.create('claude', [])).rejects.toMatchObject({ reason: 'agent-capacity' })
+    stopped()
+    expect((await first).sessionId).not.toBeNull()
+    expect(service.get(idle.id).sessionId).toBeNull()
+    expect(service.listAll().filter((conversation) => conversation.sessionId !== null)).toHaveLength(1)
+  })
+
   it('counts persisted live sessions while core reconnects to the daemon', async () => {
     const first = await service.create('claude', [])
+    daemon.reply = () => {}
+    await service.send(first.id, 'still going')
+    await settle()
     const recovered = serve()
     recovered.setCapacity({ maxConcurrentAgents: 1, agentConcurrency: { claude: 1 } }, () => {})
     expect(recovered.capacityAvailable('claude')).toBe(false)
@@ -3927,6 +4245,62 @@ describe('ConversationService', () => {
         catalog.mockRestore()
       }
     })
+
+    describe('for ZCode, which runs each model at its own reasoning levels', () => {
+      const LEVELS = ['low', 'high', 'max']
+      const glm = () => gateway({ name: 'GLM', agents: ['zcode', 'claude'], models: [{ id: 'glm-5.4', label: null, contextWindow: null, maxOutput: null, efforts: ['high'] }], defaultModel: 'glm-5.4', smallModel: 'glm-5.4' })
+      const efforts = async (agent: 'zcode' | 'claude', providerId: string) => (await service.chatCatalog(agent, providerId))?.models.map((model) => [model.id, model.efforts])
+      const levels = (id: string) => ({ models: [{ id, label: 'glm-5.4', description: null, efforts: LEVELS, isDefault: true, autoMode: true }] })
+
+      it('offers the levels ZCode reported for the provider\'s model over the provider\'s efforts', async () => {
+        const saved = await providers.save(glm())
+        const id = `antumi-${saved.id}/glm-5.4`
+        // Not answered on the provider: what ZCode reported elsewhere for the model stands.
+        const probe = vi.spyOn(zcode, 'providerCatalog').mockResolvedValue(null)
+        const own = vi.spyOn(zcode, 'catalog').mockResolvedValueOnce(levels(id))
+        try {
+          await service.chatCatalog('zcode')
+          expect(await efforts('zcode', saved.id)).toEqual([[id, LEVELS]])
+          // Others run on what the provider lists.
+          expect(await efforts('claude', saved.id)).toEqual([['glm-5.4', ['high']]])
+        } finally { own.mockRestore() }
+      })
+
+      it('asks ZCode on the provider once a revision, in a launch folder removed after', async () => {
+        const saved = await providers.save(glm())
+        const id = `antumi-${saved.id}/glm-5.4`
+        const folders: string[] = []
+        const probe = vi.spyOn(zcode, 'providerCatalog').mockImplementation(async (stage, provider) => {
+          expect(provider).toMatchObject({ providerId: saved.id, apiKey: KEY })
+          const dir = launchDir(stage)
+          mkdirSync(dir, { recursive: true })
+          writeFileSync(path.join(dir, 'provider_config.json'), KEY)
+          folders.push(dir)
+          return levels(id)
+        })
+        expect(await efforts('zcode', saved.id)).toEqual([[id, LEVELS]])
+        expect(await efforts('zcode', saved.id)).toEqual([[id, LEVELS]])
+        expect(probe).toHaveBeenCalledTimes(1)
+        expect(folders.length).toBe(1)
+        expect(existsSync(folders[0]!)).toBe(false)
+        await expect(service.validateStartOptions('zcode', { model: id, effort: 'max' }, saved.id)).resolves.toBeUndefined()
+        await expect(service.validateStartOptions('zcode', { model: id, effort: 'medium' }, saved.id)).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+        expect(probe).toHaveBeenCalledTimes(1)
+        await providers.save({ ...glm(), id: saved.id, apiKey: null })
+        await service.chatCatalog('zcode', saved.id)
+        expect(probe).toHaveBeenCalledTimes(2)
+      })
+
+      it('offers the provider\'s efforts where ZCode could not be asked, and asks again next time', async () => {
+        const saved = await providers.save(glm())
+        const id = `antumi-${saved.id}/glm-5.4`
+        const probe = vi.spyOn(zcode, 'providerCatalog').mockRejectedValueOnce(new Rejection('zcode-cli-missing')).mockResolvedValueOnce(null).mockResolvedValueOnce(levels(id))
+        expect(await efforts('zcode', saved.id)).toEqual([[id, ['high']]])
+        expect(await efforts('zcode', saved.id)).toEqual([[id, ['high']]])
+        expect(await efforts('zcode', saved.id)).toEqual([[id, LEVELS]])
+        expect(probe).toHaveBeenCalledTimes(3)
+      })
+    })
   })
 
   describe('forking at a message', () => {
@@ -4148,6 +4522,13 @@ describe('ConversationService', () => {
     expect(leading.squadRunId ?? null).toBeNull()
     expect(memoryOff(9)).toEqual(off)
     expect(daemon.spawns).toHaveLength(10)
+  })
+
+  it('falls back from bypass to an unattended agent’s own careful mode when the agent does not support bypass', async () => {
+    expect(await service.unattendedStartMode('kiro', 'bypass')).toBe('acceptEdits')
+    expect(await service.unattendedStartMode('kiro', 'acceptEdits')).toBe('acceptEdits')
+    expect(await service.unattendedStartMode('hermes', 'bypass')).toBe('auto')
+    expect(await service.unattendedStartMode('claude', 'bypass')).toBe('bypass')
   })
 
 })

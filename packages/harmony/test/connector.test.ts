@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MobileOpening as ProtocolOpening } from '@antumi/protocol'
-import { ConnectCancel, connectMobile } from '../entry/src/main/ets/link/connector'
+import { ConnectCancel, connectMobile, type MobileConnection } from '../entry/src/main/ets/link/connector'
 import { CHUNK_BYTES, MobileLink } from '../entry/src/main/ets/link/link'
 import { keyPairFromPrivate, NoiseHandshake, type NoiseKeyPair } from '../entry/src/main/ets/link/noise'
 import { mobilePrologue } from '../entry/src/main/ets/link/pairing'
@@ -187,11 +187,13 @@ describe('HarmonyOS connectMobile buffered frames after welcome', () => {
     expect(await connection.closed).toBe('revoked')
   })
 
-  it('reassembles a chunked frame whose first chunk arrived alongside welcome', async () => {
+  it.each([0, 20_000])('reassembles a frame begun alongside welcome with %i ms between chunks', async (gap) => {
     const computer = keyPairFromPrivate(random(32))
     const phone = keyPairFromPrivate(random(32))
-    const payload = 'a'.repeat(CHUNK_BYTES + 256)
+    const payload = 'a'.repeat(CHUNK_BYTES * 2 + 256)
     const pending: { send: (() => void) | null } = { send: null }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
+    let connection: MobileConnection | undefined
 
     const socket = makeSocketFactory(computer, {
       onWelcome: (link, controls) => {
@@ -199,24 +201,27 @@ describe('HarmonyOS connectMobile buffered frames after welcome', () => {
         const stop = controls.captureChunks()
         link.send(JSON.stringify({ jsonrpc: '2.0', method: 'conversations.deleted', params: { id: payload } }))
         const chunks = stop()
-        expect(chunks.length).toBeGreaterThan(1)
+        expect(chunks).toHaveLength(3)
         controls.pushRaw(chunks[0]!)
         pending.send = () => {
-          for (const chunk of chunks.slice(1)) controls.pushRaw(chunk)
+          chunks.slice(1).forEach((chunk, index) => {
+            clock.mockReturnValue(gap * (index + 1))
+            controls.pushRaw(chunk)
+          })
         }
       }
     })
 
-    const connection = await connectMobile({
-      urls: ['ws://127.0.0.1:1/'],
-      mode: 'connect',
-      staticKey: phone,
-      computerKey: computer.publicKey,
-      hello: HELLO,
-      random,
-      socket
-    })
     try {
+      connection = await connectMobile({
+        urls: ['ws://127.0.0.1:1/'],
+        mode: 'connect',
+        staticKey: phone,
+        computerKey: computer.publicKey,
+        hello: HELLO,
+        random,
+        socket
+      })
       const rpc = new RpcClient(connection)
       const received: string[] = []
       rpc.on('conversations.deleted', (params) => {
@@ -225,9 +230,11 @@ describe('HarmonyOS connectMobile buffered frames after welcome', () => {
       expect(pending.send).not.toBeNull()
       connection.startReceiving()
       pending.send?.()
-      expect(received).toEqual([payload])
+      expect(received).toHaveLength(1)
+      expect(received[0]).toBe(payload)
     } finally {
-      connection.close()
+      connection?.close()
+      clock.mockRestore()
     }
   })
 

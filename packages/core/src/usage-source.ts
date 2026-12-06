@@ -1,12 +1,29 @@
 import { fetchWithAgentProxy } from './agent-proxy'
-import type { AgentKind, ResetCreditOutcome, ResetCredits, UsageWindow } from '@antumi/protocol'
+import type { AgentKind, ResetCreditOutcome, ResetCredits, UsageSubscription, UsageWallet, UsageWindow } from '@antumi/protocol'
+
+// What a source is told of the account whose reading it makes: the site it signed in at, and whether
+// it is signed in at all (what the account store already knows, without reading its credentials).
+// null says the store cannot tell.
+export type UsageAccountContext = { id: string; site: string | null; signedIn: boolean | null }
+
+// What the account store says of an account before its usage is read: whether it is still kept, and
+// who and whether it is signed in as. `identity` is the name its sign-in holds, null when not known.
+export type UsageIdentity = { exists: boolean; identity: string | null; signedIn: boolean | null }
 
 export type UsageReading =
   | { signedIn: false }
-  | { signedIn: true; windows: UsageWindow[]; plan: string | null; resetCredits?: ResetCredits | null }
+  | {
+      signedIn: true
+      windows: UsageWindow[]
+      plan: string | null
+      resetCredits?: ResetCredits | null
+      // Beside the windows, for a service that reports a wallet or a subscription of its own.
+      wallet?: UsageWallet | null
+      subscription?: UsageSubscription | null
+    }
 
 // home: an account's own folder (AccountSupport); without one, the user's.
-export type UsageSource = (home?: string) => Promise<UsageReading>
+export type UsageSource = (home?: string, account?: UsageAccountContext) => Promise<UsageReading>
 
 // Spends one usage reset, the one `creditId` names if given, under an id the service uses to spend
 // it at most once.

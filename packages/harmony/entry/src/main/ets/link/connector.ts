@@ -299,7 +299,8 @@ async function secure(opened: Opened, options: ConnectOptions): Promise<MobileCo
     handshake.readMessage(binary(await incoming.next(timeout, socket)))
     if (!sameKey(handshake.remoteStatic, options.computerKey)) throw new MobileConnectError('this is not the paired computer', 'wrong-computer')
     socket.sendBinary(handshake.writeMessage(utf8Encode(helloJson(options.hello))))
-    const link = new MobileLink({ send: (data: Uint8Array): void => socket.sendBinary(data), close: (): void => socket.close() }, handshake.split())
+    // Large responses from a paired computer can take longer than 30 seconds on a slow link.
+    const link = new MobileLink({ send: (data: Uint8Array): void => socket.sendBinary(data), close: (): void => socket.close() }, handshake.split(), Date.now, 'between-chunks')
     if (options.mode === 'pair' && options.onPairingCode !== undefined) options.onPairingCode(pairingConfirmationCode(handshake.handshakeHash))
 
     const waitFor = options.mode === 'pair' ? options.confirmTimeoutMs ?? 180000 : timeout

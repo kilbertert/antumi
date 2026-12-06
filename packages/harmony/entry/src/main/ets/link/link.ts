@@ -19,21 +19,24 @@ export interface LinkSocket {
 }
 
 export type Clock = () => number
+export type ReceiveTimeout = 'whole-frame' | 'between-chunks'
 
 export class MobileLink {
   private readonly socket: LinkSocket
   private readonly transport: NoiseTransport
   private readonly now: Clock
+  private readonly receiveTimeout: ReceiveTimeout
   private sent: number = 0
   private received: number = 0
   private parts: Uint8Array[] = []
   private size: number = 0
-  private startedAt: number = -1
+  private deadline: number = -1
 
-  constructor(socket: LinkSocket, transport: NoiseTransport, now: Clock = Date.now) {
+  constructor(socket: LinkSocket, transport: NoiseTransport, now: Clock = Date.now, receiveTimeout: ReceiveTimeout = 'whole-frame') {
     this.socket = socket
     this.transport = transport
     this.now = now
+    this.receiveTimeout = receiveTimeout
   }
 
   send(text: string): void {
@@ -65,13 +68,15 @@ export class MobileLink {
     const piece = chunk.subarray(HEADER_BYTES)
     this.size += piece.length
     if (this.size > MAX_FRAME_BYTES) throw new NoiseError('frame too large')
-    if (this.startedAt < 0) this.startedAt = this.now()
     this.parts.push(piece)
-    if ((flags & 1) === 0) return null
+    if ((flags & 1) === 0) {
+      if (this.deadline < 0 || this.receiveTimeout === 'between-chunks') this.deadline = this.now() + FRAME_TIMEOUT_MS
+      return null
+    }
     const whole = concatBytes(this.parts)
     this.parts = []
     this.size = 0
-    this.startedAt = -1
+    this.deadline = -1
     try {
       return utf8Decode(whole)
     } catch (error) {
@@ -82,7 +87,7 @@ export class MobileLink {
 
   // A frame begun and not finished in time.
   stale(): boolean {
-    return this.startedAt >= 0 && this.now() - this.startedAt > FRAME_TIMEOUT_MS
+    return this.deadline >= 0 && this.now() > this.deadline
   }
 
   close(): void {

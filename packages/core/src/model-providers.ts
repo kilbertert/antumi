@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import {
   NewApiThreshold, type NewApiQuota, AgentKind, AnthropicEndpoint, GeminiEndpoint, MODEL_PROVIDER_PRESETS, ModelProviderId, ModelProviderPreset, OpenAiEndpoint, ProviderHeaders, ProviderModel, ProviderSmallJobs, agentDescriptor, providerUrlProblem, providerWireFor, sameModels,
-  type ModelProvider, type ModelProviderInput, type ModelProviderModels, type ModelProviderModelsQuery, type ModelProviderProbe
+  type ModelProvider, type ModelProviderInput, type ModelProviderModels, type ModelProviderModelsQuery, type ModelProviderProbe, type ProviderPlanUsage
 } from '@antumi/protocol'
 import { readJsonIfExists, writePrivateJson } from '@antumi/protocol/node'
 import type { CredentialStore } from './credential-store'
@@ -10,6 +10,7 @@ import { fetchProviderModels } from './model-provider-models'
 import { probeModelProvider } from './model-provider-probe'
 import type { QuotaAlerts } from './quota-alerts'
 import { readNewApiQuota } from './new-api-quota'
+import type { PlanUsageTarget } from './plan-usage'
 import { Rejection } from './rejection'
 
 // A provider as the file keeps it. A preset's endpoints aren't kept: they come from the preset
@@ -56,6 +57,7 @@ const URL_PROBLEM: Record<'invalid' | 'credentials' | 'query', string> = {
 // nothing secret. Changes run one at a time.
 export class ModelProviderStore {
   private readonly quotas = new Map<string, NewApiQuota>()
+  private readonly planUsage = new Map<string, ProviderPlanUsage>()
   private readonly querying = new Set<Saved>()
   private quotaTimer?: NodeJS.Timeout
   private quotaAlerts?: QuotaAlerts
@@ -116,6 +118,24 @@ export class ModelProviderStore {
     } finally {
       this.querying.delete(saved)
     }
+  }
+
+  // Each provider with its key, for reading its plan's quota; never sent to a client.
+  planUsageTargets(): PlanUsageTarget[] {
+    return this.providers.map((saved) => ({ provider: this.shown(saved), apiKey: this.keyOf(saved), identity: planIdentity(saved) }))
+  }
+
+  // A plan reading, kept only while the provider is still as it was read: undefined drops it.
+  setPlanUsage(id: string, identity: string, usage: ProviderPlanUsage | undefined): void {
+    const saved = this.providers.find((each) => each.id === id)
+    if (!saved) return
+    if (usage === undefined) {
+      if (!this.planUsage.delete(id)) return
+    } else {
+      if (planIdentity(saved) !== identity || JSON.stringify(this.planUsage.get(id)) === JSON.stringify(usage)) return
+      this.planUsage.set(id, usage)
+    }
+    this.changed(this.list())
   }
 
   list(): ModelProvider[] {
@@ -216,6 +236,7 @@ export class ModelProviderStore {
     return {
       ...rest,
       ...(this.quotas.has(saved.id) && { newApiQuota: this.quotas.get(saved.id) }),
+      ...(this.planUsage.has(saved.id) && { planUsage: this.planUsage.get(saved.id) }),
       anthropic: preset ? preset.anthropic : saved.anthropic,
       openai: preset ? preset.openai : saved.openai,
       gemini: saved.gemini ?? null,
@@ -261,11 +282,14 @@ export class ModelProviderStore {
     for (const old of before) {
       if (providers.some((saved) => saved.id === old.id)) continue
       this.quotas.delete(old.id)
+      this.planUsage.delete(old.id)
       this.quotaAlerts?.resetProvider(old.id, false)
     }
     for (const saved of providers) {
       if (before.includes(saved)) continue
       const previous = before.find((item) => item.id === saved.id)
+      // Another key or address reads another plan: the old numbers are not this one's.
+      if (previous && planIdentity(previous) !== planIdentity(saved)) this.planUsage.delete(saved.id)
       if (previous?.keyRef !== saved.keyRef || (previous?.newApiThreshold == null) !== (saved.newApiThreshold == null)) {
         this.quotas.delete(saved.id)
         this.quotaAlerts?.resetProvider(saved.id, saved.newApiThreshold != null)
@@ -280,6 +304,11 @@ function endpointsOf(input: Pick<ModelProviderInput, 'preset' | 'anthropic' | 'o
   return input.preset === 'custom'
     ? { anthropic: input.anthropic ?? null, openai: input.openai ?? null, gemini: input.gemini ?? null }
     : { anthropic: MODEL_PROVIDER_PRESETS[input.preset].anthropic, openai: MODEL_PROVIDER_PRESETS[input.preset].openai, gemini: null }
+}
+
+// What a plan reading depends on: a reading taken under another is dropped.
+function planIdentity(saved: Saved): string {
+  return JSON.stringify([saved.preset, saved.keyRef, saved.anthropic?.baseUrl ?? null, saved.headers ?? {}])
 }
 
 // Where a key would be sent: what keeps one may differ in anything else.

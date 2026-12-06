@@ -4,7 +4,7 @@ import { usePreferences } from '../preferences'
 import { SupportActions } from './ContactAuthor'
 import { localized, t, tr } from '../i18n'
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import { agentDescriptor, HOURLY_EVERY, nextOccurrence, RoutineAgent, type Routine, type RoutineFields, type RoutineSchedule } from '@antumi/protocol'
+import { agentDescriptor, HOURLY_EVERY, nextOccurrence, RoutineAgent, type Routine, type RoutineConversationMode, type RoutineFields, type RoutineSchedule } from '@antumi/protocol'
 import type { RoutineTemplate } from '../routine-templates'
 import { dismissError, useChatOptionsSupported, useCore } from '../core-store'
 import { useInstalledAgents } from '../installed-agents'
@@ -29,10 +29,14 @@ const KIND_OPTIONS: readonly { value: Kind; label: string }[] = localized(() => 
   { value: 'hourly', label: t('RoutineEditor.hourly') },
   { value: 'manual', label: t('RoutineEditor.manual') }
 ]))
+const CONVERSATION_MODES: readonly { value: RoutineConversationMode; label: string }[] = localized(() => ([
+  { value: 'new', label: t('RoutineEditor.newConversationEachRun') },
+  { value: 'reuse', label: t('RoutineEditor.reuseConversation') }
+]))
 // Monday first, as the week is read here.
 const WEEK = [1, 2, 3, 4, 5, 6, 0] as const
 
-function scheduleFrom(kind: Kind, time: string, days: readonly number[], every: number): RoutineSchedule {
+function scheduleFrom(kind: Kind, time: string, days: readonly number[], every: number, minute: number): RoutineSchedule {
   switch (kind) {
     case 'daily':
       return { kind, time }
@@ -41,7 +45,7 @@ function scheduleFrom(kind: Kind, time: string, days: readonly number[], every: 
     case 'weekly':
       return { kind, days: [...days], time }
     case 'hourly':
-      return { kind, every }
+      return { kind, every, minute }
     case 'manual':
       return { kind }
   }
@@ -62,7 +66,9 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
   const rpc = useCore((s) => s.rpc)
   const optionsSupported = useChatOptionsSupported()
   const providersSupported = rpc?.features.includes('provider-selection-v2') ?? false
+  const conversationModeSupported = rpc?.features.includes('routine-conversation-mode') ?? false
   const installed = useInstalledAgents().filter((agent) => agentDescriptor(agent).capabilities.unattended)
+  const [conversationMode, setConversationMode] = useState<RoutineConversationMode>(routine?.conversationMode ?? 'new')
   const [title, setTitle] = useState(routine?.title ?? template?.title ?? '')
   const [text, setText] = useState(routine?.target.text ?? template?.text ?? '')
   const [agent, setAgent] = useState<RoutineAgent>(routine?.target.agent ?? installed[0] ?? 'auto')
@@ -76,6 +82,7 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
   const [time, setTime] = useState(given && 'time' in given ? given.time : '09:00')
   const [days, setDays] = useState<number[]>(given?.kind === 'weekly' ? given.days : [1])
   const [every, setEvery] = useState(given?.kind === 'hourly' ? given.every : 1)
+  const [minute, setMinute] = useState(given?.kind === 'hourly' ? given.minute ?? 0 : 0)
   const [busy, setBusy] = useState(false)
   const attached = useComposerImages()
   const submitting = useRef(false)
@@ -92,13 +99,13 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const schedule = scheduleFrom(kind, time, days, every)
+  const schedule = scheduleFrom(kind, time, days, every, minute)
   const next = nextOccurrence(schedule, Date.now())
   const modelId = model ?? catalog?.models.find((each) => each.isDefault)?.id ?? null
   const efforts = catalog?.models.find((each) => each.id === modelId)?.efforts ?? []
   const chosenEffort = effort && efforts.includes(effort) ? effort : null
   const hasPrompt = text.trim() !== '' || attached.images.length > 0
-  const validSchedule = kind === 'manual' || (kind === 'weekly' ? days.length > 0 : true)
+  const validSchedule = kind === 'manual' || next !== null
   const canSubmit = connected && !busy && attached.uploading === 0 && hasPrompt && validSchedule
 
   async function submit() {
@@ -109,6 +116,7 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
     const fields: RoutineFields = {
       title: title.trim() || text.trim().split('\n')[0]?.slice(0, 40) || t('OverviewView.routines'),
       schedule,
+      ...(conversationModeSupported ? { conversationMode } : {}),
       target: {
         kind: 'new',
         agent,
@@ -209,8 +217,15 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
               <ProjectPicker projects={projectPaths.map((path) => ({ path, worktreePath: null }))} onChange={setProjectPaths} locked={busy} />
             </div>
           </div>
-          {agent === 'auto' && <span className="muted routine-editor-note">{t('RoutineEditor.useWhicheverAgentHasAvailableQuotaWhenDue')}</span>}
+          {agent === 'auto' && <span className="muted routine-editor-note">{t(conversationMode === 'reuse' ? 'RoutineEditor.pickAgentOnFirstRun' : 'RoutineEditor.useWhicheverAgentHasAvailableQuotaWhenDue')}</span>}
         </div>
+
+        {conversationModeSupported && (
+          <div className="modal-field">
+            <span className="modal-label" id={`${ids}-conversation-mode`}>{t('RoutineEditor.conversationMode')}</span>
+            <Segmented labelId={`${ids}-conversation-mode`} value={conversationMode} options={CONVERSATION_MODES} onChange={setConversationMode} />
+          </div>
+        )}
 
         <div className="modal-field">
           <span className="modal-label" id={`${ids}-when`}>{t('RoutineEditor.when')}</span>
@@ -229,12 +244,32 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
               </div>
             )}
             {kind === 'hourly' && (
-              <label className="routine-editor-every">{tr('RoutineEditor.everyHoursStartingAtMidnight', { value1: <select className="input" value={every} onChange={(e) => setEvery(Number(e.target.value))}>
-                  {HOURLY_EVERY.map((count) => <option key={count} value={count}>{count}</option>)}
-                </select> })}</label>
+              <>
+                <label className="routine-editor-every">{tr('RoutineEditor.everyHours', {
+                  value1: <select className="input" aria-label={t('RoutineEditor.hourInterval')} value={every} onChange={(e) => setEvery(Number(e.target.value))}>
+                    {HOURLY_EVERY.map((count) => <option key={count} value={count}>{count}</option>)}
+                  </select>
+                })}</label>
+                <label className="routine-editor-every">{tr('RoutineEditor.atMinute', {
+                  value1: <input
+                    type="number"
+                    className="input routine-editor-minute"
+                    aria-label={t('RoutineEditor.triggerMinute')}
+                    aria-invalid={!validSchedule}
+                    min={0}
+                    max={59}
+                    step={1}
+                    value={Number.isNaN(minute) ? '' : minute}
+                    onChange={(e) => setMinute(e.target.valueAsNumber)}
+                  />
+                })}</label>
+              </>
             )}
             <span className="muted routine-editor-note">
-              {kind === 'manual' ? t('RoutineEditor.runsOnlyWhenYouClickRunNow') : next === null ? t('RoutineEditor.chooseAWeekday') : t('RoutineEditor.next', { value1: scheduleTime(next, Date.now()) })}
+              {kind === 'manual' && t('RoutineEditor.runsOnlyWhenYouClickRunNow')}
+              {kind === 'weekly' && days.length === 0 && t('RoutineEditor.chooseAWeekday')}
+              {kind === 'hourly' && !validSchedule && t('RoutineEditor.minuteRange')}
+              {next !== null && t('RoutineEditor.next', { value1: scheduleTime(next, Date.now()) })}
             </span>
           </div>
         </div>

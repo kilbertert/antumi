@@ -748,7 +748,10 @@ export class SourceService {
       const { issue, snapshot } = fetched
       const auto = this.automatic?.pending(conversationId)
       if (auto && !manual && !this.automatic?.owns(conversationId)) throw new Rejection('investigation-cancelled', '自动分析已交接或取消')
-      if (auto) { this.automatic?.canonical(conversationId, issue.key); this.automatic?.images(conversationId, later !== null) }
+      if (auto) {
+        this.automatic?.canonical(conversationId, issue.key, issue.type === 'Pull Request' ? 'pull-request' : issue.typeId)
+        this.automatic?.images(conversationId, later !== null)
+      }
       const pending = this.investigating.get(conversationId)
       const title = issue.title.trim() || issue.key
       const images = await Promise.all(snapshot.images.map(async (image) => ({ name: image.name, path: await this.attachments.pathOf(image.id) })))

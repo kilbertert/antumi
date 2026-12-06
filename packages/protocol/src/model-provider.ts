@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { AgentKind } from './agent'
 import { agentDescriptor } from './agents'
 import { ModelProviderId } from './model-provider-id'
+import { ProviderPlanUsage } from './usage'
 
 // Third-party model providers (a coding plan's endpoints and key) that an agent can be started on in
 // place of its own account. Core injects one into each agent process it starts; nothing goes into
@@ -135,6 +136,10 @@ export type NewApiQuota = z.infer<typeof NewApiQuota>
 export const ModelProvider = z.object({
   newApiThreshold: NewApiThreshold.optional(),
   newApiQuota: NewApiQuota.optional(),
+  // The plan's quota, where core can read this provider's plan and a key is saved. A reading a
+  // newer core sends that this client cannot parse (a window kind it does not know) is dropped
+  // rather than failing the whole list.
+  planUsage: ProviderPlanUsage.optional().catch(undefined),
   id: ModelProviderId,
   name: z.string().trim().min(1).max(60),
   // A preset a newer core knows reads as custom: its endpoints come resolved, and one unknown id

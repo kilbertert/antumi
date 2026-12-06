@@ -339,12 +339,16 @@
 .settings-quota-window meter::-webkit-meter-optimum-value { background: var(--text-muted); border-radius: 999px; }
 .settings-quota-window[data-level='warning'] meter::-webkit-meter-optimum-value { background: var(--warning); }
 .settings-quota-window[data-level='critical'] meter::-webkit-meter-optimum-value { background: var(--danger); }
+.settings-quota-fact { display: flex; align-items: baseline; gap: 8px; max-width: 100%; font-size: 12px; color: var(--text-muted); }
+.settings-quota-fact .settings-quota-value { overflow-wrap: anywhere; }
 .settings-quota-value { color: var(--text); font-variant-numeric: tabular-nums; }
 .settings-quota-reset { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .quota-agent-row { display: grid; grid-template-columns: 144px minmax(0, 1fr) auto; align-items: center; gap: 20px; padding: 14px 0; }
 .quota-agent-row + .quota-agent-row { border-top: 1px solid var(--border); }
 .quota-agent-identity { display: flex; align-items: center; gap: 12px; min-width: 0; font-weight: 500; }
 .quota-agent-identity .agent-mark { flex-shrink: 0; width: 24px; height: 24px; }
+.quota-agent-identity .provider-mark { width: 24px; height: 24px; font-size: 12px; }
+.quota-agent-identity > div { min-width: 0; overflow-wrap: anywhere; }
 .quota-agent-identity .settings-quota-note { font-weight: 400; margin-top: 4px; }
 .account-agent-group { margin-top: var(--settings-section-gap); }
 .account-agent-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 0 2px 10px; }

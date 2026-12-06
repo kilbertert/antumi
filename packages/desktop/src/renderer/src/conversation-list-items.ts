@@ -1,4 +1,4 @@
-import { AGENT_KINDS, compareConversations, conversationProject, type AgentKind, type Conversation, type Discussion, type Task } from '@antumi/protocol'
+import { AGENT_KINDS, compareConversations, conversationAsking, conversationOrigin, conversationProject, conversationWaiting, nestByOrigin, taskOrigin, type AgentKind, type Conversation, type Discussion, type ItemOrigin, type LineageNode, type Task } from '@antumi/protocol'
 import { getLocale, t } from './i18n'
 import { agentLabel } from './labels'
 import { conversationState, delegationNeedsInput } from './conversation-state'
@@ -67,6 +67,13 @@ export function itemShown(item: ListItem, kinds: ConversationKinds): boolean {
   return kinds === 'all' || KIND_SHOWN[kinds] === item.kind
 }
 
+// Waiting on the user: an approval, a question asked in passing, or a delegated agent's approval.
+export function itemWaiting(item: ListItem): boolean {
+  if (item.kind === 'discussion') return item.discussion.members.some((member) => member.status === 'awaiting')
+  const conversation = item.conversation
+  return conversationWaiting(conversation) || conversationAsking(conversation) || delegationNeedsInput(conversation)
+}
+
 export type GroupActivity = { awaiting: number; failed: number; unseen: number; running: number }
 
 // Unread replies stay visible even if the same conversation has started another turn.
@@ -75,15 +82,13 @@ export function groupActivity(items: readonly ListItem[], unseen: Readonly<Recor
   for (const item of items) {
     if (itemArchived(item)) continue
     if (item.kind === 'discussion') {
-      if (item.discussion.members.some((member) => member.status === 'awaiting')) counts.awaiting++
+      if (itemWaiting(item)) counts.awaiting++
       else if (itemRunning(item)) counts.running++
       continue
     }
     const conversation = item.conversation
     const state = conversationState(conversation)
-    const awaiting = conversation.sessionId !== null && (conversation.chat?.turn === 'awaiting' || conversation.chat?.turn === 'idle' && conversation.chat.request?.async)
-      || delegationNeedsInput(conversation)
-    if (awaiting) counts.awaiting++
+    if (itemWaiting(item)) counts.awaiting++
     else if (state.failed) counts.failed++
     else if (state.running) counts.running++
     if (unseen[conversation.id]) counts.unseen++
@@ -115,26 +120,61 @@ export function groupOf(item: ListItem, by: Exclude<GroupBy, 'none'>): { label: 
   }
 }
 
+export function groupKey(item: ListItem, by: Exclude<GroupBy, 'none'>): string {
+  const project = by === 'project' ? primaryProject(item) : undefined
+  return project ? `project:${project}` : `group:${groupOf(item, by).label}`
+}
+
+export const itemPinned = (item: ListItem) => fields(item).pinnedAt != null
+
+// The conversation a row stands for when another names it as its source: a task's row stands for
+// its chat, so what its chat delegated nests under the task.
+export function itemSourceKey(item: ListItem): string | null {
+  return item.kind === 'discussion' ? null : item.conversation.id
+}
+
+export function itemOrigin(item: ListItem): ItemOrigin | null {
+  if (item.kind === 'discussion') return null
+  if (item.kind === 'conversation') return conversationOrigin(item.conversation)
+  const origin = taskOrigin(item.task)
+  // A task that took its investigation's chat over is that conversation, not drawn from it.
+  return origin && origin.sourceId !== item.conversation.id ? origin : null
+}
+
+const LINEAGE_KEYS = { conversationId: itemSourceKey, origin: itemOrigin }
+
+function flatFamilies(items: readonly ListItem[]): LineageNode<ListItem>[] {
+  return items.map((item) => ({ item, origin: itemOrigin(item), children: [] }))
+}
+
 // `project`: the primary project a project's group stands for, where its ＋ starts a conversation.
 // `agent`: the agent an agent's group stands for, whose mark its heading carries for its rows.
-export type ItemGroup = { key: string; label: string | null; rank: number; items: ListItem[]; project?: string; agent?: AgentKind; discussions?: true }
+// `families`: its top-level rows, each with what came from it; flat outside a project's group.
+// `items` keeps every row, for its activity.
+export type ItemGroup = { key: string; label: string | null; rank: number; items: ListItem[]; families: LineageNode<ListItem>[]; project?: string; agent?: AgentKind; discussions?: true }
 
-// Pinned ones come first, in a group of their own, whatever the grouping.
-export function arrangeItems(items: readonly ListItem[], by: GroupBy, sort: SortBy): ItemGroup[] {
+// Pinned ones come first, in a group of their own, whatever the grouping. Only a project's group
+// nests rows under their source, and not while searching (`flat`), where each hit stands alone.
+export function arrangeItems(items: readonly ListItem[], by: GroupBy, sort: SortBy, { flat = false }: { flat?: boolean } = {}): ItemGroup[] {
   const sorted = sortItems(items, sort)
-  const pinned = sorted.filter((item) => fields(item).pinnedAt != null)
-  const rest = sorted.filter((item) => fields(item).pinnedAt == null)
-  const top: ItemGroup[] = pinned.length > 0 ? [{ key: 'pinned', label: t('ConversationList.pinned'), rank: -1, items: pinned }] : []
-  if (by === 'none') return rest.length > 0 ? [...top, { key: 'all', label: null, rank: 0, items: rest }] : top
+  const pinned = sorted.filter(itemPinned)
+  const rest = sorted.filter((item) => !itemPinned(item))
+  const top: ItemGroup[] = pinned.length > 0 ? [{ key: 'pinned', label: t('ConversationList.pinned'), rank: -1, items: pinned, families: flatFamilies(pinned) }] : []
+  if (by === 'none') return rest.length > 0 ? [...top, { key: 'all', label: null, rank: 0, items: rest, families: flatFamilies(rest) }] : top
   const groups = new Map<string, ItemGroup>()
   for (const item of rest) {
     const { label, rank } = groupOf(item, by)
     const project = by === 'project' ? primaryProject(item) : undefined
-    const key = project ? `project:${project}` : `group:${label}`
+    const key = groupKey(item, by)
     const mark = by === 'agent' ? (item.kind !== 'discussion' ? { agent: item.conversation.agent } : { discussions: true as const }) : {}
-    const group = groups.get(key) ?? { key, label, rank, items: [], ...(project ? { project } : {}), ...mark }
+    const group = groups.get(key) ?? { key, label, rank, items: [], families: [], ...(project ? { project } : {}), ...mark }
     group.items.push(item)
     groups.set(key, group)
+  }
+  // By title a family stays where its root's name puts it; otherwise it rises with its liveliest row.
+  const familyAt = sort === 'title' ? 'root' : 'first'
+  for (const group of groups.values()) {
+    group.families = by === 'project' && !flat ? nestByOrigin(group.items, LINEAGE_KEYS, { familyAt }) : flatFamilies(group.items)
   }
   return [...top, ...[...groups.values()].sort((a, b) => a.rank - b.rank || (a.label ?? '').localeCompare(b.label ?? '', getLocale()))]
 }
@@ -144,6 +184,11 @@ export function arrangeItems(items: readonly ListItem[], by: GroupBy, sort: Sort
 export const GROUP_LIMIT = 6
 export function shownRows<T extends { id: string }>(items: T[], selected: string | null, limit = GROUP_LIMIT): T[] {
   return items.filter((item, index) => index < limit || item.id === selected)
+}
+
+// As shownRows, a family at a time: one holding the open row stays in sight.
+export function shownFamilies(families: LineageNode<ListItem>[], selected: string | null, limit = GROUP_LIMIT): LineageNode<ListItem>[] {
+  return families.filter((family, index) => index < limit || family.item.id === selected || family.children.some((child) => child.item.id === selected))
 }
 
 // By title or project name, ignoring case. Message text is searched by core, for conversations.

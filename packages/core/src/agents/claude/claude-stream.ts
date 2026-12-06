@@ -1,5 +1,6 @@
 import { ClaudeTokenUsage, claudeMetering, withoutCost } from '../../model-metering'
-import type { FileRewind, ModelMetering } from '@antumi/protocol'
+import type { ChatModelRequest, FileRewind, ModelMetering } from '@antumi/protocol'
+import { createRequestDraft, finalizeRequestDraft, recordVisibleText, visibleOutputTokens, type RequestDraft } from '../../turn-requests'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { addedPatch, browserToolKind, ChatPermissionMode, CONTEXT_COMPACTED, editPatch, RESERVED_MCP_SERVER_NAME, takeImageMarkers, toolImagePath, type ChatCommand, type ChatDiff, type ChatImage, type ChatModel, type ChatOption, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
@@ -137,12 +138,15 @@ const Usage = ClaudeTokenUsage
 
 const StreamFrame = z.looseObject({
   parent_tool_use_id: Subagent,
+  ttft_ms: z.number().nonnegative().optional().catch(undefined),
   event: z.looseObject({
     type: z.string(),
     index: z.number().optional(),
     message: z.looseObject({ id: z.string() }).optional(),
     content_block: Block.optional(),
-    delta: z.looseObject({ type: z.string(), text: z.string().optional(), thinking: z.string().optional() }).optional()
+    // message_delta's delta (stop_reason) has no type; its usage holds the request's final counts.
+    delta: z.looseObject({ type: z.string().optional(), text: z.string().optional(), thinking: z.string().optional() }).optional(),
+    usage: Usage.optional().catch(undefined)
   })
 })
 // Claude Code's own names for the MCP tools a message calls, by call id: "Get issue" from "Atlassian".
@@ -441,6 +445,10 @@ export class ClaudeStream implements ChatDriver {
   private readonly blockCounts = new Map<string, number>()
   private readonly streaming = new Map<string, string[]>()
   private streamMessage: string | null = null
+  private lastApiRetryAt: number | null = null
+  private readonly requestDrafts = new Map<string, RequestDraft>()
+  private sawStreamEvents = false
+  private turnRequests: Array<{ turn: string; requests: ChatModelRequest[] }> = []
   private interrupts = 0
   private results = 0
   private messages: StageMessage[] = []
@@ -499,6 +507,9 @@ export class ClaudeStream implements ChatDriver {
         break
       case 'exit':
         this.ended(record.code, record.stderr, record.at)
+        break
+      case 'requests':
+        this.items.attachRequests(record.turn, record.requests, record.at)
         break
       case 'item':
         this.items.restore(record.item)
@@ -724,6 +735,12 @@ export class ClaudeStream implements ChatDriver {
     }
   }
 
+  takeTurnRequests(): Array<{ turn: string; requests: ChatModelRequest[] }> {
+    const taken = this.turnRequests
+    this.turnRequests = []
+    return taken
+  }
+
   takeMessages(): StageMessage[] {
     const messages = this.messages
     this.messages = []
@@ -937,8 +954,12 @@ export class ClaudeStream implements ChatDriver {
       const by = this.reported.shift()
       this.turn = { ref: `resume-${++this.resumes}`, assistant: null, resumed: true, ...(by ? { resumedBy: by } : {}) }
       this.turnOutput = 0
+      this.lastApiRetryAt = null
+      this.requestDrafts.clear()
+      this.sawStreamEvents = false
       this.state.set({ activity: null, turnUsage: null })
     }
+    if (subtype === 'api_retry') this.lastApiRetryAt = at
     if ((subtype === 'init' || subtype === 'status') && permissionMode) this.permissionMode = PERMISSION_MODES[permissionMode] ?? permissionMode
     if (subtype === 'task_summary') this.state.set({ activity: detail ?? null })
     if (subtype === 'task_started' || subtype === 'task_notification') this.backgroundTask(frame, at)
@@ -958,22 +979,68 @@ export class ClaudeStream implements ChatDriver {
     if (!parsed.success || parsed.data.parent_tool_use_id) return
     const { event } = parsed.data
     if (event.type === 'message_start') {
-      this.streamMessage = event.message?.id ?? null
+      const id = event.message?.id ?? null
+      this.streamMessage = id
+      if (id && this.turn) {
+        this.sawStreamEvents = true
+        if (!this.requestDrafts.has(id)) {
+          const ttft = parsed.data.ttft_ms
+          const candidate = ttft !== undefined && Number.isFinite(ttft) && ttft > 0 ? at - ttft : null
+          const startedAt = candidate !== null && (this.lastApiRetryAt === null || candidate >= this.lastApiRetryAt) ? candidate : null
+          this.requestDrafts.set(id, createRequestDraft(startedAt))
+          this.lastApiRetryAt = null
+        }
+      }
+      return
+    }
+    const message = this.streamMessage
+    if (event.type === 'message_delta' && message) {
+      const draft = this.requestDrafts.get(message)
+      if (draft && event.usage) {
+        draft.outputTokens = visibleOutputTokens({
+          totalOutput: event.usage.output_tokens,
+          thinkingTokens: event.usage.output_tokens_details?.thinking_tokens,
+          hadThinking: draft.hadThinking,
+          hadToolCall: draft.hadToolCall
+        })
+      }
+      return
+    }
+    if (event.type === 'message_stop') {
+      this.streamMessage = null
+      this.lastApiRetryAt = null
       return
     }
     // Only text streams into items. A tool card waits for its complete frame, which a replayed
     // log also has, so the approval asking about a call always lands right after it.
-    const message = this.streamMessage
     if (!message || event.index === undefined) return
+    const draft = this.requestDrafts.get(message)
     const id = `c:${message}:${event.index}`
-    if (event.type === 'content_block_start' && event.content_block?.type === 'text') {
-      this.items.put({ id, kind: 'assistant', text: event.content_block.text ?? '', streaming: true }, at)
-      this.streaming.set(message, [...(this.streaming.get(message) ?? []), id])
+    if (event.type === 'content_block_start') {
+      if (event.content_block?.type === 'text') {
+        const text = event.content_block.text ?? ''
+        if (draft) recordVisibleText(draft, text, at)
+        this.items.put({ id, kind: 'assistant', text, streaming: true }, at)
+        this.streaming.set(message, [...(this.streaming.get(message) ?? []), id])
+      } else if (event.content_block?.type === 'thinking' || event.content_block?.type === 'redacted_thinking') {
+        if (draft) draft.hadThinking = true
+      } else if (event.content_block?.type === 'tool_use' || event.content_block?.type === 'server_tool_use') {
+        if (draft) draft.hadToolCall = true
+      }
     } else if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-      this.items.append(id, event.delta.text ?? '')
-    } else if (event.type === 'content_block_delta' && event.delta?.type === 'thinking_delta' && event.delta.thinking) {
-      if (!this.items.get(id)) this.items.put({ id, kind: 'reasoning', text: '', streaming: true }, at)
-      this.items.append(id, event.delta.thinking)
+      const text = event.delta.text ?? ''
+      if (draft) recordVisibleText(draft, text, at)
+      this.items.append(id, text)
+    } else if (event.type === 'content_block_delta' && event.delta?.type === 'thinking_delta') {
+      if (draft) draft.hadThinking = true
+      if (event.delta.thinking) {
+        if (!this.items.get(id)) this.items.put({ id, kind: 'reasoning', text: '', streaming: true }, at)
+        this.items.append(id, event.delta.thinking)
+      }
+    } else if (event.type === 'content_block_delta' && event.delta?.type === 'signature_delta') {
+      if (draft) draft.hadThinking = true
+    } else if (event.type === 'content_block_delta' && event.delta?.type === 'input_json_delta') {
+      if (draft) draft.hadToolCall = true
     }
   }
 
@@ -1001,6 +1068,7 @@ export class ClaudeStream implements ChatDriver {
       this.turnOutput += usage.output_tokens ?? 0
       if (this.turn) this.state.set({ turnUsage: { input: used || this.state.current.turnUsage?.input || 0, output: this.turnOutput } })
     }
+    const draft = this.requestDrafts.get(message)
     for (const block of content) {
       // Each complete frame carries one block, in the order the stream indexed them.
       const index = this.blockCounts.get(message) ?? 0
@@ -1009,9 +1077,13 @@ export class ClaudeStream implements ChatDriver {
       if (block.type === 'text') {
         this.finishText(message, id, block.text ?? '', at)
       } else if (block.type === 'thinking') {
+        if (draft) draft.hadThinking = true
         const text = block.thinking ?? ''
         if (text.trim() || this.items.get(id)) this.items.put({ id, kind: 'reasoning', text, streaming: false }, at)
+      } else if (block.type === 'redacted_thinking') {
+        if (draft) draft.hadThinking = true
       } else if ((block.type === 'tool_use' || block.type === 'server_tool_use') && block.id) {
+        if (draft) draft.hadToolCall = true
         this.toolUse(block, at, named.get(block.id) ?? null)
       }
     }
@@ -1092,7 +1164,7 @@ export class ClaudeStream implements ChatDriver {
       const id = `t:${block.tool_use_id}`
       if (this.planDrafts.has(id)) continue
       if (this.hiddenCalls.has(id)) {
-        this.tasks.result(block.tool_use_id, parsed.data.tool_use_result)
+        this.tasks.result(block.tool_use_id, parsed.data.tool_use_result, block.is_error === true)
         this.state.setTodos(this.tasks.list(), this.turn?.ref ?? null, at)
         continue
       }
@@ -1266,10 +1338,18 @@ export class ClaudeStream implements ChatDriver {
     for (const requestId of [...this.pending.keys()]) this.resolve(requestId, 'cancelled', null, at)
     const turn = this.turn
     const id = turn ? `turn:${turn.ref}` : `turn:result-${++this.results}`
+    const liveRequests = !unseen && this.sawStreamEvents && this.requestDrafts.size > 0
+      ? [...this.requestDrafts.values()].map(finalizeRequestDraft)
+      : undefined
     if (!unseen) this.items.put({ id, kind: 'turn', state, error, durationMs, usage, ...(this.turnMetering ? { metering: this.turnMetering } : {}), ...(turn?.resumed ? { resumed: true, ...(turn.resumedBy ? { resumedBy: turn.resumedBy } : {}) } : {}), providerRef: turn?.uuid ?? null }, at)
+    if (liveRequests) this.turnRequests.push({ turn: id, requests: liveRequests })
     if (limit) this.items.usageLimit(id, limit, at)
     this.refused = null
     this.modelRequests.clear()
+    this.requestDrafts.clear()
+    this.lastApiRetryAt = null
+    this.sawStreamEvents = false
+    this.streamMessage = null
     this.turnMetering = undefined
     if (turn?.assistant) {
       this.messages.push({ role: 'assistant', text: turn.assistant, eventKey: `chat:${turn.ref}:assistant`, complete: true })
@@ -1410,6 +1490,9 @@ export class ClaudeStream implements ChatDriver {
       this.turn = { ref, assistant: null }
       this.turnsSeen++
       this.turnOutput = 0
+      this.lastApiRetryAt = null
+      this.requestDrafts.clear()
+      this.sawStreamEvents = false
       this.state.set({ turnUsage: null })
       return
     }

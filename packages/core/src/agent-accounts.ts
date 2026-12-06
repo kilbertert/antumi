@@ -15,6 +15,7 @@ import { adapterOf } from './agents'
 import type { AccountSession as Session, AccountSupport, CreditsAuth } from './agents/agent-adapter'
 import type { CredentialStore } from './credential-store'
 import { Rejection } from './rejection'
+import type { UsageIdentity } from './usage-source'
 
 // What the file keeps of an account; whether it is signed in is read again at each load.
 const Saved = z.object({
@@ -47,6 +48,8 @@ export type AccountDeps = {
   waitForExit(terminalId: string): Promise<number | null>
   // An account was signed in, or out, or removed: its usage is worth reading now, or no more.
   accountChanged(agent: AgentKind, id: string, removed: boolean): void
+  // A committed identity transition invalidates usage synchronously, before the account is announced.
+  usageIdentityChanged?(agent: AgentKind, id: string, signedIn: boolean, readToken?: object): void
   changed(accounts: AgentAccounts): void
   // A sign-in that was meant to add an account signed in as the one `same` already is, and was dropped.
   duplicate?(agent: AgentKind, same: string): void
@@ -116,6 +119,17 @@ function support(agent: AgentKind): AccountSupport {
   return accounts
 }
 
+// One account as usage polling sees it: its folder, what the store already knows of its sign-in, and
+// a way to read that again before a reading, so a slot that changed hands does not keep old numbers.
+export type AccountUsageHome = {
+  agent: AgentKind
+  id: string
+  home: string | undefined
+  site: string | null
+  signedIn: boolean | null
+  identify?: (readToken?: object) => Promise<UsageIdentity>
+}
+
 // The agents' accounts (Settings → Agent → 账号): the list in one file, each account but the user's
 // own in a folder under `root`, named by its id and never moved, since Claude Code keys its sign-in
 // by the folder's exact path. Changes run one at a time.
@@ -124,6 +138,10 @@ export class AgentAccountStore {
   private active: Partial<Record<AgentKind, string>> = {}
   private autoSwitch = true
   private readonly signedIn = new Map<string, boolean>()
+  private readonly stableIdentities = new Map<string, string>()
+  // The newest check of each slot's sign-in: a check that comes back after a newer one, or after the
+  // slot was signed out or removed, must not write the name or sign-in it read before.
+  private readonly checkTokens = new Map<string, object>()
   private readonly activeLogins = new Set<string>()
   // The terminal each running sign-in is in, for the address it printed.
   private readonly loginTerminals = new Map<string, string>()
@@ -239,12 +257,36 @@ export class AgentAccountStore {
     return this.find(agent, id) !== null
   }
 
-  // Usage also reads the user's own login for agents without managed accounts.
-  homes(): Array<{ agent: AgentKind; id: string; home: string | undefined }> {
+  // Usage also reads the user's own login for agents without managed accounts. site and signedIn
+  // are what the accounts store already knows, for a usage source that asks the account's own CLI.
+  homes(): AccountUsageHome[] {
     const accounts = this.list().accounts
-    return AGENT_KINDS.flatMap((agent) => accountsSupported(agent)
-      ? accounts.filter((account) => account.agent === agent).map((account) => ({ agent, id: account.id, home: this.home(agent, account.id) }))
-      : [{ agent, id: DEFAULT_ACCOUNT, home: undefined }])
+    // An agent without accounts has no sign-in of its own kept here: null leaves that judgement to
+    // its usage source rather than calling the user's own login signed out.
+    return AGENT_KINDS.flatMap((agent): AccountUsageHome[] => accountsSupported(agent)
+      ? accounts.filter((account) => account.agent === agent).map((account) => ({
+          agent,
+          id: account.id,
+          home: this.home(agent, account.id),
+          site: account.site ?? null,
+          signedIn: account.signedIn,
+          identify: (readToken) => this.usageIdentity(agent, account.id, readToken)
+        }))
+      : [{ agent, id: DEFAULT_ACCOUNT, home: undefined, site: null, signedIn: null }])
+  }
+
+  // The account now, for a usage reading: whether it is still kept, and who and whether it is signed
+  // in as. Reading it again is what refreshes the accounts file's idea of a sign-in that just changed.
+  private async usageIdentity(agent: AgentKind, id: string, readToken?: object): Promise<UsageIdentity> {
+    if (!accountsSupported(agent)) return { exists: true, identity: null, signedIn: null }
+    if (!this.find(agent, id)) return { exists: false, identity: null, signedIn: null }
+    await this.check(agent, id, readToken)
+    const current = this.find(agent, id)
+    if (!current) return { exists: false, identity: null, signedIn: null }
+    const accounts = adapterOf(agent).accounts
+    const slot = key(agent, id)
+    const identity = accounts?.checkIdentity ? this.stableIdentities.get(slot) ?? null : current.email
+    return { exists: true, identity, signedIn: this.signedIn.get(slot) ?? null }
   }
 
   async refreshIdentity(agent: AgentKind, id: string): Promise<void> {
@@ -290,6 +332,8 @@ export class AgentAccountStore {
     const edition = keyEdition(agent, given.edition)
     return this.serially(async () => {
       const current = this.require(agent, id)
+      // A new key is a new sign-in: a check that read the old one must not write it back.
+      this.checkTokens.delete(key(agent, id))
       if (!current.edition) throw new Rejection('account-key-unsupported', '这个账号在终端里登录，不用 API Key')
       await this.saveKey(agent, id, given.apiKey)
       this.signedIn.set(key(agent, id), true)
@@ -413,6 +457,7 @@ export class AgentAccountStore {
 
   private keepSession(agent: AgentKind, id: string, session: Session): Promise<void> {
     return this.serially(async () => {
+      this.checkTokens.delete(key(agent, id))
       await this.deps.credentials?.set(CREDITS_CREDENTIAL, keyInstance(agent, id), { kind: 'credits-token', payload: payloadOf(session), account: null, updatedAt: Date.now() })
       this.ended.delete(key(agent, id))
       this.renewalErrors.delete(key(agent, id))
@@ -442,6 +487,8 @@ export class AgentAccountStore {
   async clearCredits(agent: AgentKind, id: string): Promise<AgentAccount> {
     this.creditsSupported(agent, id)
     return this.serially(async () => {
+      // Taking the token is a sign-out: a check that read the old one must not sign it back in.
+      this.checkTokens.delete(key(agent, id))
       await this.deps.credentials?.delete(CREDITS_CREDENTIAL, keyInstance(agent, id))
       this.browserSignIns.delete(key(agent, id))
       this.renewalErrors.delete(key(agent, id))
@@ -496,6 +543,8 @@ export class AgentAccountStore {
     if (id === DEFAULT_ACCOUNT) return false
     return this.serially(async () => {
       if (!this.saved.some((each) => each.agent === agent && each.id === id)) return false
+      // A check still waiting must not write a name into a slot that is about to go.
+      this.checkTokens.delete(key(agent, id))
       if ((this.signedIn.get(key(agent, id)) && !duplicate) || this.activeLogins.has(key(agent, id)) || this.deps.inUse?.(agent, id)) return false
       const home = this.home(agent, id)!
       if (this.active[agent] === id) this.active = Object.fromEntries(Object.entries(this.active).filter(([kind]) => kind !== agent))
@@ -506,6 +555,7 @@ export class AgentAccountStore {
       }
       await rm(home, { recursive: true, force: true })
       this.signedIn.delete(key(agent, id))
+      this.stableIdentities.delete(key(agent, id))
       this.deps.accountChanged(agent, id, true)
       return true
     })
@@ -532,6 +582,8 @@ export class AgentAccountStore {
     if (id === DEFAULT_ACCOUNT) throw new Rejection('account-default', '本机账号不能删除')
     return this.serially(async () => {
       this.require(agent, id)
+      // Whatever a check read before the removal is no longer this slot's to write.
+      this.checkTokens.delete(key(agent, id))
       if (this.activeLogins.has(key(agent, id))) throw new Rejection('account-login-running', '该账号正在登录中，请先关闭登录终端后再删除账号')
       if (this.deps.inUse?.(agent, id)) throw new Rejection('account-in-use', '该账号仍有正在执行中的会话，请先停止相关会话后再删除账号')
       await this.deps.releaseIdle?.(agent, id)
@@ -565,6 +617,7 @@ export class AgentAccountStore {
       }
       await rm(home, { recursive: true, force: true })
       this.signedIn.delete(key(agent, id))
+      this.stableIdentities.delete(key(agent, id))
       this.deps.accountChanged(agent, id, true)
     })
   }
@@ -616,9 +669,12 @@ export class AgentAccountStore {
 
   // The plan a reading names, kept for when the account is not being read.
   notePlan(agent: AgentKind, id: string, plan: string | null): void {
-    const current = this.find(agent, id)
-    if (!current || !plan || current.plan === plan) return
-    void this.serially(() => this.write(this.upsert({ ...current, plan }))).catch(() => {})
+    void this.serially(async () => {
+      const current = this.find(agent, id)
+      if (!current || !plan || current.plan === plan) return
+      // Into the record as it stands: a rename or removal made meanwhile is kept, not undone.
+      await this.write(this.saved.map((each) => (each.agent === agent && each.id === id ? { ...each, plan } : each)))
+    }).catch(() => {})
   }
 
   // added: this is the sign-in an account was just added for. If it ends without the account signed in (the
@@ -629,6 +685,8 @@ export class AgentAccountStore {
     if (this.find(agent, id)?.edition) throw new Rejection('account-key-unsupported', '这个账号用 API Key 登录，请在设置 → 账号里更换 Key')
     const slot = key(agent, id)
     if (this.activeLogins.has(slot)) throw new Rejection('account-login-running', '该账号正在登录中，请先完成或关闭当前登录终端')
+    // A check that started before this sign-in must not put the previous owner's name back after it.
+    this.checkTokens.delete(slot)
     this.activeLogins.add(slot)
     try {
       const home = this.home(agent, id)
@@ -640,8 +698,8 @@ export class AgentAccountStore {
         const command = await accounts.authCommand?.('login', home) ?? { command: agentDescriptor(agent).cli, args: [...accounts.login] }
         const loginBackend = 'backend' in command ? command.backend : undefined
         await refreshActiveAgentProxy()
-        const siteEnv = name.site && accounts.site ? accounts.site(name.site) : {}
-        const proxy = applyActiveAgentProxy(agent, { ...(home ? accounts.env(home) : {}), ...siteEnv, ...command.env }, command.unsetEnv)
+        const site = name.site && accounts.site ? accounts.site(name.site) : { env: {}, unsetEnv: [] }
+        const proxy = applyActiveAgentProxy(agent, { ...(home ? accounts.env(home) : {}), ...site.env, ...command.env }, [...site.unsetEnv, ...(command.unsetEnv ?? [])])
         const terminal = await this.deps.signIn(command, proxy.env, title, agent, folder, proxy.unsetEnv)
         this.loginTerminals.set(slot, terminal.id)
         return { terminal, loginBackend }
@@ -681,25 +739,66 @@ export class AgentAccountStore {
 
   // Reads again whether the account is signed in and as whom: what the reading said, or null where
   // it could not tell.
-  private async check(agent: AgentKind, id: string): Promise<boolean | null> {
+  private async check(agent: AgentKind, id: string, readToken?: object): Promise<boolean | null> {
     if (agentCliAccess.blocked(agent)) return null
-    return agentCliAccess.use(agent, () => this.checkIdentity(agent, id))
+    return agentCliAccess.use(agent, () => this.checkIdentity(agent, id, readToken))
   }
 
-  private async checkIdentity(agent: AgentKind, id: string): Promise<boolean | null> {
+  private async checkIdentity(agent: AgentKind, id: string, readToken?: object): Promise<boolean | null> {
+    const slot = key(agent, id)
+    // Taken before any wait: a check that comes back after a newer one, a sign-in or a removal no
+    // longer owns this slot and drops what it read.
+    const token = {}
+    this.checkTokens.set(slot, token)
     const adapter = adapterOf(agent)
     const home = this.home(agent, id)
+    if (adapter.accounts?.checkIdentity) {
+      const snapshot = await adapter.accounts.checkIdentity(home).catch(() => null)
+      if (snapshot?.signedIn == null) return null
+      const { signedIn, identity, email } = snapshot
+      return this.serially(async () => {
+        const current = this.find(agent, id)
+        if (this.checkTokens.get(slot) !== token || !current) return null
+        const previous = this.signedIn.get(slot)
+        const owner = this.stableIdentities.get(slot)
+        const replaced = (previous !== undefined && previous !== signedIn) ||
+          (owner !== undefined && identity !== null && owner !== identity)
+        this.signedIn.set(slot, signedIn)
+        if (!signedIn) this.stableIdentities.delete(slot)
+        else if (identity !== null) this.stableIdentities.set(slot, identity)
+        if (replaced) this.deps.usageIdentityChanged?.(agent, id, signedIn, readToken)
+        if (email && current.email !== email) {
+          try {
+            await this.write(this.upsert({ ...current, email }))
+            return signedIn
+          } catch { /* The verified sign-in is still current when saving its display name fails. */ }
+        }
+        if (previous !== signedIn || replaced) this.deps.changed(this.list())
+        return signedIn
+      })
+    }
     // Unknown keeps what was last known: a failed check is no sign-out.
-    const known = this.signedIn.get(key(agent, id)) ?? false
+    const known = this.signedIn.get(slot) ?? false
     const keyed = this.find(agent, id)?.edition
     const reading = keyed ? Boolean(this.deps.credentials?.get(KEY_CREDENTIAL, keyInstance(agent, id))) || this.browserLoginGood(agent, id) : adapter.signedIn ? await adapter.signedIn(home).catch(() => null) : false
-    const signedIn = reading ?? known
     const { email } = await adapter.accounts?.identity(home).catch(() => ({ email: null })) ?? { email: null }
+    if (this.checkTokens.get(slot) !== token) return reading
+    // The slot may have been removed while the check waited: it must not be put back, nor its
+    // sign-in written over the newer state.
     const current = this.find(agent, id)
-    const changed = this.signedIn.get(key(agent, id)) !== signedIn
-    this.signedIn.set(key(agent, id), signedIn)
-    if (current && email && current.email !== email) {
-      await this.serially(() => this.write(this.upsert({ ...current, email }))).catch(() => {})
+    if (!current) return reading
+    const signedIn = reading ?? known
+    const changed = this.signedIn.get(slot) !== signedIn
+    this.signedIn.set(slot, signedIn)
+    if (email && current.email !== email) {
+      await this.serially(async () => {
+        if (this.checkTokens.get(slot) !== token) return
+        const latest = this.find(agent, id)
+        // Only the name changes, into the record as it stands: a rename made meanwhile stays, and a
+        // record removed meanwhile is not brought back.
+        if (!latest || latest.email === email) return
+        await this.write(this.saved.map((each) => (each.agent === agent && each.id === id ? { ...each, email } : each)))
+      }).catch(() => {})
     } else if (changed) {
       this.deps.changed(this.list())
     }

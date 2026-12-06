@@ -2,7 +2,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AgentAdapter } from '../agent-adapter'
 import { ZCodeAppServer } from './zcode-app-server'
-import { detectZCode, findZCode, zcodeCatalog, zcodeInstallation, zcodeSignedIn } from './zcode-cli'
+import { detectZCode, findZCode, zcodeCatalog, zcodeInstallation, zcodeProviderCatalog, zcodeSignedIn } from './zcode-cli'
 import { zcodeCommand } from './zcode-command'
 import { ZCODE_MODES } from './zcode-modes'
 import { zcodeTranscripts } from './zcode-transcripts'
@@ -37,6 +37,8 @@ export const zcode: AgentAdapter = {
   installation: zcodeInstallation,
   discovery: { commands: ['zcode'], applications: { darwin: ['ZCode.app'] } },
   providerModels: zcodeProviderModels,
+  // On a provider it runs each model at its own levels for it, not the provider's efforts.
+  providerCatalog: zcodeProviderCatalog,
   // Run by whatever findZCode found and, on a model provider, with its own data folder holding that
   // provider's file (zcode-provider.ts).
   launch: {

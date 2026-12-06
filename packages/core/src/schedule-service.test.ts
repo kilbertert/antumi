@@ -244,6 +244,52 @@ describe('ScheduleService', () => {
     expect(userTexts(conversation.id)).toHaveLength(1)
   })
 
+  it.each([false, true])('rejects creating a run for a forced read-only conversation (bypass=%s)', async (bypass) => {
+    mode = bypass ? 'bypass' : 'acceptEdits'
+    const conversation = await conversations.create('claude', [], false, { readOnly: true })
+    expect(() => schedules.create({ kind: 'conversation', conversationId: conversation.id, text: 'later' }, clock + HOUR))
+      .toThrow(expect.objectContaining({ reason: 'chat-option-invalid' }))
+    expect(schedules.list()).toEqual([])
+  })
+
+  it('leaves the manual turn awaiting approval while a busy scheduled run waits for retry', async () => {
+    const conversation = await conversations.create('claude', [])
+    daemon.reply = () => {}
+    await conversations.send(conversation.id, 'manual turn')
+    mode = 'bypass'
+    const scheduled = schedules.create({ kind: 'conversation', conversationId: conversation.id, text: 'later' }, clock)
+    await due()
+    expect(run(scheduled.id)).toMatchObject({ status: 'waiting', error: 'chat-busy', attempts: 1 })
+    daemon.emit(conversation.sessionId!, { type: 'control_request', request_id: 'manual-approval',
+      request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'fixture-command' }, tool_use_id: 'command' } })
+    await settle()
+    expect(conversations.chatPage(conversation.id).items.find((item) => item.kind === 'approval')).toMatchObject({ resolution: null })
+    expect(conversations.isUnattended(conversation.id)).toBe(false)
+  })
+
+  it('rejects a persisted run when its conversation becomes forced read-only before execution', async () => {
+    const conversation = await conversations.create('claude', [])
+    const scheduled = schedules.create({ kind: 'conversation', conversationId: conversation.id, text: 'later' }, clock + HOUR)
+    store.setWorkspaceReadOnly(conversation.id, true)
+    await schedules.stop()
+    serve()
+    mode = 'bypass'
+    clock += HOUR
+    await due()
+    expect(run(scheduled.id)).toMatchObject({ status: 'failed', error: 'chat-option-invalid' })
+    expect(userTexts(conversation.id)).toEqual([])
+    expect(conversations.isUnattended(conversation.id)).toBe(false)
+  })
+
+  it('keeps instruction-only read-only members schedulable', async () => {
+    const conversation = await conversations.create('claude', [])
+    store.setWorkspaceReadOnly(conversation.id, true, true)
+    mode = 'bypass'
+    const scheduled = schedules.create({ kind: 'conversation', conversationId: conversation.id, text: 'later' }, clock)
+    await due()
+    expect(run(scheduled.id)).toMatchObject({ status: 'started' })
+  })
+
   it('sends the pictures a message was scheduled with, and pictures alone as they are', async () => {
     const image = (await new AttachmentStore(path.join(root, 'attachments')).put(pngBytes(4, 3))).id
     const conversation = await conversations.create('claude', [])
@@ -420,6 +466,9 @@ describe('ScheduleService', () => {
   it('keeps a capacity-blocked run queued without using retry attempts and starts when a slot opens', async () => {
     conversations.setCapacity({ maxConcurrentAgents: 1, agentConcurrency: { claude: 1 } }, () => { void schedules.tick() })
     const live = await conversations.create('claude', [])
+    // At work: an idle one would be stopped to make room.
+    daemon.reply = () => {}
+    await conversations.send(live.id, 'still going')
     task = pendingTask()
     const queued = schedules.create({ kind: 'task', taskId: 'task-1' }, null)
     await due()

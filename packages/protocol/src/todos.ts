@@ -54,7 +54,33 @@ export type TodoToolKind = (typeof TODO_TOOLS)[number]
 export function todoToolName(kind: TodoToolKind): string {
   return `user_todo_${kind}`
 }
+// How the tools' replies name each item and group. The desktop finds the call that made a to-do by
+// these, so the wording is shared rather than repeated.
+export const todoItemMarker = (id: string): string => `（id ${id}）`
+export const todoGroupMarker = (id: string): string => `（组 id ${id}）`
 export function todoToolKind(name: string): TodoToolKind | null {
   const own = antumiToolName(name)
   return TODO_TOOLS.find((kind) => own === todoToolName(kind)) ?? null
+}
+
+// The agent's own step checklist for the running turn, where its headless wire leaves out its
+// native task tools (Claude Code's `-p`). Separate from user_todo_*: shown in-place in the chat and
+// dock rather than saved as follow-up work for the user.
+export const STEP_PROGRESS_TOOL = 'step_progress'
+export const MAX_STEP_PROGRESS_ITEMS = 50
+export const StepProgressStatus = z.enum(['pending', 'in_progress', 'completed'])
+export type StepProgressStatus = z.infer<typeof StepProgressStatus>
+export const StepProgressItem = z.object({
+  content: z.string().trim().min(1).max(300),
+  status: StepProgressStatus,
+  activeForm: z.string().trim().min(1).max(300).optional()
+})
+export type StepProgressItem = z.infer<typeof StepProgressItem>
+export const StepProgressInput = z.object({
+  steps: z.array(StepProgressItem).max(MAX_STEP_PROGRESS_ITEMS)
+})
+export type StepProgressInput = z.infer<typeof StepProgressInput>
+
+export function isStepProgressTool(name: string): boolean {
+  return antumiToolName(name) === STEP_PROGRESS_TOOL
 }

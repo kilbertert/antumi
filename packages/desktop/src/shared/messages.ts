@@ -569,6 +569,10 @@ export const MESSAGES = {
   "PluginPage.unavailable": {"zh": "当前桌面端无法显示插件页面，请更新 Antumi。", "en": "This app cannot show plugin pages. Update Antumi."},
   "PluginPage.retry": {"zh": "重试", "en": "Retry"},
   "PluginPage.heldInBackground": {"zh": "页面在后台时暂停了这次请求，请重试", "en": "This request was paused while the page was in the background; try again"},
+  "ProjectIconStyle.label": {"zh": "项目图标", "en": "Project icons"},
+  "ProjectIconStyle.auto": {"zh": "自带图标", "en": "Own icon"},
+  "ProjectIconStyle.letters": {"zh": "字母", "en": "Letters"},
+  "ProjectIconStyle.folder": {"zh": "文件夹", "en": "Folder"},
   "ProjectColor.label": {"zh": "项目颜色", "en": "Project color"},
   "ProjectColor.default": {"zh": "默认颜色", "en": "Default color"},
   "ProjectColor.blue": {"zh": "蓝色", "en": "Blue"},
@@ -827,9 +831,10 @@ export const MESSAGES = {
   "McpSettingsSection.noImportTitle": {"zh": "没有可导入的服务器", "en": "No servers available to import"},
   "SettingsPage.quotaAuthExpired": {"zh": "登录已过期，请重新登录；已有读数可能已过时。", "en": "Sign-in expired. Sign in again; existing readings may be outdated."},
   "SettingsPage.quotaRefreshFailed": {"zh": "刷新失败；已有读数可能已过时。", "en": "Refresh failed; existing readings may be outdated."},
+  "SettingsPage.quotaKeyRejected": {"zh": "Key 无效或已过期，请在服务商里更新；已有读数可能已过时。", "en": "The key is invalid or expired. Update it under Model providers; existing readings may be outdated."},
   "SettingsPage.quotaDisplay": {"zh": "显示方式", "en": "Display"},
   "SettingsPage.quotaAgents": {"zh": "Agent 额度与状态栏显示", "en": "Agent quota and status bar visibility"},
-  "SettingsPage.quotaAgentsHint": {"zh": "查看当前额度，选择哪些 Agent 显示在状态栏。", "en": "View current readings and choose which agents appear in the status bar."},
+  "SettingsPage.quotaAgentsHint": {"zh": "查看当前额度，选择哪些 Agent 和服务商显示在状态栏。", "en": "View current readings and choose which agents and providers appear in the status bar."},
   "SettingsPage.quotaBarHidden": {"zh": "状态栏额度已隐藏，以下选择会保留。", "en": "Quota is hidden from the status bar. Your selections are preserved."},
   "SettingsPage.quotaEmptyHint": {"zh": "登录支持额度查询的外部智能体后，这里会显示实际用量。", "en": "Sign in to an external agent that supports quota readings to see its usage here."},
   "SettingsPage.manageNamedAccount": {"zh": "管理账号「{name}」", "en": "Manage account “{name}”"},
@@ -1043,7 +1048,8 @@ export const MESSAGES = {
   "ManagedComposer.redirectPlaceholder": {"zh": "写下要成员调整的地方，它会停下手里这一步，带着这句话接着做{keys}", "en": "Say what the member should change; it stops the step it is on and goes on with this{keys}"},
   "ManagedComposer.redirectHint": {"zh": "会打断成员正在做的这一步，已改的文件保留", "en": "Interrupts the step the member is on; files it changed are kept"},
   "ManagedComposer.steerHint": {"zh": "只插进成员正在进行的这一轮，不会另开回合", "en": "Goes into the turn the member is running; it never starts another"},
-  "ManagedComposer.notTaken": {"zh": "这一轮已经结束或现在插不进去，这句话没有发送", "en": "The turn has ended or takes no message right now; this was not sent"},
+  "ManagedComposer.notTaken": {"zh": "这一轮已经结束或现在不能插话，消息没有发送", "en": "The turn has ended or cannot take a message right now. Your message wasn’t sent."},
+  "ManagedComposer.imagesNeedSteer": {"zh": "图片需要通过「立刻插入」发送。移除图片后可以发送文字。", "en": "Images require Insert now. Remove the images to send text here."},
   "AgentProfiles.queued": {"zh": "排队中", "en": "Queued"},
   "AgentProfiles.starting": {"zh": "正在启动", "en": "Starting"},
   "AgentProfiles.running": {"zh": "工作中", "en": "Working"},
@@ -4263,6 +4269,30 @@ export const MESSAGES = {
     "zh": "{why}失败{took}{value3}",
     "en": "{why}failed{took}{value3}"
   },
+  "ConversationChat.ttfb": {
+    "zh": "首字耗时 {value}",
+    "en": "TTFB {value}"
+  },
+  "ConversationChat.tps": {
+    "zh": "输出速度 {value}",
+    "en": "TPS {value}"
+  },
+  "ConversationChat.noMetricData": {
+    "zh": "暂无数据",
+    "en": "No data"
+  },
+  "ConversationChat.modelRequests": {
+    "zh": "{count} 次请求",
+    "en": "{count} {count, plural, one {request} other {requests}}"
+  },
+  "ConversationChat.modelRequestIndex": {
+    "zh": "请求 {index}",
+    "en": "Request {index}"
+  },
+  "ConversationChat.modelRequestsLabel": {
+    "zh": "模型请求明细",
+    "en": "Model request metrics"
+  },
   "ConversationChat.readOnlyPlanning": {
     "zh": " · 只读规划",
     "en": " · Read-only planning"
@@ -4704,6 +4734,18 @@ export const MESSAGES = {
     "zh": "收起",
     "en": "Show less"
   },
+  "ConversationList.familyDelegated": { "zh": "{count} 委派", "en": "{count} delegated" },
+  "ConversationList.familyForked": { "zh": "{count} 分叉", "en": "{count} {count, plural, one {fork} other {forks}}" },
+  "ConversationList.familyInvestigated": { "zh": "{count} 任务", "en": "{count} {count, plural, one {task} other {tasks}}" },
+  "ConversationList.familyToggle": { "zh": "「{value1}」的派生会话", "en": "What came from “{value1}”" },
+  "ConversationList.childDelegated": { "zh": "由此委派", "en": "Delegated here" },
+  "ConversationList.childForked": { "zh": "分叉自此", "en": "Forked from this" },
+  "ConversationList.childInvestigated": { "zh": "来自调查", "en": "From this investigation" },
+  "ConversationList.delegatedFrom": { "zh": "由「{value1}」委派", "en": "Delegated by “{value1}”" },
+  "ConversationList.forkedFrom": { "zh": "分叉自「{value1}」", "en": "Forked from “{value1}”" },
+  "ConversationList.investigatedFrom": { "zh": "来自调查「{value1}」", "en": "From investigation “{value1}”" },
+  "ConversationList.forkedFromDeleted": { "zh": "分叉自已删除的会话", "en": "Forked from a deleted conversation" },
+  "ConversationList.openSource": { "zh": "打开来源会话", "en": "Open source conversation" },
   "GuideView.guide": {
     "zh": "使用指南",
     "en": "User guide"
@@ -5016,6 +5058,10 @@ export const MESSAGES = {
     "zh": "对这几行说点什么",
     "en": "Comment on these lines"
   },
+  "DiffComments.reselectLines": {
+    "zh": "Diff 已更新，请点击行号重新选择评论位置。",
+    "en": "The diff changed. Click a line number to place your comment again."
+  },
   "DiffComments.comments": {
     "zh": "评论",
     "en": "Comments"
@@ -5199,7 +5245,7 @@ export const MESSAGES = {
   "DiscussionAttachments.uploading": {"zh": "正在上传文本文件…", "en": "Uploading text files…"},
   "DiscussionDraft.imagesStayBehind": {"zh": "单人会话草稿中仍保留已添加的 {count} 张图片。", "en": "The one-agent draft still has its {count} {count, plural, one {image} other {images}}."},
   "DiscussionDraft.membersReadOnly": {"zh": "成员只读", "en": "Read-only members"},
-  "DiscussionDraft.membersReadOnlyHint": {"zh": "成员可以读所选项目的代码，不改文件、不执行计划", "en": "Members can read the projects' code but not edit files or run plans"},
+  "DiscussionDraft.membersReadOnlyHint": {"zh": "讨论规则要求成员只读：可以读所选项目的代码，不改文件、不执行计划。权限模式只决定它们是否先问你", "en": "The discussion's rules keep members read-only: they read the projects' code but do not edit files or run plans. The permission mode only decides whether they ask you first"},
   "DiscussionDraft.newGroupChat": {
     "zh": "新群聊",
     "en": "New group chat"
@@ -5236,6 +5282,7 @@ export const MESSAGES = {
     "zh": "＋ 添加成员",
     "en": "＋ Add member"
   },
+  "DiscussionDraft.profilesComingSoon": {"zh": "功能预告：后续将可直接选择已定义好的智能体作为成员。", "en": "Coming soon: pick one of your saved agents as a member."},
   "DiscussionDraft.twoMembersAreNamedRenameOneSoThey": {
     "zh": "有两个成员都叫「{clash}」，改一个名字，好在消息里 @ 它。",
     "en": "Two members are named “{clash}”. Rename one so they can be @mentioned."
@@ -7822,6 +7869,12 @@ export const MESSAGES = {
     "zh": "收起，有新的请求再弹出",
     "en": "Collapse; show again for new requests"
   },
+  "labels.restoreRoutineConversation": {"zh": "会话已归档，恢复后可以继续", "en": "Restore the archived conversation to continue"},
+  "RoutineEditor.conversationMode": {"zh": "运行方式", "en": "Conversation"},
+  "RoutineEditor.newConversationEachRun": {"zh": "每次新建会话", "en": "New conversation each run"},
+  "RoutineEditor.reuseConversation": {"zh": "在同一会话续跑", "en": "Reuse the same conversation"},
+  "RoutineEditor.pickAgentOnFirstRun": {"zh": "首次运行时自动选 Agent，后续沿用该会话的 Agent。", "en": "The first run picks an agent automatically. Later runs keep that conversation's agent."},
+  "RoutinesSection.openConversation": {"zh": "打开会话", "en": "Open conversation"},
   "RoutineEditor.daily": {
     "zh": "每天",
     "en": "Daily"
@@ -7890,9 +7943,25 @@ export const MESSAGES = {
     "zh": "星期",
     "en": "Weekday"
   },
-  "RoutineEditor.everyHoursStartingAtMidnight": {
-    "zh": "每{value1}小时，从 0 点起算",
-    "en": "Every {value1} {value1, plural, one {hour} other {hours}}, starting at midnight"
+  "RoutineEditor.everyHours": {
+    "zh": "每 {value1} 小时",
+    "en": "Every {value1} h"
+  },
+  "RoutineEditor.atMinute": {
+    "zh": "第 {value1} 分钟",
+    "en": "At minute {value1}"
+  },
+  "RoutineEditor.hourInterval": {
+    "zh": "小时间隔",
+    "en": "Interval in hours"
+  },
+  "RoutineEditor.triggerMinute": {
+    "zh": "触发分钟",
+    "en": "Trigger minute"
+  },
+  "RoutineEditor.minuteRange": {
+    "zh": "请输入 0 到 59 的整数。",
+    "en": "Enter a whole number from 0 to 59."
   },
   "RoutineEditor.runsOnlyWhenYouClickRunNow": {
     "zh": "只在你点「立即运行一次」时运行，不会自动执行。",
@@ -8005,9 +8074,9 @@ export const MESSAGES = {
     "zh": "还没有定时任务。点「新建定时」写下要重复做的事和什么时候做，或者从「模板」里挑一个。",
     "en": "No routines yet. Click “New routine” to set recurring instructions and timing, or choose a template."
   },
-  "RoutinesView.repeatingTasksEachRunOpensANewConversation": {
-    "zh": "到点新开一个会话，以「{value1}」无人值守地做完（{value2}）；结果在每条规则的历史里看，不进左侧会话列表。",
-    "en": "Each run opens a new conversation that works unattended in “{value1}” mode ({value2}); see results in each routine's history, not the sidebar."
+  "RoutinesView.scheduledPermissions": {
+    "zh": "定时任务按计划运行，采用「{value1}」权限。{value2}",
+    "en": "Routines run on a schedule with “{value1}” permissions. {value2}"
   },
   "RoutinesView.nothingRunsWhileTheComputerSleepsOnlyThe": {
     "zh": "电脑睡着时到点不会运行，醒来后只补最近错过的一次。{value1}",
@@ -8612,10 +8681,6 @@ export const MESSAGES = {
   "SettingsPage.noRecentProjectsProjectsAddedToTasksOr": {
     "zh": "还没有用过的项目。给任务或会话添加项目后，会出现在这里。",
     "en": "No recent projects. Projects added to tasks or conversations appear here."
-  },
-  "SettingsPage.projectConfigurationIsStoredInAntumiProjectJson": {
-    "zh": "「项目配置」写在项目里的 .antumi/project.json：新建 worktree 时复制哪些文件、运行什么准备命令，任务提交验收前跑什么检查。移除只是不在最近列表里显示，不影响已有任务和会话。",
-    "en": "“Project configuration” is stored in .antumi/project.json: files to copy and setup commands for new worktrees, plus checks before task review. Removing a recent entry does not affect existing tasks or conversations."
   },
   "SettingsPage.invalidFormat": {
     "zh": "格式有误",
@@ -10940,6 +11005,10 @@ export const MESSAGES = {
     "zh": "每行一项",
     "en": "One item per line"
   },
+  "TodoPanel.locateInChat": {
+    "zh": "定位到聊天位置",
+    "en": "Locate in chat"
+  },
   "TranslateButton.translatedBy": {
     "zh": "由 {value1} 翻译",
     "en": "Translated by {value1}"
@@ -10971,6 +11040,10 @@ export const MESSAGES = {
   "UsageBar.signInCredentialsExpiredRunToRefresh": {
     "zh": "登录凭据已过期，运行一次 {value1} 即可刷新",
     "en": "Sign-in credentials expired. Run {value1} to refresh"
+  },
+  "UsageBar.providerKeyRejected": {
+    "zh": "Key 无效或已过期，请在服务商里更新",
+    "en": "The key is invalid or expired. Update it under Model providers"
   },
   "UsageBar.failedToLoadRetriesAutomatically": {
     "zh": "读取失败，稍后自动重试",
@@ -11352,6 +11425,7 @@ export const MESSAGES = {
     "zh": "刚刚",
     "en": "Just now"
   },
+  "conversationState.now": {"zh": "刚刚", "en": "now"},
   "conversationState.minutesAgo": {
     "zh": "{minutes} 分钟前",
     "en": "{minutes} {minutes, plural, one {minute} other {minutes}} ago"
@@ -12794,6 +12868,10 @@ export const MESSAGES = {
     "zh": "每 {value1} 小时",
     "en": "Every {value1} {value1, plural, one {hour} other {hours}}"
   },
+  "routines.hourlyAtMinute": {
+    "zh": "{interval}，第 {minute} 分钟",
+    "en": "{interval} at minute {minute}"
+  },
   "routines.dailyAt": {
     "zh": "每天 {value1}",
     "en": "Daily at {value1}"
@@ -13618,6 +13696,16 @@ export const MESSAGES = {
   "AgentAccounts.browserNote": { "zh": "这一步会以 WorkBuddy 官方客户端的身份（应用名与版本号）向 WorkBuddy 发请求；它不是 WorkBuddy 提供给第三方的接口，可能违反其条款，账号有被限制的风险。国内版的登录、余额和对话已在真实账号上试过，签到和国际版还没有。", "en": "This sends requests to WorkBuddy as its official client (its app name and version). It is not an interface WorkBuddy offers third parties, may break its terms, can put the account at risk. Sign-in, credits and chat have been tried on a real China-site account; check-in and the international site have not." },
   "AgentAccounts.creditsFromBrowser": { "zh": "浏览器登录，自动续期", "en": "Browser sign-in, renewed automatically" },
   "AgentAccounts.creditsNone": { "zh": "没有填令牌，读不到余额", "en": "No token, so no credit balance" },
+  "AgentAccounts.wallet": { "zh": "额度余额", "en": "Credit balance" },
+  "AgentAccounts.walletUnlimited": { "zh": "无限", "en": "Unlimited" },
+  "AgentAccounts.walletNone": { "zh": "无可用额度", "en": "No credits" },
+  "AgentAccounts.walletUnknown": { "zh": "服务未提供余额", "en": "Balance not reported" },
+  "AgentAccounts.subscription": { "zh": "订阅", "en": "Subscription" },
+  "AgentAccounts.subscriptionActive": { "zh": "有效", "en": "Active" },
+  "AgentAccounts.subscriptionUnlimited": { "zh": "无限", "en": "Unlimited" },
+  "AgentAccounts.subscriptionNone": { "zh": "无有效订阅", "en": "No active subscription" },
+  "AgentAccounts.subscriptionRemaining": { "zh": "剩余 {value1}%", "en": "{value1}% left" },
+  "AgentAccounts.subscriptionEnds": { "zh": "{value1} 到期", "en": "Ends {value1}" },
   "AgentAccounts.keyAccount": { "zh": "API Key · {value1}", "en": "API key · {value1}" },
   "AccountPicker.label": { "zh": "账号", "en": "Account" },
   "AccountPicker.followActive": { "zh": "当前账号", "en": "Active account" },
@@ -13991,6 +14079,7 @@ export const MESSAGES = {
   "DashboardKpis.shareOfInputReadFromTheCache": {"zh": "输入 token 里从缓存读取的比例", "en": "Share of input tokens read from the cache"},
   "DashboardKpis.cacheRead": {"zh": "读取 {tokens}", "en": "{tokens} read"},
   "DashboardPanel.scanAndRefresh": {"zh": "扫描日志并刷新", "en": "Scan logs and refresh"},
+  "DashboardPanel.failed": {"zh": "读取统计失败，可刷新重试", "en": "Could not load statistics. Refresh to retry."},
   "UsageAnalytics.all": {"zh": "全部", "en": "All"},
   "UsageAnalytics.external": {"zh": "外部", "en": "External"},
   "UsageAnalytics.source": {"zh": "用量来源", "en": "Usage source"},
@@ -14558,7 +14647,16 @@ export const MESSAGES = {
   "BackendLocation.problemSshUnreachable": {"zh": "连不上「{host}」。", "en": "Could not connect to {host}."},
   "BackendLocation.problemSshUnreachableFix": {"zh": "检查地址、网络和 ~/.ssh/config，过一会儿重启 Antumi 再试。ssh 的输出：", "en": "Check the address, the network and ~/.ssh/config, then restart Antumi in a moment. ssh said:"},
   "BackendLocation.problemSshSharedStorage": {"zh": "「{host}」上的 Antumi 数据位于共享文件系统（{filesystem}）。", "en": "Antumi data on {host} is on a shared filesystem ({filesystem})."},
-  "BackendLocation.problemSshSharedStorageFix": {"zh": "请固定连接一台服务器，将 {home} 或自定义的 Antumi 数据目录放在该服务器的本地持久磁盘上，再重试。", "en": "Connect to a specific server and put {home} or your custom Antumi data folder on that server’s local persistent storage, then retry."},
+  "BackendLocation.problemSshSharedStorageFix": {"zh": "把数据目录移到这台服务器的本地磁盘后重启；或固定连接这一台服务器并接受共享存储，数据库仍在共享盘上，可靠性低于本地磁盘。", "en": "Move the data folder to this server’s local disk and restart, or pin the connection to this one server and accept shared storage; the database then stays on the shared disk, which is less reliable than local storage."},
+  "BackendLocation.acceptSharedStorage": {"zh": "接受共享存储并重启", "en": "Accept shared storage and restart"},
+  "BackendLocation.saveServer": {"zh": "保存这台服务器", "en": "Save this server"},
+  "BackendLocation.saveServerDescription": {"zh": "重启后仍会出现在下拉栏里，可直接切换；保存不会改变当前连接。", "en": "Keeps this server in the dropdown after a restart so you can switch back to it. Saving does not change the current connection."},
+  "BackendLocation.saveServerFailed": {"zh": "没能保存服务器列表，请再试一次。", "en": "Could not save the server list. Try again."},
+  "BackendLocation.savedServer": {"zh": "已保存", "en": "Saved"},
+  "BackendLocation.allowSharedStorage": {"zh": "允许共享数据目录", "en": "Allow a shared data folder"},
+  "BackendLocation.allowSharedStorageDescription": {"zh": "「{host}」上的 Antumi 数据位于共享文件系统时仍允许连接。只应固定连接这一台服务器；更改后 Antumi 会重启。", "en": "Allow connecting when Antumi's data on {host} is on a shared filesystem. Keep the backend on this one server; the app restarts after a change."},
+  "BackendLocation.confirmSharedStorage": {"zh": "「{host}」上的 Antumi 数据位于共享文件系统。接受后请只在这一台服务器上运行后端；数据库仍在共享盘上，可靠性低于本地磁盘。", "en": "Antumi data on {host} is on a shared filesystem. After accepting, run the backend on this one server only; the database stays on the shared disk, which is less reliable than local storage."},
+  "BackendLocation.confirmSharedStorageAction": {"zh": "接受并重启", "en": "Accept and restart"},
   "BackendLocation.problemOs": {"zh": "「{host}」运行的是 {os}，后端只能运行在 Linux 上。", "en": "{host} runs {os}; the backend runs on Linux only."},
   "BackendLocation.problemArchSsh": {"zh": "「{host}」是 {arch}，后端只有 x86_64 和 aarch64 的。", "en": "{host} is {arch}; the backend is built for x86_64 and aarch64 only."},
   "BackendLocation.problemLinger": {"zh": "「{host}」会在 ssh 断开时结束你的所有进程。", "en": "{host} ends all your processes when ssh disconnects."},
@@ -14894,5 +14992,224 @@ export const MESSAGES = {
   "Danmaku.backlogFailed": {"zh": "{count} 个出错", "en": "{count} failed"},
   "Danmaku.backlogCompleted": {"zh": "{count} 个已完成", "en": "{count} finished"},
   "Danmaku.previewSampleTitle": {"zh": "登录重构", "en": "Auth refactor"},
-  "Danmaku.previewSampleDone": {"zh": "防撞轨道算法", "en": "lane allocator"}
+  "Danmaku.previewSampleDone": {"zh": "防撞轨道算法", "en": "lane allocator"},
+  "KeyboardShortcuts.voiceInput": {"zh": "语音输入", "en": "Voice input"},
+  "Voice.title": {"zh": "语音输入", "en": "Voice input"},
+  "Voice.description": {"zh": "在聊天输入框中通过麦克风口述内容，自动检测停顿并分句上屏；支持免费离线本地模型或 OpenAI 兼容接口。", "en": "Dictate into chat composers with automatic pause-based segmentation, powered by a free on-demand local model or an OpenAI-compatible speech API."},
+  "Voice.buttonLabel": {"zh": "语音输入", "en": "Voice input"},
+  "Voice.buttonTooltip": {"zh": "语音输入{keys}", "en": "Voice input{keys}"},
+  "Voice.holdTooltip": {"zh": "按住说话，松开结束{keys}", "en": "Hold to speak, release to finish{keys}"},
+  "Voice.stopTooltip": {"zh": "点击结束并转写 · Esc 取消", "en": "Click to finish · Esc to cancel"},
+  "Voice.preparing": {"zh": "准备中…", "en": "Starting…"},
+  "Voice.listening": {"zh": "聆听中", "en": "Listening"},
+  "Voice.transcribing": {"zh": "转写中…", "en": "Transcribing…"},
+  "Voice.cancelLabel": {"zh": "取消录音（Esc）", "en": "Cancel recording (Esc)"},
+  "Voice.setupTitle": {"zh": "启用语音输入", "en": "Set up voice input"},
+  "Voice.setupLocalHint": {"zh": "模型不打包在安装包内，首次使用可一键按需下载免费离线 SenseVoiceSmall（约 200 MB），支持中英混说与自动标点。", "en": "Models are not bundled in the installer. Download the free offline SenseVoiceSmall pack (~200 MB) on demand for fast multilingual dictation with automatic punctuation."},
+  "Voice.setupApiHint": {"zh": "当前使用 OpenAI 兼容语音接口，请先在语音设置中填写 API Key 或本地服务地址。", "en": "OpenAI-compatible API mode needs an API key or a local server URL before transcribing."},
+  "Voice.setupUnsupportedHint": {"zh": "当前系统架构暂不提供预编译本地运行时，请切换到 OpenAI 兼容接口（可接入硅基流动 / Groq 免费额度或本地服务）。", "en": "No prebuilt local runtime is available for this platform yet. Switch to an OpenAI-compatible API (SiliconFlow, Groq, or a local server)."},
+  "Voice.downloadNow": {"zh": "下载免费离线模型", "en": "Download free offline model"},
+  "Voice.downloading": {"zh": "正在下载…", "en": "Downloading…"},
+  "Voice.cancelDownload": {"zh": "取消下载", "en": "Cancel download"},
+  "Voice.openSettings": {"zh": "打开语音设置…", "en": "Voice settings…"},
+  "Voice.switchToApi": {"zh": "改用兼容接口（免下载）", "en": "Use compatible API (no download)"},
+  "Voice.stageDownloadingRuntime": {"zh": "正在下载本地运行时（{source}）", "en": "Downloading local runtime ({source})"},
+  "Voice.stageExtractingRuntime": {"zh": "正在解压本地运行时…", "en": "Extracting local runtime…"},
+  "Voice.stageDownloadingModel": {"zh": "正在下载 SenseVoiceSmall 模型（{source}）", "en": "Downloading SenseVoiceSmall model ({source})"},
+  "Voice.stageExtractingModel": {"zh": "正在解压模型文件…", "en": "Extracting model files…"},
+  "Voice.stageVerifying": {"zh": "正在校验文件完整性…", "en": "Verifying file integrity…"},
+  "Voice.sectionGeneral": {"zh": "输入与触发", "en": "Input & Trigger"},
+  "Voice.showButtonLabel": {"zh": "启用语音输入", "en": "Enable voice input"},
+  "Voice.showButtonDescription": {"zh": "开启且下方所选引擎就绪（本地模型已下载，或兼容接口已保存 API Key / 选用自定义服务）后，在各类聊天输入框工具栏右侧显示麦克风按钮。", "en": "Show the microphone button in chat composers once enabled and the chosen engine is ready (local model installed, or API key saved / custom endpoint selected)."},
+  "Voice.triggerModeLabel": {"zh": "按键触发方式", "en": "Trigger mode"},
+  "Voice.triggerModeDescription": {"zh": "「点按切换」点击一次开始、再点结束；「按住说话」按下麦克风或快捷键说话、松开立刻提交。", "en": "Toggle clicks once to start and again to finish; Hold records while pressed and commits on release."},
+  "Voice.triggerToggle": {"zh": "点按切换", "en": "Toggle"},
+  "Voice.triggerHold": {"zh": "按住说话", "en": "Hold to talk"},
+  "Voice.deviceLabel": {"zh": "麦克风设备", "en": "Microphone"},
+  "Voice.deviceDescription": {"zh": "选择用于语音输入的录音设备；留为默认时跟随系统当前输入。", "en": "Choose the input device for dictation, or follow the system default."},
+  "Voice.deviceDefault": {"zh": "跟随系统默认", "en": "System default"},
+  "Voice.refreshDevices": {"zh": "刷新设备", "en": "Refresh"},
+  "Voice.shortcutLabel": {"zh": "语音输入快捷键", "en": "Voice input shortcut"},
+  "Voice.shortcutDescription": {"zh": "在聚焦输入框时直接触发语音输入；可在「快捷键」设置页中随时修改。", "en": "Trigger dictation directly while a composer has focus; customize it in Keyboard shortcuts."},
+  "Voice.editShortcut": {"zh": "修改快捷键…", "en": "Edit shortcut…"},
+  "Voice.sectionEngine": {"zh": "识别引擎（STT）", "en": "Speech recognition engine"},
+  "Voice.engineModeLabel": {"zh": "识别方式", "en": "Engine mode"},
+  "Voice.engineModeDescription": {"zh": "两种方案完全兼容并可随时切换：本地模式免费离线，兼容接口免下载即开即用。", "en": "Both modes coexist and can be switched anytime: free offline local recognition or zero-download OpenAI-compatible APIs."},
+  "Voice.engineLocal": {"zh": "本地免费离线", "en": "Free offline (Local)"},
+  "Voice.engineApi": {"zh": "OpenAI 兼容接口", "en": "OpenAI-compatible API"},
+  "Voice.languageLabel": {"zh": "识别语言", "en": "Recognition language"},
+  "Voice.languageDescription": {"zh": "「自动检测」适合中文夹杂英文技术词汇的日常口述。", "en": "Auto-detect works best for mixed Chinese and English technical dictation."},
+  "Voice.langAuto": {"zh": "自动检测（推荐）", "en": "Auto-detect (recommended)"},
+  "Voice.langZh": {"zh": "中文", "en": "Chinese"},
+  "Voice.langEn": {"zh": "英文", "en": "English"},
+  "Voice.langYue": {"zh": "粤语", "en": "Cantonese"},
+  "Voice.langJa": {"zh": "日语", "en": "Japanese"},
+  "Voice.langKo": {"zh": "韩语", "en": "Korean"},
+  "Voice.localStatusLabel": {"zh": "SenseVoiceSmall 本地引擎", "en": "SenseVoiceSmall local engine"},
+  "Voice.localStatusDescription": {"zh": "基于 sherpa-onnx（Apache 2.0）与 SenseVoiceSmall INT8 量化模型，不随安装包分发，按需下载并经 SHA256 校验，无后台端口开放。", "en": "Powered by sherpa-onnx (Apache 2.0) and quantized SenseVoiceSmall INT8. Downloaded on demand with SHA256 verification and runs without opening any network port."},
+  "Voice.statusReady": {"zh": "已就绪（{size}）", "en": "Ready ({size})"},
+  "Voice.statusPartial": {"zh": "尚未就绪（运行时：{runtime}，模型：{model}）", "en": "Not ready (runtime: {runtime}, model: {model})"},
+  "Voice.statusNotInstalled": {"zh": "未安装（按需下载约 200 MB）", "en": "Not installed (~200 MB on demand)"},
+  "Voice.installed": {"zh": "已安装", "en": "Installed"},
+  "Voice.missing": {"zh": "缺失", "en": "Missing"},
+  "Voice.downloadSourceLabel": {"zh": "下载源", "en": "Download source"},
+  "Voice.downloadSourceDescription": {"zh": "国内建议选「国内镜像优先」，优先直连魔搭 ModelScope / HF-Mirror / GitHub 镜像并在失败时回退至 GitHub 官方源；所有文件均严格校验 SHA256。", "en": "Mirror-first downloads directly from China mirrors (ModelScope, HF-Mirror, GitHub mirror) and automatically falls back to official GitHub Releases. Every file is SHA256-verified."},
+  "Voice.sourceMirror": {"zh": "国内镜像优先（含 GitHub 回退）", "en": "China mirrors first (+ GitHub fallback)"},
+  "Voice.sourceGithub": {"zh": "GitHub 官方源优先", "en": "Official GitHub first"},
+  "Voice.reinstallLocal": {"zh": "补全 / 重新下载", "en": "Install / Repair"},
+  "Voice.uninstallLocal": {"zh": "清理本地文件", "en": "Remove local files"},
+  "Voice.uninstallConfirm": {"zh": "确定删除已下载的本地语音运行时和模型文件？不会删除已保存的 API Key，后续可随时重新下载。", "en": "Remove the downloaded local voice runtime and model files? Saved API keys stay intact and you can re-download anytime."},
+  "Voice.customModelLabel": {"zh": "手动导入本地模型目录", "en": "Manual local model folder"},
+  "Voice.customModelDescription": {"zh": "如果你已通过下方链接自行下载了 SenseVoiceSmall 模型，可直接选择包含 model.int8.onnx（或 model.onnx）与 tokens.txt 的文件夹。", "en": "If you downloaded SenseVoiceSmall manually from the links below, pick the folder containing model.int8.onnx (or model.onnx) and tokens.txt."},
+  "Voice.pickModelDir": {"zh": "选择文件夹…", "en": "Choose folder…"},
+  "Voice.clearCustomModel": {"zh": "恢复托管目录", "en": "Use managed folder"},
+  "Voice.customModelInvalid": {"zh": "所选文件夹中未同时找到 model.int8.onnx（或 model.onnx）和 tokens.txt。", "en": "Could not find both model.int8.onnx (or model.onnx) and tokens.txt in that folder."},
+  "Voice.manualLinksLabel": {"zh": "官方与镜像安装链接", "en": "Official & mirror download links"},
+  "Voice.manualLinksDescription": {"zh": "安装包不包含模型文件；你也可以直接打开以下官方或国内镜像页面手动获取。", "en": "No models ship inside Antumi; open any official or mirror page below to inspect or download manually."},
+  "Voice.linkRuntimeGithub": {"zh": "sherpa-onnx 运行时 (GitHub)", "en": "sherpa-onnx runtime (GitHub)"},
+  "Voice.linkModelMirrorHf": {"zh": "SenseVoiceSmall 模型 (HF-Mirror)", "en": "SenseVoiceSmall (HF-Mirror)"},
+  "Voice.linkModelMirrorMs": {"zh": "SenseVoiceSmall 模型 (魔搭 ModelScope)", "en": "SenseVoiceSmall (ModelScope)"},
+  "Voice.linkModelGithub": {"zh": "SenseVoiceSmall 模型 (GitHub)", "en": "SenseVoiceSmall (GitHub)"},
+  "Voice.apiPresetLabel": {"zh": "服务预设", "en": "API preset"},
+  "Voice.apiPresetDescription": {"zh": "支持标准 /v1/audio/transcriptions 接口，兼容硅基流动免费模型、Groq 免费层、OpenAI 及本机自建服务（如 whisper.cpp / FunASR）。", "en": "Uses the standard /v1/audio/transcriptions endpoint—compatible with SiliconFlow, Groq, OpenAI, or a local server (whisper.cpp / FunASR)."},
+  "Voice.siliconflowNote": {"zh": "提示：硅基流动注册后需先完成实名认证，才可获取并使用 API Key；若不想注册或实名认证，可在上方切换「本地免费离线」模式。", "en": "Note: SiliconFlow requires completing real-name verification after registration before creating or using an API key. Switch to Free offline (Local) above to use without an account."},
+  "Voice.groqRegionNote": {"zh": "提示：Groq 官网（console.groq.com）与接口对部分地区（含中国大陆及香港 IP）限制访问，若打开链接返回 Not Found 属于地区限制，需使用受支持地区的网络，或改用硅基流动 / 本地免费离线模式。", "en": "Note: Groq (console.groq.com) restricts access in certain regions (returning Not Found on blocked IPs). Use a supported region, SiliconFlow, or Free offline (Local) instead."},
+  "Voice.presetSiliconflow": {"zh": "硅基流动 SiliconFlow（SenseVoiceSmall · 免费额度）", "en": "SiliconFlow (SenseVoiceSmall · Free tier)"},
+  "Voice.presetGroq": {"zh": "Groq（Whisper Large v3 Turbo · 免费层）", "en": "Groq (Whisper Large v3 Turbo · Free tier)"},
+  "Voice.presetOpenai": {"zh": "OpenAI（gpt-4o-mini-transcribe）", "en": "OpenAI (gpt-4o-mini-transcribe)"},
+  "Voice.presetCustom": {"zh": "自定义 / 本地服务（OpenAI 兼容）", "en": "Custom / Local server (OpenAI-compatible)"},
+  "Voice.apiBaseUrlLabel": {"zh": "接口地址（Base URL）", "en": "Base URL"},
+  "Voice.apiBaseUrlLockedHint": {"zh": "内置预设固定使用官方地址以防 API Key 误发；如需自建或中转地址，请将服务预设切换为「自定义 / 本地服务」。", "en": "Built-in presets stay pinned to their official endpoints so saved API keys cannot be misdirected. Switch preset to Custom / Local server to enter a custom URL."},
+  "Voice.apiBaseUrlCustomHint": {"zh": "修改自定义接口地址时会自动清除已保存的自定义 API Key，防止旧密钥发往新地址。", "en": "Changing the custom endpoint URL automatically clears any saved custom API key so credentials are never sent to a different host."},
+  "Voice.apiModelLabel": {"zh": "模型名称", "en": "Model"},
+  "Voice.proxyModeLabel": {"zh": "网络代理策略", "en": "Network proxy"},
+  "Voice.proxyModeDescription": {"zh": "国内接口（如硅基流动）若误走海外系统代理会导致延迟飙升甚至超时。「自动」会对国内与本机地址直连，海外接口保留系统代理。", "en": "Routing domestic APIs (such as SiliconFlow) through an overseas system proxy causes high latency or timeouts. Auto connects directly to China/local hosts while using the system proxy overseas."},
+  "Voice.proxyAuto": {"zh": "自动（国内/本机直连，海外走代理）", "en": "Auto (direct China/local, proxy overseas)"},
+  "Voice.proxyDirect": {"zh": "始终直连（绕过系统代理）", "en": "Always direct (bypass system proxy)"},
+  "Voice.proxySystem": {"zh": "始终跟随系统代理", "en": "Always use system proxy"},
+  "Voice.apiKeyLabel": {"zh": "API Key", "en": "API key"},
+  "Voice.apiKeyDescription": {"zh": "仅在本机主进程安全保存（支持系统钥匙串加密），绝不写入前端存储；本地自定义服务可留空。", "en": "Stored securely in the main process (OS keychain encryption when available) and never exposed to the renderer; optional for custom local servers."},
+  "Voice.apiKeyPlaceholder": {"zh": "输入 API Key 后点击保存", "en": "Enter API key and click Save"},
+  "Voice.apiKeySavedPlaceholder": {"zh": "已安全保存（输入新 Key 可覆盖）", "en": "Saved securely (enter a new key to replace)"},
+  "Voice.apiKeySaved": {"zh": "已保存", "en": "Saved"},
+  "Voice.apiKeySave": {"zh": "保存 Key", "en": "Save key"},
+  "Voice.apiKeyClear": {"zh": "清除", "en": "Clear"},
+  "Voice.apiGetKey": {"zh": "获取 Key ↗", "en": "Get API key ↗"},
+  "Voice.apiTest": {"zh": "测试连接", "en": "Test connection"},
+  "Voice.apiTesting": {"zh": "测试中…", "en": "Testing…"},
+  "Voice.apiTestOk": {"zh": "连接正常（{ms} ms）", "en": "Connected ({ms} ms)"},
+  "Voice.providerSiliconflow": {"zh": "硅基流动", "en": "SiliconFlow"},
+  "Voice.providerGroq": {"zh": "Groq", "en": "Groq"},
+  "Voice.providerOpenai": {"zh": "OpenAI", "en": "OpenAI"},
+  "Voice.providerCustom": {"zh": "自定义接口", "en": "Custom API"},
+  "Voice.providerLocal": {"zh": "本地免费离线模型", "en": "Free offline model"},
+  "Voice.quotaLabel": {"zh": "免费额度与余额", "en": "Free quota & balance"},
+  "Voice.quotaDescription": {"zh": "展示可读取的免费额度余量；Groq 在测试连接或录音后从响应头自动读取，其余平台暂不开放公开查余量接口。", "en": "Shows live free-tier remaining quota when exposed by the provider (Groq response headers); other providers do not expose a public balance API."},
+  "Voice.quotaRefresh": {"zh": "刷新额度", "en": "Refresh quota"},
+  "Voice.quotaChecking": {"zh": "正在查询额度…", "en": "Checking quota…"},
+  "Voice.quotaNeedApiKey": {"zh": "尚未配置 API Key，填写并保存后即可使用", "en": "No API key configured yet; save a key to start using this preset"},
+  "Voice.quotaUnsupported": {"zh": "该服务暂不提供接口查余额，请在对应控制台查看", "en": "This provider does not expose balance via API; check its dashboard"},
+  "Voice.quotaSiliconflowFreeNoApi": {"zh": "当前使用免费模型（¥0 不扣费）· 余额请在硅基流动控制台查看", "en": "Using free model (¥0) · Check balance in SiliconFlow console"},
+  "Voice.quotaOpenConsole": {"zh": "前往控制台 ↗", "en": "Open console ↗"},
+  "Voice.quotaSiliconflowFree": {"zh": "免费模型（¥0 不扣费）· 赠送余额 ¥{balance} · 总余额 ¥{total}", "en": "Free model (¥0) · Free balance ¥{balance} · Total ¥{total}"},
+  "Voice.quotaSiliconflowPaid": {"zh": "赠送余额 ¥{balance} · 总余额 ¥{total}", "en": "Free balance ¥{balance} · Total ¥{total}"},
+  "Voice.quotaSiliconflowExhausted": {"zh": "账户余额已用尽（¥{total}），继续录音将自动切换其他免费引擎", "en": "Balance exhausted (¥{total}); dictation will fail over to another free engine"},
+  "Voice.quotaGroqBoth": {"zh": "免费层余量：剩余 {requests} 次请求 · {seconds} 秒音频", "en": "Free tier remaining: {requests} requests · {seconds}s audio"},
+  "Voice.quotaGroqRequests": {"zh": "免费层余量：剩余 {requests} / {limit} 次请求", "en": "Free tier remaining: {requests} / {limit} requests"},
+  "Voice.quotaGroqAudio": {"zh": "免费层余量：剩余 {seconds} 秒音频", "en": "Free tier remaining: {seconds}s audio"},
+  "Voice.quotaGroqActive": {"zh": "免费层可用（测试连接或录音后自动读取精确余量）", "en": "Free tier active (live quota updates after Test connection or dictation)"},
+  "Voice.quotaGroqExhausted": {"zh": "Groq 免费额度已用尽，继续录音将自动切换其他免费引擎", "en": "Groq free quota exhausted; dictation will fail over to another free engine"},
+  "Voice.autoFallbackLabel": {"zh": "额度耗尽自动切换免费引擎", "en": "Auto-switch free engine when quota runs out"},
+  "Voice.autoFallbackDescription": {"zh": "当前云端接口额度用尽或触发限流时，自动切换至其他已配置 Key 的免费平台（硅基流动 ↔ Groq）或已下载的本地离线模型，并给出提示。", "en": "Automatically fails over to another configured free cloud provider (SiliconFlow ↔ Groq) or the local offline model on quota exhaustion or rate limits."},
+  "Voice.backupStatusPrefix": {"zh": "备用免费通道：", "en": "Backup free engines:"},
+  "Voice.backupKeyReady": {"zh": "{name}（已配 Key）", "en": "{name} (Key ready)"},
+  "Voice.backupKeyMissing": {"zh": "{name}（未配 Key）", "en": "{name} (No key)"},
+  "Voice.backupLocalReady": {"zh": "本地离线（已就绪）", "en": "Local offline (Ready)"},
+  "Voice.backupLocalMissing": {"zh": "本地离线（未下载）", "en": "Local offline (Not downloaded)"},
+  "Voice.fallbackSwitched": {"zh": "「{from}」免费额度已用尽或限流，已自动切换至「{to}」继续转写。", "en": "{from} hit its quota or rate limit; switched automatically to {to}."},
+  "Voice.sectionSegmentation": {"zh": "智能自动断句与文本优化", "en": "Smart segmentation & text cleanup"},
+  "Voice.livePreviewLabel": {"zh": "录音时实时预览", "en": "Live preview while speaking"},
+  "Voice.livePreviewDescription": {"zh": "说话过程中在输入框下方实时预览当前句的识别文字，停顿或结束时自动校正标点并插入输入框。", "en": "Shows live interim recognition below the input while you speak, then inserts punctuated final text on pause or stop."},
+  "Voice.apiLivePreviewDescription": {"zh": "接口模式下默认关闭：开启后每 1.4 秒会重传当前整句以生成预览，将显著增加请求次数与免费额度/费用消耗。", "en": "Off by default in API mode: enabling it re-uploads the in-progress utterance every 1.4 s, increasing request count and quota or billing usage."},
+  "Voice.previewPrefix": {"zh": "实时预览", "en": "Live preview"},
+  "Voice.segmentationLabel": {"zh": "停顿自动断句灵敏度", "en": "Auto-segmentation pause threshold"},
+  "Voice.segmentationDescription": {"zh": "说话中途自然停顿超过该时长即自动分句并实时上屏，不中断录音；连续说话超过 15 秒会在气口处平滑切分，避免单段过长导致延迟。", "en": "Automatically splits and inserts each sentence after a natural pause without stopping recording; continuous speech splits at a quiet breath near 15 s to keep latency low."},
+  "Voice.segTight": {"zh": "紧凑（0.6 秒）", "en": "Tight (0.6 s)"},
+  "Voice.segBalanced": {"zh": "标准（0.85 秒）", "en": "Balanced (0.85 s)"},
+  "Voice.segRelaxed": {"zh": "宽松（1.3 秒）", "en": "Relaxed (1.3 s)"},
+  "Voice.autoStopLabel": {"zh": "持续静音自动停止", "en": "Auto-stop on sustained silence"},
+  "Voice.autoStopDescription": {"zh": "长时间未检测到人声时自动关闭麦克风，避免忘关录音。", "en": "Automatically stops recording and releases the microphone after extended silence."},
+  "Voice.autoStop15": {"zh": "15 秒", "en": "15 seconds"},
+  "Voice.autoStop30": {"zh": "30 秒", "en": "30 seconds"},
+  "Voice.autoStopOff": {"zh": "不自动停止", "en": "Never"},
+  "Voice.filterHallucinationsLabel": {"zh": "过滤静音误识别词", "en": "Filter silence hallucinations"},
+  "Voice.filterHallucinationsDescription": {"zh": "自动忽略静音段偶发产生的「谢谢观看」「字幕由…」等无意义文本。", "en": "Drops common phantom captions (e.g. 'Thanks for watching') produced on quiet segments."},
+  "Voice.hotwordsLabel": {"zh": "自定义术语纠偏（热词替换）", "en": "Custom jargon fixes (hotwords)"},
+  "Voice.hotwordsDescription": {"zh": "每行一条「误识别 => 正确词」，零 Token 即时修正口述中常见英文缩写或项目名。", "en": "One rule per line ('wrong => right') to fix recurring technical acronyms or project names with zero tokens."},
+  "Voice.hotwordsPlaceholder": {"zh": "例如：\nSST => STT\nTPR => 提 PR\n反重力 => Antigravity", "en": "Example:\nSST => STT\nTPR => open PR"},
+  "Voice.errPermission": {"zh": "未获得麦克风权限，请在系统隐私设置中允许 Antumi 访问麦克风。", "en": "Microphone permission denied. Allow Antumi to access the microphone in system privacy settings."},
+  "Voice.errNoMic": {"zh": "未检测到可用麦克风设备，请检查音频输入设备连接。", "en": "No microphone device found. Check your audio input connection."},
+  "Voice.errDeviceBusy": {"zh": "麦克风正被其他应用占用，请关闭占用后重试。", "en": "The microphone is busy in another application."},
+  "Voice.errNotInstalled": {"zh": "本地语音模型尚未安装，请先下载或切换到 OpenAI 兼容接口。", "en": "Local voice model is not installed yet. Download it or switch to an OpenAI-compatible API."},
+  "Voice.errUnsupportedPlatform": {"zh": "当前平台暂无预编译本地运行时，请在语音设置中切换为 OpenAI 兼容接口。", "en": "Local voice runtime is unavailable on this platform. Switch to an OpenAI-compatible API in Voice settings."},
+  "Voice.errApiKeyMissing": {"zh": "尚未配置「{provider}」的 API Key，请先在语音设置中填写（或切换为本地免费离线模型）。", "en": "No API key is configured for {provider}. Add one in Voice settings or switch to the free offline model."},
+  "Voice.errAuthFailed": {"zh": "语音接口鉴权失败，请检查 API Key 是否有效。", "en": "Voice API authentication failed. Verify your API key."},
+  "Voice.errQuotaExhausted": {"zh": "「{provider}」当前免费额度或余额已用尽，请检查额度或切换其他免费引擎。", "en": "{provider} free quota or balance is exhausted. Check quota or switch to another free engine."},
+  "Voice.errQuotaMissingFallback": {"zh": "「{provider}」额度已用尽或限流；尝试自动切换至「{missing}」但尚未配置 API Key，请前往语音设置补充 Key 或下载本地免费离线模型。", "en": "{provider} ran out of quota or hit a rate limit; could not fail over to {missing} because its API key is not configured. Add a key or download the free offline model in Voice settings."},
+  "Voice.errRateLimited": {"zh": "语音接口触发限流，请稍后再试或切换为本地免费离线引擎。", "en": "Voice API rate limit reached. Try again later or switch to the free local engine."},
+  "Voice.errTimeout": {"zh": "语音转写超时，请检查网络或在语音设置中将「网络代理策略」切换为直连。", "en": "Voice transcription timed out. Check your network or switch Network proxy to Direct in Voice settings."},
+  "Voice.errGeneric": {"zh": "语音转写失败：{detail}", "en": "Voice transcription failed: {detail}"},
+  "Voice.dismissError": {"zh": "关闭提示", "en": "Dismiss"},
+  "Voice.desktopOnly": {"zh": "内置语音输入仅在桌面端客户端可用。", "en": "Built-in voice input is available in the desktop app."},
+  "AgentProfiles.discussions": {"zh": "群聊配置", "en": "Group chat configs"},
+  "DiscussionPresets.title": {"zh": "群聊配置", "en": "Group chat configs"},
+  "DiscussionPresets.description": {"zh": "保存常用的成员组合、主持人、讨论方式、轮次与讨论要求，发起群聊时直接选用。", "en": "Save reusable member lineups, chairs, formats, rounds, and requirements for starting group chats."},
+  "DiscussionPresets.create": {"zh": "新建配置", "en": "New config"},
+  "DiscussionPresets.createHint": {"zh": "配置成员、模型与讨论规则，方便下次直接复用", "en": "Save members, models, and rules for one-click reuse"},
+  "DiscussionPresets.editTitle": {"zh": "编辑配置 · {name}", "en": "Edit {name}"},
+  "DiscussionPresets.newTitle": {"zh": "新建群聊配置", "en": "New group chat config"},
+  "DiscussionPresets.copyTitle": {"zh": "复制群聊配置", "en": "Duplicate group chat config"},
+  "DiscussionPresets.back": {"zh": "返回群聊配置", "en": "Back to group chat configs"},
+  "DiscussionPresets.search": {"zh": "搜索群聊配置", "en": "Search group chat configs"},
+  "DiscussionPresets.empty": {"zh": "还没有保存的群聊配置。你可以直接新建，或在任意群聊中点击「另存为配置」。", "en": "No saved group chat configs yet. Create one here or choose Save as config in any group chat."},
+  "DiscussionPresets.noSearchMatches": {"zh": "没有匹配「{query}」的群聊配置。", "en": "No group chat configs match \"{query}\"."},
+  "DiscussionPresets.start": {"zh": "发起群聊", "en": "Start group chat"},
+  "DiscussionPresets.edit": {"zh": "编辑", "en": "Edit"},
+  "DiscussionPresets.delete": {"zh": "删除配置", "en": "Delete config"},
+  "DiscussionPresets.deleteConfirm": {"zh": "删除群聊配置「{name}」？已发起的群聊不受影响。", "en": "Delete group chat config \"{name}\"? Existing group chats are not affected."},
+  "DiscussionPresets.nameLabel": {"zh": "配置名称", "en": "Config name"},
+  "DiscussionPresets.namePlaceholder": {"zh": "例如：架构评审团、正反辩论组", "en": "For example, Architecture Review or Debate Panel"},
+  "DiscussionPresets.descriptionLabel": {"zh": "简短说明", "en": "Short description"},
+  "DiscussionPresets.descriptionPlaceholder": {"zh": "说明这套群聊配置适合什么场景", "en": "When to use this group chat config"},
+  "DiscussionPresets.formatSection": {"zh": "讨论方式与规则", "en": "Format and rules"},
+  "DiscussionPresets.membersSection": {"zh": "成员顺序与角色", "en": "Members & order"},
+  "DiscussionPresets.membersHint": {"zh": "成员顺序、主持人（评审作者/研究主持人）、模型服务商、模型、推理强度和各自立场会随配置保存；发起群聊时临时修改不会覆盖这套配置。", "en": "Member order, chair (or review author), model provider, model, effort, and role are saved. Temporary edits when starting a chat never overwrite this config."},
+  "DiscussionPresets.moveUp": {"zh": "上移", "en": "Move up"},
+  "DiscussionPresets.moveDown": {"zh": "下移", "en": "Move down"},
+  "DiscussionPresets.checkConfig": {"zh": "请检查群聊配置内容", "en": "Check the group chat config"},
+  "DiscussionPresets.nameRequired": {"zh": "请填写配置名称", "en": "Enter a config name"},
+  "DiscussionPresets.modelUnavailable": {"zh": "模型已不可用", "en": "Model unavailable"},
+  "DiscussionPresets.modelUnavailableHint": {"zh": "已保存的模型不在当前可用列表中（可能已下架），请重新选择默认模型或可用模型", "en": "This saved model is no longer in the available model list and may have been retired. Choose the default model or another available model."},
+  "DiscussionPresets.modelUnverified": {"zh": "模型列表不可用", "en": "Models unavailable"},
+  "DiscussionPresets.modelUnverifiedHint": {"zh": "暂时无法读取可用模型列表来核验该已保存模型，可切换为默认模型或检查智能体配置", "en": "Could not load the available model list to verify this saved model. Switch to the default model or check agent settings."},
+  "DiscussionPresets.savedNote": {"zh": "使用此配置发起群聊时，本次议题与项目按需填写；草稿中的临时调整不会回写到此配置。", "en": "Topic and projects are filled per chat. Temporary adjustments in the draft will not overwrite this saved config."},
+  "DiscussionPresets.metaSummary": {"zh": "{count} 位成员 · {format}", "en": "{count} {count, plural, one {member} other {members}} · {format}"},
+  "DiscussionPresets.roundsShort": {"zh": "最多 {rounds} 轮", "en": "up to {rounds} {rounds, plural, one {round} other {rounds}}"},
+  "DiscussionPresets.revisionsShort": {"zh": "最多 {rounds} 版修订", "en": "up to {rounds} {rounds, plural, one {revision} other {revisions}}"},
+  "SaveDiscussionPreset.title": {"zh": "另存为群聊配置", "en": "Save as group chat config"},
+  "SaveDiscussionPreset.hint": {"zh": "保存当前群聊的成员顺序、模型、推理强度、服务商、主持人、讨论方式、轮次与讨论要求；本次议题、项目和讨论记录留在原群聊中。", "en": "Saves member order, models, effort, providers, chair, format, rounds, and requirements. The topic, projects, and discussion history stay in this chat."},
+  "SaveDiscussionPreset.save": {"zh": "保存配置", "en": "Save config"},
+  "SaveDiscussionPreset.saving": {"zh": "保存中…", "en": "Saving…"},
+  "DiscussionView.saveAsConfig": {"zh": "另存为配置", "en": "Save as config"},
+  "DiscussionView.saveAsConfigHint": {"zh": "把成员、讨论方式和设置存为可复用配置，下次填入新议题即可开聊", "en": "Save these members, format, and rules as a reusable config"},
+  "DiscussionDraft.presetLabel": {"zh": "群聊配置", "en": "Saved config"},
+  "DiscussionDraft.presetPlaceholder": {"zh": "不使用已保存配置（自定义）", "en": "No saved config (custom)"},
+  "DiscussionDraft.presetCustom": {"zh": "自定义配置", "en": "Custom (no saved config)"},
+  "DiscussionDraft.presetApplied": {"zh": "已按「{name}」预填成员、讨论方式与规则。你现在做的调整只作用于本次群聊，不会改动已保存的配置。", "en": "Prefilled from \"{name}\". Any edits here apply only to this group chat and will not overwrite the saved config."},
+  "DiscussionDraft.managePresets": {"zh": "管理配置", "en": "Manage configs"},
+  "labels.discussionPresetNotFound": {"zh": "找不到这个群聊配置", "en": "Group chat config not found"},
+  "labels.discussionPresetNameTaken": {"zh": "已有同名的群聊配置，请换一个名称", "en": "A group chat config with that name already exists"},
+  "labels.discussionPresetChairInvalid": {"zh": "主持人必须是成员列表中的一员", "en": "The chair must be one of the members"},
+  "labels.discussionPresetInvalid": {"zh": "群聊配置格式无效", "en": "Invalid group chat config"},
+  "labels.discussionPresetsUnavailable": {"zh": "当前连接的 Antumi Core 不支持群聊配置", "en": "The connected Antumi Core does not support group chat configs"}
 } as const

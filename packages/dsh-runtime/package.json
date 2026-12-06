@@ -25,6 +25,7 @@
     "@deepseek-ai/dsh-agent": "0.2.2-rc.3",
     "@deepseek-ai/dsh-agent-default-model": "0.2.2-rc.3",
     "@deepseek-ai/dsh-bash-sandbox": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-cmdline": "0.2.2-rc.3",
     "@deepseek-ai/dsh-fs": "0.2.2-rc.3",
     "@deepseek-ai/dsh-fs-sandbox": "0.2.2-rc.3",
     "@deepseek-ai/dsh-llm": "0.2.2-rc.3",

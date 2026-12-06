@@ -3,7 +3,7 @@ import { withUnsupportedItems } from './connector'
 import { CHUNK_BYTES, FRAME_TIMEOUT_MS, MobileLink, mobileDeviceId, pairingConfirmationCode } from './link'
 import { generateKeyPair, NoiseError, NoiseHandshake } from './noise'
 
-function pairOfLinks(now: () => number = Date.now) {
+function pairOfLinks(now: () => number = Date.now, receiveTimeout?: 'whole-frame' | 'between-chunks') {
   const prologue = new Uint8Array(0)
   const a = new NoiseHandshake({ pattern: 'XX', initiator: true, prologue, staticKey: generateKeyPair() })
   const b = new NoiseHandshake({ pattern: 'XX', initiator: false, prologue, staticKey: generateKeyPair() })
@@ -12,7 +12,7 @@ function pairOfLinks(now: () => number = Date.now) {
   b.readMessage(a.writeMessage())
   const wire: Uint8Array[] = []
   const sender = new MobileLink({ send: (data) => wire.push(data), close() {} }, a.split(), now)
-  const receiver = new MobileLink({ send() {}, close() {} }, b.split(), now)
+  const receiver = new MobileLink({ send() {}, close() {} }, b.split(), now, receiveTimeout)
   return { sender, receiver, wire, hashes: [a.handshakeHash, b.handshakeHash] }
 }
 
@@ -38,14 +38,19 @@ describe('MobileLink', () => {
     expect(() => again.receiver.receive(again.wire[0]!)).toThrow(NoiseError)
   })
 
-  it('gives up on a frame left half sent', () => {
+  it.each([
+    ['whole-frame', 20_000],
+    ['between-chunks', FRAME_TIMEOUT_MS + 1]
+  ] as const)('rejects an overdue partial frame with %s timing', (receiveTimeout, finalGap) => {
     let clock = 0
-    const { sender, receiver, wire } = pairOfLinks(() => clock)
-    sender.send('x'.repeat(CHUNK_BYTES * 2))
-    receiver.receive(wire[0]!)
-    clock += FRAME_TIMEOUT_MS + 1
+    const { sender, receiver, wire } = pairOfLinks(() => clock, receiveTimeout)
+    sender.send('x'.repeat(CHUNK_BYTES * 3))
+    expect(receiver.receive(wire[0]!)).toBeNull()
+    clock += 20_000
+    expect(receiver.receive(wire[1]!)).toBeNull()
+    clock += finalGap
     expect(receiver.stale()).toBe(true)
-    expect(() => receiver.receive(wire[1]!)).toThrow(NoiseError)
+    expect(() => receiver.receive(wire[2]!)).toThrow(NoiseError)
   })
 
   it('shows both sides the same confirmation code, and names a device by its key', () => {
