@@ -328,7 +328,6 @@ describe('DiscussionPresetStore & DiscussionPresetService', () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       service
     )
 

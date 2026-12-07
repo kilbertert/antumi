@@ -15,7 +15,7 @@ import { danmakuBacklogSummary, holdDanmakuEvents, releaseDanmakuBacklog } from 
 import { DanmakuActivityTracker, type DanmakuActivity, type DanmakuEvent, type DanmakuJumpTarget } from '../danmaku-events'
 import { DanmakuScheduler, type AwaitingStageEffect, type DanmakuContext } from '../danmaku-scheduler'
 import { useLocale } from '../i18n'
-import { hideReason } from '../pet-yield'
+import { hideReason } from '../danmaku-lanes'
 import { usePreferences } from '../preferences'
 import { useReducedMotion } from '../reduced-motion'
 import { DanmakuStage, type DanmakuStageHandle } from './DanmakuStage'

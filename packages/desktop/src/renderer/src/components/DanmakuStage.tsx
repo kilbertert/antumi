@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from 'react'
 import { useBackgroundRest } from '../background-rest'
 import { t } from '../i18n'
-import { computeSafeBounds, DanmakuLaneAllocator, pickDanmakuSkin, type SafeBounds } from '../danmaku-lanes'
+import { computeSafeBounds, DanmakuLaneAllocator, hideReason, pickDanmakuSkin, rectOf, type SafeBounds } from '../danmaku-lanes'
 import type { DanmakuJumpTarget } from '../danmaku-events'
 import {
   DANMAKU_FIXED_SIZES,
@@ -12,7 +12,6 @@ import {
   type DanmakuSkinMode
 } from '../danmaku-preferences'
 import type { DanmakuRenderItem } from '../danmaku-scheduler'
-import { hideReason, rectOf } from '../pet-yield'
 import { AgentIcon } from './icons'
 import './danmaku-stage.css'
 
