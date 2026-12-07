@@ -20,12 +20,17 @@ export function AgentModelPicker({ catalog, choice, onChange, size, placement = 
   if (!catalog?.models.length) {
     return <ChatPicker label={t('AgentModelPicker.model')} value="" placeholder={catalog === undefined ? t('AgentModelPicker.loadingModels') : t('AgentModelPicker.agentDefaultModel')} options={[]} disabled size={size} onChange={() => {}} />
   }
-  const current = modelId ?? defaultModel?.id
+  // A model saved before that the agent no longer lists (an alias such as haiku, a retired id) still
+  // starts as saved: name it rather than show the default, which would look picked and picking it
+  // would change nothing.
+  const saved = choice.model && !modelId ? choice.model : null
+  const current = saved ?? modelId ?? defaultModel?.id
+  const listed = catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, suffix: modelMeta(each), efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))
   return (
     <ChatModelPicker
-      models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, suffix: modelMeta(each), efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
+      models={saved ? [{ value: saved, label: saved, description: t('AgentModelPicker.unlisted'), efforts: choice.effort ? [{ value: choice.effort, label: effortLabel(choice.effort) }] : [] }, ...listed] : listed}
       model={current ?? null}
-      effort={effort ?? null}
+      effort={(saved ? choice.effort : effort) ?? null}
       size={size}
       placement={placement}
       align={align}

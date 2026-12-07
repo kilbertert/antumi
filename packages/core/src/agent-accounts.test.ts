@@ -361,7 +361,7 @@ describe('AgentAccountStore', () => {
       const env = (await accounts.launch('workbuddy', id))?.env ?? {}
       expect(browserSignIn.renew).toHaveBeenCalledTimes(1)
       expect(env.CODEBUDDY_AUTH_TOKEN).toBe('acc-2')
-      expect(env.CODEBUDDY_INTERNET_ENVIRONMENT).toBe('')
+      expect(env.CODEBUDDY_INTERNET_ENVIRONMENT).toBe('public')
     })
 
     it('makes the first account signed in the one the agent runs as, when its own account holds no login, and leaves a later one alone', async () => {
@@ -522,7 +522,7 @@ describe('AgentAccountStore', () => {
     const home = path.join(root, 'agent-accounts', 'workbuddy', cn.account.id)
     expect(await accounts.launch('workbuddy', cn.account.id)).toEqual({ id: cn.account.id, env: { CODEBUDDY_CONFIG_DIR: home, CODEBUDDY_API_KEY: 'wb-cn-key', CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' } })
     const intl = await accounts.add('workbuddy', 'Intl', { apiKey: 'wb-intl-key', edition: 'international' })
-    expect((await accounts.launch('workbuddy', intl.account.id))?.env).toMatchObject({ CODEBUDDY_API_KEY: 'wb-intl-key', CODEBUDDY_INTERNET_ENVIRONMENT: '' })
+    expect((await accounts.launch('workbuddy', intl.account.id))?.env).toMatchObject({ CODEBUDDY_API_KEY: 'wb-intl-key', CODEBUDDY_INTERNET_ENVIRONMENT: 'public' })
     // A key is kept for the agent it was made for: the same account id under CodeBuddy holds none of it.
     expect([...kept.keys()].every((entry) => entry.includes('workbuddy'))).toBe(true)
     await expect(accounts.launch('codebuddy', cn.account.id)).rejects.toBeTruthy()

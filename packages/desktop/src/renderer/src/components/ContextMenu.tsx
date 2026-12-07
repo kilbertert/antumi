@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { CheckIcon, ChevronRightIcon } from './icons'
 import { useOccludesBrowser } from '../browser-occlusion'
@@ -29,7 +29,12 @@ export function originScrollers(origin: Nested | null | undefined): ReadonlySet<
 }
 
 const EDGE = 8
-const ITEMS = ':scope > [role^="menuitem"]:not(:disabled), :scope > [data-menu-scroll] > [role^="menuitem"]:not(:disabled)'
+const ITEMS = ':scope > [role^="menuitem"]:not(:disabled), :scope > [data-menu-scroll] > [role^="menuitem"]:not(:disabled), :scope > :not([role="menu"]) > [data-menu-group] > [role^="menuitem"]:not(:disabled)'
+
+// IME candidate selection uses ArrowDown/ArrowUp/Escape; the menu must not steal them mid-composition.
+export function shouldHandleMenuKey(event: { isComposing?: boolean; keyCode?: number }): boolean {
+  return !event.isComposing && event.keyCode !== 229
+}
 
 export function menuPortalHost(
   origin: { closest(selector: string): Element | null } | null | undefined,
@@ -115,6 +120,7 @@ export function ContextMenu({ at, align = 'start', above = false, anchor, trigge
   useOccludesBrowser()
   const panel = useRef<HTMLDivElement>(null)
   const [place, setPlace] = useState(at)
+  const [lockedSize, setLockedSize] = useState<{ width?: number; height: number } | null>(null)
   const [opener] = useState(() => document.activeElement)
   const host = menuPortalHost(anchor ?? trigger, document.body)
   const origin = scrollBoundary ?? anchor ?? trigger ?? at.origin
@@ -154,6 +160,7 @@ export function ContextMenu({ at, align = 'start', above = false, anchor, trigge
       if (outside(event) && (!scrollers || scrollers.has(event.target))) onClose()
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!shouldHandleMenuKey(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         if (opener instanceof HTMLElement) opener.focus()
@@ -181,13 +188,31 @@ export function ContextMenu({ at, align = 'start', above = false, anchor, trigge
     }
   }, [onClose, opener, trigger, scrollers])
 
+  // Freeze the expanded panel footprint before the first search narrows the list so an upward
+  // or flipped menu never drops, jumps sides or jitters horizontally while typing.
+  const lockSizeOnSearch = (event: FormEvent<HTMLDivElement>) => {
+    if (lockedSize || !panel.current) return
+    if (!(event.target instanceof HTMLElement) || !event.target.matches('[data-menu-search]')) return
+    const rect = panel.current.getBoundingClientRect()
+    if (rect.height <= 0) return
+    setLockedSize({ ...(width === undefined && rect.width > 0 ? { width: rect.width } : {}), height: rect.height })
+  }
+
   return createPortal(
     <div
       className="menu context-menu"
       ref={panel}
       role="menu"
       aria-label={label}
-      style={{ left: place.x, top: place.y, width, minWidth: width, maxWidth: width }}
+      style={{
+        left: place.x,
+        top: place.y,
+        width,
+        minWidth: width ?? lockedSize?.width,
+        maxWidth: width,
+        minHeight: lockedSize?.height
+      }}
+      onInputCapture={lockSizeOnSearch}
       onContextMenu={(event) => { event.preventDefault(); event.stopPropagation() }}
     >
       {children}

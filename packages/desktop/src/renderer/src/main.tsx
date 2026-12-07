@@ -23,6 +23,7 @@ import { applyTitleBar } from './desktop-bridge'
 import { startInboxSeen } from './inbox-news'
 import { startNotifications } from './notifications'
 import { startDisabledAgentsMirror } from './installed-agents'
+import { startUnattendedWidenedNotice } from './unattended-widened'
 import { startProjectColorsMirror } from './project-colors'
 import { followPreferences } from './preferences'
 import { startUnsavedEditRetries } from './unsaved-edits'
@@ -64,6 +65,7 @@ if (popup) {
   startNotifications()
   startInboxSeen()
   startDisabledAgentsMirror()
+  startUnattendedWidenedNotice()
   startProjectColorsMirror()
   startPanelWindowHost()
   startCloseBehavior()

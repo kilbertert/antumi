@@ -53,4 +53,18 @@ describe('Antigravity model choices', () => {
     picker({}, changed).props.onEffort('high')
     expect(changed).toHaveBeenLastCalledWith({ model: 'flash', effort: 'high' })
   })
+
+  it('shows a saved model the catalog no longer lists, so picking the default changes it', () => {
+    const changed = vi.fn<(next: ModelChoice) => void>()
+    const element = picker({ model: 'haiku', effort: 'medium' }, changed)
+    expect(element.props.model).toBe('haiku')
+    expect(element.props.effort).toBe('medium')
+    expect(element.props.models[0]).toMatchObject({ value: 'haiku', label: 'haiku', efforts: [{ value: 'medium' }] })
+    expect(renderToStaticMarkup(element)).toContain('haiku')
+    element.props.onModel('flash')
+    expect(changed).toHaveBeenLastCalledWith({ model: 'flash', effort: 'medium' })
+    element.props.onEffort('medium')
+    expect(changed).toHaveBeenLastCalledWith({ model: 'haiku', effort: 'medium' })
+    expect(picker({ model: 'flash' }, changed).props.models.map((each) => each.value)).toEqual(['flash', 'neon', 'none'])
+  })
 })

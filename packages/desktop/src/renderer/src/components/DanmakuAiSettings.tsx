@@ -203,6 +203,7 @@ export function DanmakuAiSettings({ prefs, patch }: { prefs: DanmakuPreferences;
                     value={prefs.model}
                     placeholder={modelOptions[0]?.label ?? t('ChatPicker.defaultModel')}
                     options={modelOptions}
+                    search={modelOptions.length > 1 ? { label: t('ChatPicker.searchModels'), empty: t('ChatPicker.noMatchingModels') } : undefined}
                     placement="below"
                     align="end"
                     onChange={(model) => patch({ model })}

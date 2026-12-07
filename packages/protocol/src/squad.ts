@@ -21,11 +21,16 @@ export const SquadMember = z.object({
 })
 export type SquadMember = z.infer<typeof SquadMember>
 
+// A team is its lead and at least one other; the most it holds, the lead included (#278 raised it
+// from 5). A client older than the core it reads squads from refuses a team above its own limit.
+export const MIN_SQUAD_MEMBERS = 2
+export const MAX_SQUAD_MEMBERS = 8
+
 export const SquadFields = z.object({
   name: z.string().trim().min(1).max(200),
   description: z.string().trim().max(2000).default(''),
   instructions: z.string().trim().max(10000).default(''),
-  members: z.array(SquadMember).min(2).max(5),
+  members: z.array(SquadMember).min(MIN_SQUAD_MEMBERS).max(MAX_SQUAD_MEMBERS),
   leaderId: z.string().uuid()
 }).superRefine((squad, ctx) => {
   const leader = squad.members.find((member) => member.id === squad.leaderId)

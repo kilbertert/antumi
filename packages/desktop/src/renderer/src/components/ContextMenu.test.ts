@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { generate, parse, walk } from 'css-tree'
 import { describe, expect, it, vi } from 'vitest'
-import { liftMenuPopover, menuItems, menuPortalHost, originScrollers, placeContextMenu, placeSubmenu } from './ContextMenu'
+import { liftMenuPopover, menuItems, menuPortalHost, originScrollers, placeContextMenu, placeSubmenu, shouldHandleMenuKey } from './ContextMenu'
 
 function menuElement({ isConnected = true, open = false } = {}) {
   return {
@@ -258,12 +258,23 @@ describe('lifted menu styles', () => {
       overflow: 'hidden',
       padding: '0'
     })
+    expect(rulesFor('.chat-picker-header')).toMatchObject({
+      'flex-shrink': '0',
+      'border-bottom': '1px solid var(--border)'
+    })
     expect(rulesFor('.chat-picker-scroll')).toMatchObject({
       flex: '1 1 auto',
       'min-height': '0',
       'overflow-y': 'auto',
       'overflow-x': 'hidden',
       padding: '4px'
+    })
+    expect(rulesFor('.menu:has(>.chat-picker-scroll)>.menu-separator')).toMatchObject({
+      'flex-shrink': '0',
+      margin: '0'
+    })
+    expect(rulesFor('.menu:has(>.chat-picker-scroll)>.menu-item')).toMatchObject({
+      flex: 'none'
     })
     const efforts = rulesFor('.chat-picker-efforts')
     expect(efforts).toMatchObject({
@@ -277,8 +288,16 @@ describe('lifted menu styles', () => {
   })
 })
 
+describe('shouldHandleMenuKey', () => {
+  it('handles normal keys and ignores IME composition events', () => {
+    expect(shouldHandleMenuKey({ isComposing: false, keyCode: 40 })).toBe(true)
+    expect(shouldHandleMenuKey({ isComposing: true, keyCode: 40 })).toBe(false)
+    expect(shouldHandleMenuKey({ isComposing: false, keyCode: 229 })).toBe(false)
+  })
+})
+
 describe('menuItems', () => {
-  it('queries both direct menu items and items inside a dedicated scroll container', () => {
+  it('queries direct items, scrolled items and grouped footer controls without entering submenus', () => {
     const queries: string[] = []
     const item = { id: 'model-1' }
     const found = menuItems({
@@ -290,7 +309,7 @@ describe('menuItems', () => {
 
     expect(found).toEqual([item])
     expect(queries).toEqual([
-      ':scope > [role^="menuitem"]:not(:disabled), :scope > [data-menu-scroll] > [role^="menuitem"]:not(:disabled)'
+      ':scope > [role^="menuitem"]:not(:disabled), :scope > [data-menu-scroll] > [role^="menuitem"]:not(:disabled), :scope > :not([role="menu"]) > [data-menu-group] > [role^="menuitem"]:not(:disabled)'
     ])
   })
 })

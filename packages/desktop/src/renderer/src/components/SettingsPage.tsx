@@ -4,9 +4,9 @@ import type { BrowserSite, BrowserStatus, WireUsage } from '@antumi/protocol'
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import { ProviderPicker } from './ProviderPicker'
 import { useProviderCatalog } from '../agent-models'
-import { AGENT_KINDS, agentDescriptor, LANGUAGE_NAMES, PROTOCOL_VERSION, quickModel, TRANSLATE_LANGUAGES, UNATTENDED_MODES, type AgentKind, type SourceDescriptor, type UnattendedMode } from '@antumi/protocol'
+import { AGENT_KINDS, agentDescriptor, DEFAULT_AGENT_CONCURRENCY, LANGUAGE_NAMES, PROTOCOL_VERSION, quickModel, TRANSLATE_LANGUAGES, UNATTENDED_MODES, type AgentKind, type SourceDescriptor, type UnattendedMode } from '@antumi/protocol'
 import packageJson from '../../../../package.json'
-import { perform, setAwakeMode, setChatSettings, setSettingsOpen, useAwakeSupported, useCore, useBrowserSupported, useChatCommandsSupported, useConversationArchiveSupported, useKnowledgeBaseSupported, useMcpServersSupported, useModelProvidersSupported, useSessionImportSupported, useAccountsSupported, useAgentProxySupported, useProjectConfigEditSupported, useSkillsSupported, useTranslateSupported, useWireLogSupported } from '../core-store'
+import { perform, setAwakeMode, setChatSettings, setSettingsOpen, useAwakeSupported, useCore, useBrowserSupported, useChatCommandsSupported, useCodingRulesSupported, useConversationArchiveSupported, useKnowledgeBaseSupported, useMcpServersSupported, useModelProvidersSupported, useSessionImportSupported, useAccountsSupported, useAgentProxySupported, useProjectConfigEditSupported, useSkillsSupported, useTranslateSupported, useWireLogSupported } from '../core-store'
 import { MAX_PROJECT_NAME, setPreference, usePreferences, type Preferences } from '../preferences'
 import { renameProject } from '../project-names'
 import { ProjectColorPicker } from './ProjectColorPicker'
@@ -54,8 +54,10 @@ import {
   RobotIcon,
   PulseIcon,
   ProxyIcon,
+  RulesIcon,
   TerminalIcon, PhoneIcon, LaptopIcon, TuningIcon, MicIcon, PenLineIcon, NutIcon, CloseCircleIcon } from './icons'
 import { ChatCommandSettings } from './ChatCommandSettings'
+import { CodingRulesSettings } from './CodingRulesSettings'
 import { VoiceSettings } from './VoiceSettings'
 import { DefaultPermissionModeSettings } from './DefaultPermissionModeSettings'
 import { KnowledgeBaseSettings } from './KnowledgeBaseSettings'
@@ -194,6 +196,7 @@ function QuickModelPicker({ agent }: { agent: AgentKind }) {
       ? [{ value: picked, label: catalog ? t('SettingsPage.unavailableUsingAutomatic', { picked: picked, cheapestLabel: cheapestLabel }) : picked }]
       : [])
   ]
+  const pickerOptions = provider ? options.filter((option) => option.value !== '') : options
   return (
     <span className="quick-model">
       <AgentIcon agent={agent} />
@@ -205,7 +208,8 @@ function QuickModelPicker({ agent }: { agent: AgentKind }) {
         placeholder={t('SettingsPage.automatic_1569')}
         placement="below"
         align="end"
-        options={provider ? options.filter((option) => option.value !== '') : options}
+        options={pickerOptions}
+        search={pickerOptions.length > 1 ? { label: t('ChatPicker.searchModels'), empty: t('ChatPicker.noMatchingModels') } : undefined}
         disabled={Boolean(providerId && !provider)}
         onChange={(value) => {
           if (provider) {
@@ -359,7 +363,7 @@ function RunSettings() {
       {concurrency && found.length > 0 && (
         <SettingsRow
           label={t('SettingsPage.perAgentLimits')}
-          description={found.map((agent) => `${agentLabel(agent)} ${concurrency[agent] ?? 6}`).join(' · ')}
+          description={found.map((agent) => `${agentLabel(agent)} ${concurrency[agent] ?? DEFAULT_AGENT_CONCURRENCY}`).join(' · ')}
           control={() => (
             <button type="button" className="button ghost" aria-expanded={perAgentOpen} onClick={() => setPerAgentOpen(!perAgentOpen)}>
               {t(perAgentOpen ? 'ChatPlan.collapse' : 'SettingsPage.adjust')}
@@ -372,7 +376,7 @@ function RunSettings() {
           key={agent}
           label={t('SettingsPage.concurrency', { value1: agentLabel(agent) })}
           control={(labelId) => (
-            <Stepper labelId={labelId} value={concurrency[agent] ?? 6} min={1} max={50} unit={t('SettingsPage.items')} onChange={(count) => void setChatSettings({ agentConcurrency: { [agent]: count } })} />
+            <Stepper labelId={labelId} value={concurrency[agent] ?? DEFAULT_AGENT_CONCURRENCY} min={1} max={50} unit={t('SettingsPage.items')} onChange={(count) => void setChatSettings({ agentConcurrency: { [agent]: count } })} />
           )}
         />
       ))}
@@ -407,13 +411,22 @@ async function chooseUnattendedMode(unattendedMode: UnattendedMode): Promise<voi
 // What an agent may do while nobody answers it, and what of the user's it may reach.
 function PermissionSettings() {
   const chatSettings = useCore((s) => s.chatSettings)
+  // A core that allows every such run everything has nothing left to choose here.
+  const allowed = useCore((s) => s.rpc?.features.includes('unattended-allowed') ?? false)
   // The mode careful means for each agent here, as it is when the model allows it.
   const careful = useInstalledAgents().filter((agent) => agentDescriptor(agent).capabilities.unattended)
     .map((agent) => t('SettingsPage.carefulModeOf', { value1: agentLabel(agent), value2: modeLabel(agent, agentDescriptor(agent).unattendedModes?.[0] ?? 'acceptEdits') }))
   return (
     <>
       <DefaultPermissionModeSettings />
-      {chatSettings?.unattendedMode && (
+      {chatSettings?.unattendedMode && allowed && (
+        <SettingsRow
+          label={t('SettingsPage.scheduledRunPermissions')}
+          description={t('SettingsPage.unattendedRunsAllowEverything')}
+          control={() => <span className="muted">{UNATTENDED_LABEL.bypass}</span>}
+        />
+      )}
+      {chatSettings?.unattendedMode && !allowed && (
         <SettingsRow
           label={t('SettingsPage.scheduledRunPermissions')}
           description={t('SettingsPage.scheduledTasksAndConversationsStartUnattendedInThis', { value1: careful.length ? t('SettingsPage.carefulModes', { value1: new Intl.ListFormat(getLocale(), { type: 'conjunction' }).format(careful) }) : '' })}
@@ -929,6 +942,18 @@ const CHAT_COMMANDS_SECTION: Section = localized(() => ({
   grouped: true
 }))
 
+// On a core with unified cross-agent coding rules: global & project rules, conflict precedence, and live preview.
+const CODING_RULES_SECTION: Section = localized(() => ({
+  id: 'coding-rules',
+  group: t('SettingsPage.workspace'),
+  title: t('CodingRules.title'),
+  description: t('CodingRules.description'),
+  keywords: [t('CodingRules.title'), 'rules', 'coding rules', 'AGENTS.md', 'CLAUDE.md', '规范', '编码规范', '规则', '全局规则', '项目规则', ...AGENT_KINDS],
+  Icon: RulesIcon,
+  Body: CodingRulesSettings,
+  grouped: true
+}))
+
 // Built-in desktop voice input: microphone capture, VAD auto-segmentation and local/API STT.
 const VOICE_SECTION: Section = localized(() => ({
   id: 'voice',
@@ -1129,6 +1154,7 @@ export function SettingsPage() {
   const accounts = useAccountsSupported()
   const agentProxy = useAgentProxySupported()
   const chatCommands = useChatCommandsSupported()
+  const codingRules = useCodingRulesSupported()
   const wireLog = useWireLogSupported()
   const run = useRunSettingsShown()
   const permissions = usePermissionSettingsShown()
@@ -1144,12 +1170,12 @@ export function SettingsPage() {
         if (section.id === 'keyboard-shortcuts') return [section, generalSection(loginItem, closeBehavior, storage)]
         if (section.id === 'agents') return [
           section, ...(accounts ? [ACCOUNTS_SECTION] : []), ...(modelProviders ? [MODEL_PROVIDERS_SECTION] : []), ...(agentProxy ? [AGENT_PROXY_SECTION] : []), ...(run || permissions ? [RUN_PERMISSIONS_SECTION] : []),
-          ...(backendLocation ? [BACKEND_LOCATION_SECTION] : []), CONVERSATION_SECTION, VOICE_SECTION, ...(chatCommands ? [CHAT_COMMANDS_SECTION] : []), ...(sessionImport ? [SESSION_IMPORT_SECTION] : [])
+          ...(backendLocation ? [BACKEND_LOCATION_SECTION] : []), CONVERSATION_SECTION, VOICE_SECTION, ...(chatCommands ? [CHAT_COMMANDS_SECTION] : []), ...(codingRules ? [CODING_RULES_SECTION] : []), ...(sessionImport ? [SESSION_IMPORT_SECTION] : [])
         ]
         return [section]
       })
     return [...own, ...(plugins ? [PLUGINS_SECTION] : []), ...sourceSections(sources ?? []), ...(knowledge ? [KNOWLEDGE_SECTION] : []), ...(browser ? [BROWSER_SECTION] : []), ...(phones ? [MOBILE_SECTION] : []), ...(skills ? [SKILLS_SECTION] : []), ...(mcp ? [MCP_SECTION] : []), ...update, ...support, ...(wireLog ? [DEBUG_SECTION] : [])]
-  }, [sources, browser, phones, storage, knowledge, skills, mcp, sessionImport, accounts, modelProviders, agentProxy, chatCommands, wireLog, plugins, run, permissions, backendLocation, loginItem, closeBehavior, locale])
+  }, [sources, browser, phones, storage, knowledge, skills, mcp, sessionImport, accounts, modelProviders, agentProxy, chatCommands, codingRules, wireLog, plugins, run, permissions, backendLocation, loginItem, closeBehavior, locale])
   const requestedId = useCore((state) => state.settingsSection)
   let activeId = requestedId ?? SECTIONS[0]?.id ?? ''
   if (requestedId === 'danmaku') activeId = 'notifications'

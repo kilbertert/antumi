@@ -1,3 +1,5 @@
+import os from 'node:os'
+import path from 'node:path'
 import type { AgentCliInstallation, ChatCatalog } from '@antumi/protocol'
 import type { AccountSupport, AgentAdapter } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
@@ -33,7 +35,10 @@ const { transcripts: _terminalSessions, signedIn: _codebuddySignIn, ...shared } 
 
 // The same folders and API keys as CodeBuddy's, and the login of the WorkBuddy account run on as WorkBuddy's own app does: its access
 // token as the agent's auth token, no key, and the app's own client headers. The agent sends its own User-Agent; that one is left alone.
-const EDITION_ENV: Record<string, string> = { international: '', china: 'internal' }
+// An empty value lets the CLI fall back to a cached or inherited site.
+function editionEnv(edition: string): { CODEBUDDY_INTERNET_ENVIRONMENT: string } {
+  return { CODEBUDDY_INTERNET_ENVIRONMENT: edition === 'china' ? 'internal' : 'public' }
+}
 export const workbuddyAccounts: AccountSupport = {
   ...codebuddyAccounts,
   // No account of the user's own: the CLI's own sign-in is CodeBuddy's.
@@ -41,10 +46,11 @@ export const workbuddyAccounts: AccountSupport = {
   credits: { origin: workbuddyOrigin, renewalDue, sessionEnded },
   // Its sessions are the WorkBuddy app's for its site (workbuddy-account-home.ts); the user's own account has no folder of its own.
   prepare: (home, account) => prepareWorkbuddyHome(home, account?.edition ?? 'china', { homes: workbuddyHomes(), codebuddy: codebuddyHome(), ownSessions: account?.sessions() ?? [] }),
+  keys: (apiKey, edition) => ({ CODEBUDDY_API_KEY: apiKey, ...editionEnv(edition) }),
   loginToken: (accessToken, edition, headers) => ({
     CODEBUDDY_AUTH_TOKEN: accessToken,
     CODEBUDDY_API_KEY: '',
-    CODEBUDDY_INTERNET_ENVIRONMENT: EDITION_ENV[edition] ?? '',
+    ...editionEnv(edition),
     CODEBUDDY_CUSTOM_HEADERS: Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'user-agent').map(([name, value]) => `${name}: ${value}`).join('\n')
   })
 }
@@ -64,6 +70,11 @@ export function setWorkbuddyPlugins(store: { dirs(): Promise<string[]> } | null)
 export const workbuddy: AgentAdapter = {
   ...shared,
   kind: 'workbuddy',
+  nativeRuleFiles: (env) => [
+    { path: path.join(os.homedir(), '.workbuddy', 'WORKBUDDY.md'), kind: 'WORKBUDDY.md' },
+    { path: path.join(os.homedir(), '.workbuddy', 'rules'), kind: 'rules' },
+    { path: path.join(codebuddyHome(env), 'CODEBUDDY.md'), kind: 'CODEBUDDY.md' }
+  ],
   // The WorkBuddy app's own sessions, of both its builds, offered for import; each continues on an account of its site.
   transcripts: workbuddyTranscripts(undefined, (edition) => accountOfSite?.(edition) ?? null),
   accounts: workbuddyAccounts,

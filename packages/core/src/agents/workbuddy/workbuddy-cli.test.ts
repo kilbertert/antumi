@@ -63,7 +63,7 @@ describe('WorkBuddy on the published CodeBuddy CLI', () => {
     expect(keys?.only).toBe(true)
     expect(agentDescriptor('workbuddy', 'en').accountKeys?.editions.map((edition) => edition.label)).toEqual(['China (workbuddy.cn)', 'International (workbuddy.ai)'])
     expect(workbuddy.accounts?.keys?.('k', 'china')).toEqual({ CODEBUDDY_API_KEY: 'k', CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' })
-    expect(workbuddy.accounts?.keys?.('k', 'international')).toEqual({ CODEBUDDY_API_KEY: 'k', CODEBUDDY_INTERNET_ENVIRONMENT: '' })
+    expect(workbuddy.accounts?.keys?.('k', 'international')).toEqual({ CODEBUDDY_API_KEY: 'k', CODEBUDDY_INTERNET_ENVIRONMENT: 'public' })
     // Its own sign-in is CodeBuddy's, not WorkBuddy's: it is never taken for a sign-in to this agent.
     expect(workbuddy.signedIn).toBeTypeOf('function')
   })

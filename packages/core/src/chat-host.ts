@@ -396,9 +396,11 @@ export class ChatHost {
     return [...this.lives.values()].filter((live) => live.lastActive < before && this.isIdle(live)).map((live) => live.conversationId)
   }
 
-  // Conversations whose agent sits idle, the one idle longest first.
+  // Conversations whose agent sits idle with nothing asked of the user, even where it says it is
+  // idle, the one idle longest first.
   idleOldestFirst(): string[] {
-    return [...this.lives.values()].filter((live) => this.isIdle(live)).sort((a, b) => a.lastActive - b.lastActive).map((live) => live.conversationId)
+    return [...this.lives.values()].filter((live) => this.isIdle(live) && openRequests(live.driver).length === 0)
+      .sort((a, b) => a.lastActive - b.lastActive).map((live) => live.conversationId)
   }
 
   private isIdle(live: Live): boolean {
@@ -837,7 +839,7 @@ export class ChatHost {
 
   private running(conversationId: string): Live {
     const live = this.liveOf(conversationId)
-    if (!live?.attached) throw new Rejection('chat-not-running', 'no chat-mode agent is running here')
+    if (!live?.attached) throw new Rejection('chat-not-running', 'no agent is running here; conversations.continue (tasks.resumeChat for a task) starts it')
     return live
   }
 

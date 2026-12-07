@@ -18,7 +18,7 @@ WorkBuddy 桌面应用的安装包里带着一份 CodeBuddy 命令行（`@genie/
 - 在 设置 → 账号 里添加账号：选 **国内版（workbuddy.cn）** 或 **国际版（workbuddy.ai）**，然后在浏览器里登录 WorkBuddy 账号（见下面「在浏览器里登录」）。不需要 API Key，对话用的是这个账号自己的积分、倍率和额度。
 - WorkBuddy 没有「本机账号」：Antumi 不读取桌面应用的登录。还没有添加账号时，WorkBuddy 显示为未登录，对话也不会启动（不会落到这台电脑上 CodeBuddy 的登录上）；第一个能用的账号自动成为当前账号。
 - API Key 仍然可以用：在账号菜单里「更换 API Key」。它走的是 CodeBuddy 的 Key 通道，不走 WorkBuddy 账号的额度。
-- 站点用环境变量 `CODEBUDDY_INTERNET_ENVIRONMENT` 选：国内版 `internal`，国际版留空。
+- 站点用环境变量 `CODEBUDDY_INTERNET_ENVIRONMENT` 选：国内版 `internal`，国际版 `public`。
 
 ## 在浏览器里登录，令牌自动续期
 

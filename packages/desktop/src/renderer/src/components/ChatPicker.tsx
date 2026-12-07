@@ -1,12 +1,74 @@
 import { t } from '../i18n'
 import type { ChatModel } from '@antumi/protocol'
-import { useCallback, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useRef, useState, type ReactNode } from 'react'
 import { ContextMenu, type MenuPoint } from './ContextMenu'
 import { CheckIcon, ChevronDownIcon } from './icons'
 
-// `icon`: a mark before the label, in the menu and on the button, as an agent's.
-export type PickerOption = { value: string; label: string; description?: string | null; suffix?: string; disabled?: boolean; icon?: ReactNode }
+// `icon`: a mark before the label, in the menu and on the button, as an agent's. `section`: the
+// heading it is listed under, as an agent's group; options of one section come together.
+export type PickerOption = { value: string; label: string; description?: string | null; suffix?: string; disabled?: boolean; icon?: ReactNode; section?: string }
 export type PickerSize = 'large' | 'field'
+
+type SearchablePickerOption = Pick<PickerOption, 'value' | 'label' | 'description' | 'suffix'>
+
+// Multi-term match across label, raw id, description and metadata (e.g. "gpt mini" or "deepseek/v3").
+export function matchesPickerSearch(option: SearchablePickerOption, query: string): boolean {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return true
+  const haystack = [option.label, option.value, option.description, option.suffix].filter(Boolean).join(' ').toLowerCase()
+  return tokens.every((token) => haystack.includes(token))
+}
+
+// Filter and rank matches so exact name/ID matches surface above wrapper entries such as
+// "自动（GPT-5 Mini）", keeping list order and Enter selection aligned while preserving original order per tier.
+export function filterPickerOptions<T extends SearchablePickerOption>(options: readonly T[], query: string): T[] {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return [...options]
+  const needle = tokens.join(' ')
+  const first = tokens[0] ?? ''
+  const matched: Array<{ option: T; rank: number }> = []
+  for (const option of options) {
+    const label = option.label.trim().toLowerCase().replace(/\s+/g, ' ')
+    const value = option.value.trim().toLowerCase()
+    const shortId = value.includes('/') ? value.slice(value.lastIndexOf('/') + 1) : value
+    const haystack = [label, value, option.description?.toLowerCase(), option.suffix?.toLowerCase()].filter(Boolean).join(' ')
+    if (!tokens.every((token) => haystack.includes(token))) continue
+    const primary = `${label} ${value}`
+    const explicit = value !== ''
+    const primaryMatchesAll = tokens.every((token) => primary.includes(token))
+    const rank = label === needle || (explicit && (value === needle || shortId === needle))
+      ? 0
+      : primaryMatchesAll && (
+        label.startsWith(needle)
+        || label.startsWith(first)
+        || (explicit && (value.startsWith(needle) || value.startsWith(first) || shortId.startsWith(needle) || shortId.startsWith(first)))
+      )
+        ? 1
+        : primaryMatchesAll
+          ? (explicit ? 2 : 3)
+          : 4
+    matched.push({ option, rank })
+  }
+  return matched.sort((a, b) => a.rank - b.rank).map((entry) => entry.option)
+}
+
+export function shouldSubmitPickerSearch(event: { key: string; isComposing?: boolean; keyCode?: number }): boolean {
+  return event.key === 'Enter' && !event.isComposing && event.keyCode !== 229
+}
+
+// Matches of a list under section headings stay under them, the sections in the list's order and
+// the ranking kept within each: ranked across sections, a heading would come up more than once.
+export function keepPickerSections<T extends Pick<PickerOption, 'section'>>(matches: readonly T[], options: readonly T[]): T[] {
+  if (!options.some((option) => option.section)) return [...matches]
+  const order = [...new Set(options.map((option) => option.section))]
+  return [...matches].sort((a, b) => order.indexOf(a.section) - order.indexOf(b.section))
+}
+
+// Enter in an empty search box must not blindly switch away from the current selection.
+export function firstMatchingOption<T extends Pick<PickerOption, 'disabled'>>(options: readonly T[], query: string): T | undefined {
+  if (!query.trim()) return undefined
+  return options.find((option) => !option.disabled)
+}
 
 // What a model takes and what it costs, where its agent tells: "1M · 0.12x".
 export function modelMeta(model: Pick<ChatModel, 'contextWindow' | 'costRate'>): string | undefined {
@@ -40,10 +102,15 @@ function PickerShell({ id, label, spoken, tone, disabled, title, align, placemen
 }) {
   const button = useRef<HTMLButtonElement>(null)
   const [at, setAt] = useState<MenuPoint | null>(null)
-  const close = useCallback(() => {
+  const dismiss = useCallback(() => {
     setAt(null)
     onClose?.()
   }, [onClose])
+  // Selecting an item unmounts the focused menu; return focus to the trigger so keyboard flow stays intact.
+  const closeAfterSelect = useCallback(() => {
+    dismiss()
+    button.current?.focus()
+  }, [dismiss])
   const open = () => {
     const box = button.current?.getBoundingClientRect()
     if (box) setAt({ x: align === 'end' ? box.right : box.left, y: placement === 'above' ? box.top : box.bottom + 4 })
@@ -63,13 +130,13 @@ function PickerShell({ id, label, spoken, tone, disabled, title, align, placemen
         aria-label={spoken}
         title={title}
         disabled={disabled}
-        onClick={() => (at ? close() : open())}
+        onClick={() => (at ? dismiss() : open())}
       >
         {iconOnly ? value : <><span className="chat-picker-value">{value}</span><ChevronDownIcon /></>}
       </button>
       {at && (
-        <ContextMenu at={at} align={align} above={placement === 'above'} trigger={button.current} width={size === 'field' ? button.current?.getBoundingClientRect().width : undefined} label={label} onClose={close}>
-          {children(close)}
+        <ContextMenu at={at} align={align} above={placement === 'above'} trigger={button.current} width={size === 'field' ? button.current?.getBoundingClientRect().width : undefined} label={label} onClose={dismiss}>
+          {children(closeAfterSelect)}
         </ContextMenu>
       )}
     </>
@@ -127,8 +194,8 @@ export function ChatPicker({ id, label, value, placeholder, options, onChange, d
     <PickerShell id={id} label={label} spoken={`${label}：${current}`} tone={tone} disabled={disabled} title={title} align={align} placement={placement} size={size} iconOnly={iconOnly} value={shown}>
       {(close) => (
         <>
-          <div className="chat-picker-heading">{label}</div>
-          <PickerChoices options={options} value={value} search={search} onSelect={(next) => {
+          {!search && <div className="chat-picker-heading">{label}</div>}
+          <PickerChoices heading={label} options={options} value={value} search={search} onSelect={(next) => {
             close()
             if (next !== value) onChange(next)
           }} />
@@ -139,33 +206,82 @@ export function ChatPicker({ id, label, value, placeholder, options, onChange, d
   )
 }
 
-function PickerChoices({ options, value, search, onSelect }: {
+function usePickerSearch() {
+  const [query, setQuery] = useState('')
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const onQuery = (next: string) => {
+    setQuery(next)
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
+  }
+  return { query, scrollRef, onQuery }
+}
+
+function PickerSearchHeader({ heading, label, query, onQuery, onEnter }: {
+  heading: string
+  label: string
+  query: string
+  onQuery: (next: string) => void
+  onEnter: () => void
+}) {
+  const composing = useRef(false)
+  return (
+    <div className="chat-picker-header">
+      <div className="chat-picker-heading">{heading}</div>
+      <input
+        className="input menu-search"
+        data-menu-search=""
+        aria-label={label}
+        placeholder={label}
+        value={query}
+        onChange={(event) => onQuery(event.target.value)}
+        onCompositionStart={() => { composing.current = true }}
+        onCompositionEnd={() => { composing.current = false }}
+        onKeyDown={(event) => {
+          if (!shouldSubmitPickerSearch({
+            key: event.key,
+            isComposing: composing.current || event.nativeEvent.isComposing,
+            keyCode: event.nativeEvent.keyCode
+          })) return
+          event.preventDefault()
+          onEnter()
+        }}
+      />
+    </div>
+  )
+}
+
+export function PickerChoices({ heading, options, value, search, onSelect }: {
+  heading: string
   options: readonly PickerOption[]
   value: string | null
   search?: { label: string; empty: string }
   onSelect: (value: string) => void
 }) {
-  const [query, setQuery] = useState('')
-  const needle = query.trim().toLowerCase()
-  const shown = search && needle ? options.filter((option) => option.label.toLowerCase().includes(needle)) : options
-  return <>
-    {search && <input
-      className="input menu-search"
-      data-menu-search
-      aria-label={search.label}
-      placeholder={search.label}
-      value={query}
-      onChange={(event) => setQuery(event.target.value)}
-      onKeyDown={(event) => {
-        if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
-        event.preventDefault()
-        const first = shown.find((option) => !option.disabled)
-        if (first) onSelect(first.value)
-      }}
-    />}
-    {shown.map((option) => <PickerItem key={option.value} option={option} checked={option.value === value} onSelect={() => onSelect(option.value)} />)}
-    {search && shown.length === 0 && <p className="menu-note">{search.empty}</p>}
-  </>
+  const { query, scrollRef, onQuery } = usePickerSearch()
+  const items = (shown: readonly PickerOption[]) => shown.map((option, index) => <Fragment key={option.value}>
+    {option.section && option.section !== shown[index - 1]?.section && <div className="chat-picker-heading chat-picker-section" role="presentation">{option.section}</div>}
+    <PickerItem option={option} checked={option.value === value} onSelect={() => onSelect(option.value)} />
+  </Fragment>)
+  if (!search) return <>{items(options)}</>
+  const shown = keepPickerSections(filterPickerOptions(options, query), options)
+  return (
+    <>
+      <PickerSearchHeader
+        heading={heading}
+        label={search.label}
+        query={query}
+        onQuery={onQuery}
+        onEnter={() => {
+          const first = firstMatchingOption(shown, query)
+          if (first) onSelect(first.value)
+        }}
+      />
+      <div ref={scrollRef} className="chat-picker-scroll" data-menu-scroll="">
+        {items(shown)}
+        {shown.length === 0 && <p className="menu-note">{search.empty}</p>}
+      </div>
+    </>
+  )
 }
 
 export type ModelOption = PickerOption & { efforts: readonly PickerOption[] }
@@ -179,11 +295,26 @@ export function ChatModelMenu({ models, model, effort, switching, efforts, onPic
   onPickModel: (option: ModelOption) => void
   onEffort: (effort: string) => void
 }) {
+  const { query, scrollRef, onQuery } = usePickerSearch()
+  const searchable = models.length > 1
+  const shown = searchable ? filterPickerOptions(models, query) : models
   return (
     <>
-      <div className="chat-picker-scroll" data-menu-scroll="">
-        <div className="chat-picker-heading">{t('AgentModelPicker.model')}</div>
-        {models.map((option) => (
+      {searchable && (
+        <PickerSearchHeader
+          heading={t('AgentModelPicker.model')}
+          label={t('ChatPicker.searchModels')}
+          query={query}
+          onQuery={onQuery}
+          onEnter={() => {
+            const first = firstMatchingOption(shown, query)
+            if (first) onPickModel(first)
+          }}
+        />
+      )}
+      <div ref={scrollRef} className="chat-picker-scroll" data-menu-scroll="">
+        {!searchable && <div className="chat-picker-heading">{t('AgentModelPicker.model')}</div>}
+        {shown.map((option) => (
           <PickerItem
             key={option.value}
             option={option}
@@ -191,11 +322,12 @@ export function ChatModelMenu({ models, model, effort, switching, efforts, onPic
             onSelect={() => onPickModel(option)}
           />
         ))}
+        {searchable && shown.length === 0 && <p className="menu-note">{t('ChatPicker.noMatchingModels')}</p>}
       </div>
       {efforts.length > 0 && (
         <div className="chat-picker-efforts">
           <div className="chat-picker-heading">{t('ChatPicker.reasoningEffort_373')}</div>
-          <div className="chat-picker-chips">
+          <div className="chat-picker-chips" data-menu-group="">
             {efforts.map((each) => (
               <button
                 key={each.value}

@@ -1,11 +1,12 @@
 import { useTeamCalls } from '../team-calls'
+import { useTaskCalls } from '../task-calls'
 import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { ChatItem, Conversation, DelegationTarget } from '@antumi/protocol'
 import { showAgentCalls, useAgentCalls } from '../agent-calls'
 import { useOccludesBrowser } from '../browser-occlusion'
 import { useDisclosure } from '../chat-disclosure'
 import { DECLINED, useCore, withProjectTrust } from '../core-store'
-import { agentResultCallIds, deliveredResults } from '../delegation-delivery'
+import { agentQuestionCallIds, agentResultCallIds, deliveredQuestions, deliveredResults } from '../delegation-delivery'
 import { usePreferences } from '../preferences'
 import { t } from '../i18n'
 import { agentLabel } from '../labels'
@@ -20,6 +21,7 @@ import { AgentModelPicker } from './AgentModelPicker'
 import { useProviderCatalog, type ModelChoice } from '../agent-models'
 import { useConversationPane } from './conversation-pane'
 import { AgentIcon, ChevronRightIcon, CloseIcon, SquadIcon } from './icons'
+import { withGroupSections } from '../agent-groups'
 import './agent-calls.css'
 
 // initial: what a call delegated before asked, to start the dialog from (`agent:<kind>` for an agent
@@ -32,6 +34,7 @@ export function DelegationDialog({ conversation, onClose, onHistory, initial }: 
   const [providerPick, setProviderPick] = useState<string | null | undefined>()
   const [modelChoice, setModelChoice] = useState<ModelChoice>({})
   const profiles = useCore((state) => state.agentProfiles)
+  const groups = useCore((state) => state.agentGroups)
   const [targets, setTargets] = useState<DelegationTarget[]>([])
   const disabledAgents = usePreferences((state) => state.disabledAgents)
   const display = usePreferences((state) => state.usageDisplay)
@@ -67,6 +70,11 @@ export function DelegationDialog({ conversation, onClose, onHistory, initial }: 
   const valueOf = (item: DelegationTarget) => item.profileId ?? `agent:${item.agent}`
   const selected = offered.find((item) => valueOf(item) === profileId && (!item.profileId || item.quota.state !== 'exhausted'))
   const direct = selected?.profileId === null ? selected : null
+  // Saved agents under their groups' names, then agents called as they are under theirs.
+  const listed: (DelegationTarget & { section?: string })[] = [
+    ...withGroupSections(offered.filter((item) => item.profileId), (item) => item.profileId ? profiles[item.profileId]?.groupId : null, groups, t('AgentGroups.ungrouped')),
+    ...offered.filter((item) => !item.profileId).map((item) => groups.length > 0 ? { ...item, section: t('AgentProfiles.engine') } : item)
+  ]
   const modelProvider = direct ? providerPick !== undefined ? providerPick : direct.modelProvider ?? null : selected?.profileId ? profiles[selected.profileId]?.modelProvider ?? null : null
   const catalog = useProviderCatalog(selected?.agent ?? null, modelProvider)
   const edits = direct ? develop || !direct.readOnly : selected?.capability === 'develop'
@@ -96,8 +104,8 @@ export function DelegationDialog({ conversation, onClose, onHistory, initial }: 
     <form className="modal-body" onSubmit={(event) => { event.preventDefault(); void dispatch() }}>
       <header className="modal-header"><h2 id={titleId}>{t('AgentProfiles.delegate')}</h2><button type="button" className="icon-button modal-close" aria-label={t('BackdropPicker.close')} disabled={busy} onClick={onClose}><CloseIcon /></button></header>
       <p className="delegation-hint muted">{t('AgentProfiles.dispatchHint')}</p>
-      <div className="delegation-field"><span>{t('AgentProfiles.role')}</span><ChatPicker label={t('AgentProfiles.role')} value={profileId} placeholder={t('AgentProfiles.chooseRole')} size="field" placement="below" disabled={busy || loading} options={offered.map((item) => ({ value: valueOf(item), label: item.name, disabled: Boolean(item.profileId && item.quota.state === 'exhausted'), icon: <AgentIcon agent={item.agent} />,
-        description: [item.profileId ? item.description || agentLabel(item.agent) : t('AgentProfiles.engine'), item === direct && modelProvider ? t('ProviderPicker.provider') : delegationQuotaText(item.quota, display, now)].filter(Boolean).join(' · ') }))}
+      <div className="delegation-field"><span>{t('AgentProfiles.role')}</span><ChatPicker label={t('AgentProfiles.role')} value={profileId} placeholder={t('AgentProfiles.chooseRole')} size="field" placement="below" disabled={busy || loading} options={listed.map((item) => ({ value: valueOf(item), label: item.name, disabled: Boolean(item.profileId && item.quota.state === 'exhausted'), icon: <AgentIcon agent={item.agent} />, section: item.section,
+        description: [item.profileId ? item.description || agentLabel(item.agent) : t('AgentProfiles.engine'), direct && valueOf(item) === valueOf(direct) && modelProvider ? t('ProviderPicker.provider') : delegationQuotaText(item.quota, display, now)].filter(Boolean).join(' · ') }))}
         onChange={(value) => { setProfileId(value); setProviderPick(undefined); setModelChoice({}); requestRef.current = crypto.randomUUID() }} /></div>
       {selected && rpc?.features.includes('provider-selection-v2') && <div className="delegation-field">
         <ProviderPicker agent={selected.agent} value={modelProvider} disabled={busy || Boolean(selected.profileId)} size="field" placement="below" onChange={(value) => { setProviderPick(value); setModelChoice({}); requestRef.current = crypto.randomUUID() }} />
@@ -126,13 +134,15 @@ export function AgentDelegationResult({ conversationId, item }: { conversationId
   const [open, setOpen] = useDisclosure(`delivery:${item.id}`)
   const calls = useAgentCalls(conversationId).calls
   const teams = useTeamCalls(conversationId).calls
+  const tasks = useTaskCalls(conversationId).calls
   const delivered = deliveredResults(item.text)
   const results = agentResultCallIds(item).flatMap((id) => {
     const given = delivered.find((each) => each.callId === id)
     const call = calls?.find((each) => each.id === id)
     const team = teams?.find((each) => each.id === id)
-    const name = given?.name ?? call?.profile.name ?? team?.squad.name
-    return name ? [{ id, name, agent: call?.profile.agent ?? null, state: given?.state ?? call?.state ?? '', result: given?.result ?? null, error: given?.error ?? null }] : []
+    const task = tasks?.find((each) => each.id === id)
+    const name = given?.name ?? call?.profile.name ?? team?.squad.name ?? task?.name
+    return name ? [{ id, name, agent: call?.profile.agent ?? task?.agent ?? null, state: given?.state ?? call?.state ?? task?.state ?? '', result: given?.result ?? null, error: given?.error ?? null }] : []
   })
   const show = (callId: string | null) => { pane?.focus(); showAgentCalls(surface.inspector, callId) }
   if (!results.length) {
@@ -158,6 +168,44 @@ export function AgentDelegationResult({ conversationId, item }: { conversationId
       {each.result
         ? <ChatCopyRegion text={each.result}><div className="chat-subagent-result"><ChatMarkdown text={each.result} /></div></ChatCopyRegion>
         : <div className="chat-subagent-text">{each.error ?? t('AgentProfiles.noResult')}</div>}
+    </section>)}</div>}
+  </div>
+}
+
+// Members' questions handed to the main conversation: one row naming who asks, opening on what
+// they asked. Each opens its call in the inspector, where the user may answer in the caller's place.
+export function AgentDelegationQuestion({ conversationId, item }: { conversationId: string; item: Extract<ChatItem, { kind: 'user' }> }) {
+  const surface = useChatSurface()
+  const pane = useConversationPane()
+  const [open, setOpen] = useDisclosure(`delivery:${item.id}`)
+  const calls = useAgentCalls(conversationId).calls
+  const tasks = useTaskCalls(conversationId).calls
+  const given = deliveredQuestions(item.text)
+  const asked = agentQuestionCallIds(item).flatMap((id) => {
+    const question = given.find((each) => each.callId === id)
+    const call = calls?.find((each) => each.id === id)
+    const task = tasks?.find((each) => each.id === id)
+    const name = question?.name ?? call?.profile.name ?? task?.name
+    return name ? [{ id, name, agent: call?.profile.agent ?? task?.agent ?? null, question: question?.question ?? null }] : []
+  })
+  const show = (callId: string | null) => { pane?.focus(); showAgentCalls(surface.inspector, callId) }
+  return <div className="chat-tool-line delegation-delivery" data-open={open || undefined}>
+    <button type="button" className="chat-tool-row" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <span className="chat-tool-icon" aria-hidden="true"><SquadIcon /></span>
+      <span className="chat-tool-name">{asked.length > 1 ? t('AgentCallQuestions.receivedMany', { count: asked.length }) : t('AgentCallQuestions.received')}</span>
+      <span className="chat-tool-summary">{asked.map((each, index) => <Fragment key={each.id}>
+        {index > 0 && ' · '}
+        <span className="delegation-delivery-agent"><AgentIcon agent={each.agent} />{each.name}</span>
+      </Fragment>)}</span>
+      <span className="chat-tool-chevron" aria-hidden="true"><ChevronRightIcon /></span>
+    </button>
+    {open && <div className="delegation-delivery-body">{asked.map((each) => <section key={each.id} className="delegation-delivery-result">
+      <header>
+        <AgentIcon agent={each.agent} />
+        <strong>{each.name}</strong>
+        <button type="button" className="link-button" onClick={() => show(each.id)}>{t('AgentProfiles.details')}</button>
+      </header>
+      <div className="chat-subagent-text">{each.question ?? ''}</div>
     </section>)}</div>}
   </div>
 }

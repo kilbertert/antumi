@@ -38,6 +38,9 @@ import {
   type Bookmark,
   type BookmarkFields,
   type BookmarkImport,
+  type CodingRule,
+  type CodingRulesPreview,
+  type ConversationRuleSnapshots,
   type SavedChatCommand,
   type SkillRepo,
   type McpServer,
@@ -51,6 +54,7 @@ import {
   type Discussion,
   type DiscussionFormat,
   type DiscussionPreset,
+  type AgentGroup,
   type Squad,
   type SquadRun,
   type SquadPlanRef,
@@ -144,6 +148,8 @@ export type CoreState = {
   conversationDraftCarry: DraftCarry | null
   // Group chats as core keeps them; empty on a core without them.
   agentProfiles: Record<string, AgentProfile>
+  // The groups the Agents page files saved agents under, by name; empty on a core without them.
+  agentGroups: AgentGroup[]
   // What each saved agent remembers, as core last listed it: asked for by whatever shows it (see
   // watchAgentMemories), so an agent nothing has shown yet has no entry here.
   agentMemories: Record<string, AgentMemoryList>
@@ -292,6 +298,10 @@ export type CoreState = {
   browserHistoryVersion: number
   // The user's own chat commands, oldest first; empty from a core that keeps none.
   chatCommands: SavedChatCommand[]
+  // Unified cross-agent coding rules, ordered by sortOrder; loaded lazily when enabled or opened in Settings.
+  codingRules: CodingRule[]
+  // Frozen stage rule snapshots & read-only native files per conversation, asked lazily when coding rules are on.
+  conversationRuleSnapshots: Record<string, ConversationRuleSnapshots>
   // The skills repositories core installed; empty from a core without a library.
   skillRepos: SkillRepo[]
   // The user's MCP servers (Settings → MCP), on a core that keeps them.
@@ -320,6 +330,7 @@ export const useCore = create<CoreState>()(() => ({
   conversationDraftIssue: null,
   conversationDraftFrom: null,
   agentProfiles: {},
+  agentGroups: [],
   agentMemories: {},
   agentMemoryProblems: {},
   agentProfilesTab: 'profiles',
@@ -411,6 +422,8 @@ export const useCore = create<CoreState>()(() => ({
   bookmarks: [],
   browserHistoryVersion: 0,
   chatCommands: [],
+  codingRules: [],
+  conversationRuleSnapshots: {},
   skillRepos: [],
   mcpServers: [],
   modelProviders: [],
@@ -544,6 +557,18 @@ export function showConversationChanges(): void {
 // One of the conversation's plans by item key, or null for its newest.
 export function showConversationPlan(key: string | null): void {
   useCore.setState({ conversationInspectorOpen: true, conversationInspectorTab: 'plan', conversationPlan: key })
+}
+
+export function showConversationRules(): void {
+  useCore.setState({ conversationInspectorOpen: true, conversationInspectorTab: 'rules' })
+}
+
+export function showTaskRules(): void {
+  useCore.setState({ inspectorOpen: true, taskInspectorTab: 'rules' })
+}
+
+export function openCodingRulesSettings(): void {
+  setSettingsOpen(true, 'coding-rules')
 }
 
 export function showSourceUpdates(target: SourceUpdateTarget): void {
@@ -758,6 +783,39 @@ export function deleteChatCommand(id: string): void {
   void perform((rpc) => rpc.call('chatCommands.delete', { id }))
 }
 
+export function saveCodingRule(params: RpcParams<'codingRules.save'>): Promise<CodingRule | null> {
+  return perform((rpc) => rpc.call('codingRules.save', params))
+}
+
+export async function deleteCodingRule(id: string): Promise<boolean> {
+  const result = await perform((rpc) => rpc.call('codingRules.delete', { id }))
+  return Boolean(result)
+}
+
+export function reorderCodingRules(ids: string[]): Promise<CodingRule[] | null> {
+  return perform((rpc) => rpc.call('codingRules.reorder', { ids }))
+}
+
+export async function previewCodingRules(params: RpcParams<'codingRules.preview'>): Promise<CodingRulesPreview | null> {
+  const { rpc } = useCore.getState()
+  if (!rpc || !rpc.features.includes('coding-rules')) return null
+  try {
+    return await rpc.call('codingRules.preview', params)
+  } catch {
+    return null
+  }
+}
+
+export function readNativeCodingRuleFile(
+  path: string,
+  projectPaths?: readonly string[]
+): Promise<RpcResult<'codingRules.readNativeFile'> | null> {
+  return perform((rpc) => rpc.call('codingRules.readNativeFile', {
+    path,
+    ...(projectPaths && projectPaths.length > 0 ? { projectPaths: [...projectPaths] } : {})
+  }))
+}
+
 export function setTerminalMaximized(maximized: boolean): void {
   useCore.setState({ terminalMaximized: maximized, ...(maximized ? { gitMaximized: false, browserMaximized: false, portsMaximized: false, filesMaximized: false } : {}) })
 }
@@ -934,14 +992,19 @@ export function focusPaneInput(index: 0 | 1): void {
   requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-split-pane="${index + 1}"] .chat-dock-composer .chat-input`)?.focus())
 }
 
-// Opening a routine's conversation looks at its run history, including repeated runs in one chat.
+// Opening a routine's conversation looks at its run history, including repeated runs in one chat;
+// core keeps that, so every window and the dock count agree. Runs sent into an agent's home
+// conversation are looked at there too. Harmless on any other conversation.
 export function markRoutineRunSeen(conversationId: string): void {
-  const { conversations, rpc } = useCore.getState()
-  if (!conversations[conversationId]?.routineId || !rpc?.features.includes('routines')) return
+  const { conversations, routines, rpc } = useCore.getState()
+  if (!rpc?.features.includes('routines')) return
+  const own = Boolean(conversations[conversationId]?.routineId)
+  const homed = routines.flatMap(({ lastRun }) => (lastRun && lastRun.conversationId === conversationId && !lastRun.seenAt && lastRun.finishedAt != null ? [lastRun.id] : []))
+  if (!own && homed.length === 0) return
   if (rpc.features.includes('routine-conversation-mode')) {
     void rpc.call('routines.markConversationSeen', { id: conversationId }).catch(() => {})
   } else {
-    void rpc.call('routines.markSeen', { runId: conversationId }).catch(() => {})
+    for (const runId of own ? [conversationId] : homed) void rpc.call('routines.markSeen', { runId }).catch(() => {})
   }
 }
 
@@ -1113,6 +1176,11 @@ export function useDiscussionsSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('discussions') ?? false)
 }
 
+// Whether core files saved agents under groups (agentGroups.*).
+export function useAgentGroupsSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('agent-groups') ?? false)
+}
+
 // Whether core saves and lists reusable group chat configs (discussionPresets.*).
 export function useDiscussionPresetsSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('discussion-presets') ?? false)
@@ -1141,6 +1209,10 @@ export function useDiscussionModelProvidersSupported(): boolean {
 }
 
 // Whether each member's permission mode is picked with it (DiscussionMemberFields.permissionMode).
+export function useDiscussionProfilesSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('discussion-profiles') ?? false)
+}
+
 export function useDiscussionMemberModesSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('discussion-member-modes') ?? false)
 }
@@ -1287,7 +1359,7 @@ export async function openChatWhileStarting(taskId: string, start: () => Promise
   }
 }
 
-export type NewTaskDraft = { title: string; repos: readonly string[]; agent: AgentKind | null; squadId?: string | null; sourceDraft?: { conversationId: string; source: TaskSource; draft: SourceTaskDraft } }
+export type NewTaskDraft = { title: string; repos: readonly string[]; agent: AgentKind | null; squadId?: string | null; profileId?: string | null; sourceDraft?: { conversationId: string; source: TaskSource; draft: SourceTaskDraft } }
 
 export function setNewTaskOpen(open: boolean, draft: NewTaskDraft | null = null): void {
   useCore.setState({ newTaskOpen: open, newTaskDraft: open ? draft : null })
@@ -1671,6 +1743,29 @@ export function useProfileDelegationModeSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('agent-profile-delegation-mode') ?? false)
 }
 
+export function useAgentPermissionsSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('agent-permissions') ?? false)
+}
+
+// A core that lets a saved agent only coordinate (AgentProfileFields.coordinator).
+// A core that holds an agent that only reads to reading by its instructions, not by a mode.
+export function readsByInstruction(features: readonly string[] | undefined): boolean {
+  return features?.includes('read-only-by-instruction') ?? false
+}
+export function useReadsByInstruction(): boolean {
+  return useCore((s) => readsByInstruction(s.rpc?.features))
+}
+
+export function useAgentCoordinatorSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('agent-coordinator') ?? false)
+}
+
+// A core that keeps the face the user rerolled for an agent (AgentProfileFields.avatar); an older
+// one drops the field on save.
+export function useAgentAvatarSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('agent-avatar') ?? false)
+}
+
 // A core that keeps a memory for each saved agent (agentMemories.*).
 export function useAgentMemorySupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('agent-memory') ?? false)
@@ -1875,6 +1970,77 @@ export function useChatCommandsSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('chat-commands') ?? false)
 }
 
+export function useCodingRulesSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('coding-rules') ?? false)
+}
+
+export function useCodingRulesEnabled(): boolean {
+  const supported = useCodingRulesSupported()
+  return useCore((s) => supported && (s.chatSettings?.codingRulesEnabled ?? false))
+}
+
+// Track lazy listings per connection with monotonic sequence numbers so older responses are dropped.
+const codingRulesLoaded = new WeakSet<RpcConnection>()
+const codingRulesVersion = new WeakMap<RpcConnection, number>()
+const ruleSnapshotListings = new WeakMap<RpcConnection, Map<string, number>>()
+
+export async function loadCodingRules(rpc: RpcConnection): Promise<void> {
+  if (!rpc.features.includes('coding-rules')) return
+  codingRulesLoaded.add(rpc)
+  const version = codingRulesVersion.get(rpc) ?? 0
+  try {
+    const rules = await rpc.call('codingRules.list', {})
+    if (useCore.getState().rpc !== rpc) {
+      codingRulesLoaded.delete(rpc)
+      return
+    }
+    if ((codingRulesVersion.get(rpc) ?? 0) === version) {
+      useCore.setState({ codingRules: rules })
+    }
+  } catch {
+    codingRulesLoaded.delete(rpc)
+  }
+}
+
+export function watchCodingRules(): void {
+  const { rpc } = useCore.getState()
+  if (!rpc || !rpc.features.includes('coding-rules')) return
+  if (!codingRulesLoaded.has(rpc)) void loadCodingRules(rpc)
+}
+
+export async function loadConversationRuleSnapshots(rpc: RpcConnection, conversationId: string): Promise<void> {
+  if (!rpc.features.includes('coding-rules')) return
+  const asked = ruleSnapshotListings.get(rpc) ?? new Map<string, number>()
+  ruleSnapshotListings.set(rpc, asked)
+  const asking = (asked.get(conversationId) ?? 0) + 1
+  asked.set(conversationId, asking)
+  try {
+    const snapshots = await rpc.call('codingRules.conversationSnapshots', { id: conversationId })
+    if (useCore.getState().rpc === rpc && asked.get(conversationId) === asking) {
+      useCore.setState((s) => ({ conversationRuleSnapshots: { ...s.conversationRuleSnapshots, [conversationId]: snapshots } }))
+    }
+  } catch {
+    if (asked.get(conversationId) === asking) asked.delete(conversationId)
+  }
+}
+
+export function refreshConversationRuleSnapshots(conversationId: string): void {
+  const { rpc } = useCore.getState()
+  if (rpc && rpc.features.includes('coding-rules')) void loadConversationRuleSnapshots(rpc, conversationId)
+}
+
+// Zero-overhead when unified coding rules are disabled: returns null and issues no RPCs.
+export function useConversationRuleSnapshots(conversationId: string | null): ConversationRuleSnapshots | null {
+  const enabled = useCodingRulesEnabled()
+  const rpc = useCore((s) => s.rpc)
+  const snapshots = useCore((s) => (enabled && conversationId ? s.conversationRuleSnapshots[conversationId] ?? null : null))
+  useEffect(() => {
+    if (!enabled || !rpc || !conversationId || !rpc.features.includes('coding-rules')) return
+    if (!ruleSnapshotListings.get(rpc)?.has(conversationId)) void loadConversationRuleSnapshots(rpc, conversationId)
+  }, [enabled, rpc, conversationId])
+  return snapshots
+}
+
 // Whether core starts tasks and conversations later on their own (schedules.*).
 export function useSchedulesSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('schedules') ?? false)
@@ -2011,9 +2177,24 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
         const squadChanges = new Map<string, Squad | null>()
         const profileChanges = new Map<string, AgentProfile | null>()
         let changedPresets: DiscussionPreset[] | null = null
+        let changedGroups: AgentGroup[] | null = null
+        let changedCodingRules: CodingRule[] | null = null
+        if (full && rpc.features.includes('agent-groups')) rpc.on('agentGroups.changed', ({ groups }) => {
+          if (!initialized) changedGroups = groups
+          useCore.setState({ agentGroups: groups })
+        })
         if (full) rpc.on('agentProfiles.changed', ({ profile }) => {
           if (!initialized) profileChanges.set(profile.id, profile)
           useCore.setState((state) => ({ agentProfiles: { ...state.agentProfiles, [profile.id]: profile } }))
+        })
+        if (full && rpc.features.includes('agent-profile-deletion')) rpc.on('agentProfiles.deleted', ({ id }) => {
+          if (!initialized) profileChanges.set(id, null)
+          memoryListings.get(rpc)?.delete(id)
+          useCore.setState((state) => ({
+            agentProfiles: without(state.agentProfiles, id),
+            agentMemories: without(state.agentMemories, id),
+            agentMemoryProblems: without(state.agentMemoryProblems, id)
+          }))
         })
         // Only that it changed: listed again where something has shown that agent's memory.
         if (full) rpc.on('agentMemories.changed', ({ profileId }) => {
@@ -2064,7 +2245,9 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
           if (!initialized) conversationChanges.set(id, null)
           useCore.setState((s) => {
             const { [id]: _removed, ...conversations } = s.conversations
-            return { conversations, selectedConversationId: s.selectedConversationId === id ? other : s.selectedConversationId }
+            const { [id]: _removedSnapshots, ...conversationRuleSnapshots } = s.conversationRuleSnapshots
+            ruleSnapshotListings.get(rpc)?.delete(id)
+            return { conversations, conversationRuleSnapshots, selectedConversationId: s.selectedConversationId === id ? other : s.selectedConversationId }
           })
         })
         if (full && rpc.features.includes('quota-alerts')) rpc.on('quota.alert', receiveQuotaAlert)
@@ -2112,6 +2295,20 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
         if (full) rpc.on('bookmarks.changed', ({ bookmarks }) => useCore.setState({ bookmarks }))
         if (full) rpc.on('browserHistory.changed', () => useCore.setState((s) => ({ browserHistoryVersion: s.browserHistoryVersion + 1 })))
         if (full) rpc.on('chatCommands.changed', ({ commands }) => useCore.setState({ chatCommands: commands }))
+        if (full && rpc.features.includes('coding-rules')) {
+          rpc.on('codingRules.changed', ({ rules }) => {
+            if (!initialized) changedCodingRules = rules
+            codingRulesVersion.set(rpc, (codingRulesVersion.get(rpc) ?? 0) + 1)
+            codingRulesLoaded.add(rpc)
+            useCore.setState({ codingRules: rules })
+            // Refresh stale flags for any conversation whose rule snapshots are currently watched.
+            const watched = ruleSnapshotListings.get(rpc)
+            if (watched) for (const conversationId of watched.keys()) void loadConversationRuleSnapshots(rpc, conversationId)
+          })
+          rpc.on('codingRules.snapshotsChanged', ({ conversationId }) => {
+            if (ruleSnapshotListings.get(rpc)?.has(conversationId)) void loadConversationRuleSnapshots(rpc, conversationId)
+          })
+        }
         if (full) rpc.on('skills.changed', ({ repos }) => useCore.setState({ skillRepos: repos }))
         if (full) rpc.on('mcpServers.changed', ({ servers }) => useCore.setState({ mcpServers: servers }))
         if (full) rpc.on('modelProviders.changed', ({ providers }) => useCore.setState((s) => ({
@@ -2194,7 +2391,12 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
         const squads = full && rpc.features.includes('squads') ? await rpc.call('squads.list', {}) : []
         const discussions = full && rpc.features.includes('discussions') ? await rpc.call('discussions.list', {}).catch(() => []) : []
         const discussionPresets = full && rpc.features.includes('discussion-presets') ? await rpc.call('discussionPresets.list', {}).catch(() => []) : []
+        const agentGroups = full && rpc.features.includes('agent-groups') ? await rpc.call('agentGroups.list', {}).catch(() => []) : []
         if (full && rpc.features.includes('chat-commands')) void rpc.call('chatCommands.list', {}).then((chatCommands) => useCore.setState({ chatCommands })).catch(() => {})
+        const initialCodingRules = full && rpc.features.includes('coding-rules') && (changedChatSettings ?? chatSettings)?.codingRulesEnabled
+          ? await rpc.call('codingRules.list', {}).catch(() => null)
+          : null
+        if (changedCodingRules !== null || initialCodingRules !== null) codingRulesLoaded.add(rpc)
         if (full && rpc.features.includes('skills-library')) void rpc.call('skills.list', {}).then((skillRepos) => useCore.setState({ skillRepos })).catch(() => {})
         if (full && rpc.features.includes('mcp-servers')) void rpc.call('mcpServers.list', {}).then((mcpServers) => useCore.setState({ mcpServers })).catch(() => {})
         // A list that answers after a change was announced would be the older of the two.
@@ -2210,11 +2412,13 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
           schedules: changedSchedules ?? schedules,
           routines: changedRoutines ?? routines,
           ...(full ? { chatSettings: changedChatSettings ?? chatSettings } : {}),
+          ...(full && (changedCodingRules !== null || initialCodingRules !== null) ? { codingRules: changedCodingRules ?? initialCodingRules ?? [] } : {}),
           agentProfiles: replaySummaryChanges(agentProfiles, profileChanges),
           squads: replaySummaryChanges(squads, squadChanges),
           squadRuns: replaySummaryChanges(activeSquadRuns, runChanges),
           discussions: replaySummaryChanges(discussions, discussionChanges),
           discussionPresets: changedPresets ?? discussionPresets,
+          agentGroups: changedGroups ?? agentGroups,
           attentionSummaryMode: attentionSummaryMode(rpc),
           attentionSummaryLoading: false,
           attentionSummaryError: summaryError,
@@ -2247,7 +2451,7 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
         useCore.setState({ connectionError: failure })
       }
       // A sign-in belongs to the connection that started it; core has dropped it.
-      useCore.setState({ rpc: null, connection: 'connecting', login: null, environment: null, chatSettings: null })
+      useCore.setState({ rpc: null, connection: 'connecting', login: null, environment: null, chatSettings: null, codingRules: [], conversationRuleSnapshots: {} })
       await sleep(RETRY_MS)
     }
   })()
