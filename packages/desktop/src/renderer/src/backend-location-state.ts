@@ -23,7 +23,7 @@ export function useBackendLocationFeed(): void {
 }
 
 export function useBackendLocationShown(): boolean {
-  return useBackendLocation((s) => (s.state?.wsl || s.state?.ssh) ?? false)
+  return useBackendLocation((s) => Boolean(s.state?.wsl || s.state?.ssh || s.state?.remote != null))
 }
 
 export function dismissBackendLocationNotice(): void {
@@ -34,9 +34,10 @@ export function dismissBackendLocationNotice(): void {
 export type RemoteLocation = Exclude<BackendLocation, { kind: 'local' }>
 
 // The place the user chose when this machine's backend runs instead, because the one there did
-// not start: the tasks they see are not the ones they expect. Null otherwise.
-export function notStarted(state: BackendLocationState | null): RemoteLocation | null {
-  if (!state || state.chosen.kind === 'local' || state.running !== 'local' || !state.problem) return null
+// not start: the tasks they see are not the ones they expect. Null otherwise (and always for
+// remote.json, which never falls back to this machine's backend).
+export function notStarted(state: BackendLocationState | null): Extract<BackendLocation, { kind: 'wsl' | 'ssh' }> | null {
+  if (!state || state.chosen.kind === 'local' || state.chosen.kind === 'remote' || state.running !== 'local' || !state.problem) return null
   return state.chosen
 }
 

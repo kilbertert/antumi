@@ -1,5 +1,18 @@
 import { DANMAKU_SKINS, type DanmakuItemSkin, type DanmakuSkinMode } from './danmaku-preferences'
-import type { Rect } from './pet-path'
+
+export type Rect = { left: number; top: number; right: number; bottom: number }
+
+const OVERLAY_SELECTOR = 'dialog[open], :popover-open, .context-menu, .menu'
+
+export const rectOf = (element: Element): Rect => {
+  const box = element.getBoundingClientRect()
+  return { left: box.left, top: box.top, right: box.right, bottom: box.bottom }
+}
+
+export function hideReason(doc: Pick<Document, 'hidden' | 'querySelector'>): 'hidden' | 'overlay' | null {
+  if (doc.hidden) return 'hidden'
+  return doc.querySelector(OVERLAY_SELECTOR) ? 'overlay' : null
+}
 
 export type SafeBounds = {
   left: number

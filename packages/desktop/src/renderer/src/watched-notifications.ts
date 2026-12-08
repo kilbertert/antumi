@@ -60,6 +60,10 @@ function where(location: BackendLocation): string {
     const state = useBackendLocation.getState().state
     return state ? serverName(state, location.host) ?? location.host : location.host
   }
+  if (location.kind === 'remote') {
+    const host = useBackendLocation.getState().state?.remote?.host
+    return host ? t('BackendLocation.remote', { host }) : t('BackendLocation.remoteUnconfigured')
+  }
   return location.kind === 'local' ? t('BackendLocation.local') : t('BackendLocation.wsl', { distro: location.distro })
 }
 

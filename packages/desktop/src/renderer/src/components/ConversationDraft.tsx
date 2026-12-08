@@ -144,6 +144,7 @@ export function ConversationDraft() {
   const [projectPaths, setProjectPaths] = useState<string[]>(() => [...(carry?.projects ?? requested?.paths ?? [])])
   useEffect(() => { if (requested) setProjectPaths([...requested.paths]) }, [requested])
   const investigateSupported = useSourceInvestigateSupported()
+  const analysis = useCore((state) => state.conversationDraftAnalysis)
   const draftIssue = useCore((s) => s.conversationDraftIssue)
   const issue = investigateSupported ? draftIssue : null
   const [worktree, setWorktree] = useState(false)
@@ -245,13 +246,13 @@ export function ConversationDraft() {
   const activeBackend = useAgentBackend(agent, Boolean(provider))
   const offeredModes = agent ? startModes(agent, model, activeBackend, Boolean(provider)) : []
   const investigationModes = usePreferences((s) => s.investigationModes)
-  const reading = agent && issue ? investigationMode(agent, offeredModes, investigationModes[agent]) : null
+  const reading = agent && (issue || analysis) ? investigationMode(agent, offeredModes, analysis ? undefined : investigationModes[agent]) : null
   const globalDefaultPermission = useCore((s) => s.chatSettings?.defaultPermissionMode)
   const { mode, fallbackFrom } = resolveDraftPermissionMode({
     agent,
     offeredModes,
     profile,
-    issue: Boolean(issue),
+    issue: Boolean(issue || analysis),
     reused: Boolean(initial),
     explicitMode: agent ? modes[agent] : undefined,
     rememberedMode: remembered?.mode,
@@ -333,7 +334,8 @@ export function ConversationDraft() {
     ...(optionsSupported ? { permissionMode: mode ?? undefined, ...(selectedModel ? { model: selectedModel } : {}), ...(effort ? { effort } : {}) } : {}),
     ...(providerId ? { modelProvider: providerId } : {}),
     ...(pickedAccount ? { account: pickedAccount } : {}),
-    ...(profile ? { profileId: profile.id } : {})
+    ...(profile ? { profileId: profile.id } : {}),
+    ...(analysis ? { knowledgeBase: false } : {})
   }
   // A start on a provider spends its plan, not the agent's own quota.
   const quotaAllows = async (kind: AgentKind) => Boolean(providerId) || confirmQuota(kind, modelFor(kind))
@@ -455,7 +457,7 @@ export function ConversationDraft() {
               <p className="chat-draft-hint muted">
                 {issue
                   ? t('ConversationDraft.agentReadsTheOriginalIssueAndInvestigatesIn')
-                  : from ? t('ConversationDraft.usingTheConfigurationOfWithAFreshConversation', { value1: from.title }) : t('ConversationDraft.sendingTheFirstMessageCreatesTheConversationAnd')}
+                  : from?.configuration ? t('ConversationDraft.usingTheConfigurationOfWithAFreshConversation', { value1: from.title }) : t('ConversationDraft.sendingTheFirstMessageCreatesTheConversationAnd')}
               </p>
               <OtherProjectsHint agent={agent} projectCount={projectPaths.length} />
               {!issue && !profile && <ConversationTip agent={agent} agents={installed.length} images={imagesSupported} />}

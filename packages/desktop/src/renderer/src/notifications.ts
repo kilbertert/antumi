@@ -4,7 +4,7 @@ import { getLocale, t } from './i18n'
 import { attentionCount, noticesBetween, unseenConversations, type Notice } from './attention'
 import { openConversationTarget, openUsageCard, setSettingsOpen, selectTask, setInboxOpen, setInboxTab, setInspectorOpen, setRoutinesOpen, setTaskInspectorTab, useCore } from './core-store'
 import { prNoticesBetween } from './pr-notices'
-import { canNotify, canShowDesktopPet, canShowIsland, canShowRequestPopup, notify, onNotificationClick, onWatchedNotificationClick, setBackendLocation, setBadge, setRequestPopupMode, takePendingOpen, tellRequestPopupAttention, wantRequestPopup } from './desktop-bridge'
+import { canNotify, canShowIsland, canShowRequestPopup, notify, onNotificationClick, onWatchedNotificationClick, setBackendLocation, setBadge, setRequestPopupMode, takePendingOpen, tellRequestPopupAttention, wantRequestPopup } from './desktop-bridge'
 import { useBackendLocation } from './backend-location-state'
 import { confirmSwitch } from './components/BackendLocationSettings'
 import { inboxNoticesBetween } from './inbox-news'
@@ -205,11 +205,6 @@ const popupOn = () => canShowRequestPopup() && usePreferences.getState().island 
 // The island is up at the notch, showing what waits and what replied: those need no notification.
 const islandUp = () => canShowIsland() && usePreferences.getState().island === 'always'
 
-export function desktopPetHandlesPermissions(): boolean {
-  const p = usePreferences.getState()
-  return canShowDesktopPet() && p.petMode === 'desktop' && p.petShowPermissionBubble && !p.petDnd && p.island === 'requests'
-}
-
 // The card comes up for a request that arrives while the user is elsewhere, and goes when the
 // setting is turned off; main puts it away when the window is back in front. Kept always, main
 // holds the island up by itself and the card only expands it; the island hears from here which
@@ -229,7 +224,7 @@ function startRequestPopup(): void {
   tellUnseen(useCore.getState())
   useCore.subscribe((next, prev) => {
     if (next.conversations !== prev.conversations && popupOn() && !document.hasFocus() && newlyWaiting(prev.conversations, next.conversations)) {
-      if (!desktopPetHandlesPermissions()) wantRequestPopup(true)
+      wantRequestPopup(true)
     }
     if (next.conversations !== prev.conversations || next.unseen !== prev.unseen || next.tasks !== prev.tasks || next.squadRuns !== prev.squadRuns) tellUnseen(next)
   })

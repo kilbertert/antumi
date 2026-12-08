@@ -1,4 +1,3 @@
-import { DesktopPetAction, DesktopPetGeometry, PetDragEvent, PetEdge, PetOverlayRequest, PetSavedPosition, PetWindowConfig } from '../../shared/desktop-pet'
 import { LoginItemState } from '../../shared/login-item'
 import { CloseBehavior, CloseBehaviorState, CloseConfirmResponse, DEFAULT_CLOSE_BEHAVIOR } from '../../shared/close-behavior'
 import { t } from './i18n'
@@ -16,24 +15,6 @@ import { NativeRuleTrashResult, type NativeRuleTrashRequest } from '../../shared
 declare global {
   interface Window {
     antumi?: {
-      desktopPetSupported?: boolean
-      onDesktopPetMainState?(listener: (alive: boolean) => void): () => void
-      desktopPetSync?(config: unknown): Promise<unknown>
-      desktopPetAttention?(unseen: string[]): void
-      desktopPetViewing?(viewing: string[]): void
-      desktopPetOverlay?(overlay: unknown): void
-      desktopPetInteractive?(interactive: boolean): void
-      desktopPetDrag?(event: unknown): void
-      desktopPetSetMini?(edge: unknown): Promise<unknown>
-      desktopPetResetPosition?(): Promise<unknown>
-      desktopPetAction?(action: unknown): Promise<unknown>
-      onDesktopPetGeometry?(listener: (value: unknown) => void): () => void
-      onDesktopPetAttention?(listener: (value: unknown) => void): () => void
-      onDesktopPetViewing?(listener: (value: unknown) => void): () => void
-      onDesktopPetPositionSaved?(listener: (value: unknown) => void): () => void
-      onDesktopPetMiniChanged?(listener: (value: unknown) => void): () => void
-      onDesktopPetAction?(listener: (value: unknown) => void): () => void
-
       getCloseBehavior?(): Promise<unknown>
       setCloseBehavior?(behavior: unknown): Promise<unknown>
       respondCloseConfirm?(response: unknown): Promise<unknown>
@@ -44,6 +25,11 @@ declare global {
       platform: string
       onFullScreenChange(listener: (fullScreen: boolean) => void): () => void
       getCoreEndpoint(): Promise<unknown>
+      // Remote mode only: why the link is not up (bad ssh host, occupied port). Absent from a
+      // main older than the renderer, which is why callers fall back to the generic hint.
+      getRemoteProblem?(): Promise<unknown>
+      // Absent from a main older than the renderer, which is why the download button checks.
+      saveDownload?(payload: { name: string; base64: string }): Promise<unknown>
       // Absent from a main older than the renderer.
       appVersion?(): Promise<unknown>
       wallpaperGet?(): Promise<unknown>
@@ -59,7 +45,6 @@ declare global {
       pluginPageCreate?(files: PluginPageFiles): Promise<unknown>
       pluginPageRemove?(url: string): Promise<unknown>
       pickPlugin?(kind: 'directory' | 'zip'): Promise<unknown>
-      pickPet?(kind: 'directory' | 'zip'): Promise<unknown>
       // title: the dialog's, where it is not a code repository being picked; a main older than the
       // renderer ignores it.
       pickFolder(defaultPath?: string, title?: string): Promise<unknown>
@@ -567,16 +552,6 @@ export async function pickPlugin(kind: 'directory' | 'zip'): Promise<string | nu
   return typeof picked === 'string' && picked ? picked : null
 }
 
-export function canPickPet(): boolean {
-  return window.antumi?.pickPet !== undefined || window.antumi?.pickPlugin !== undefined
-}
-
-export async function pickPet(kind: 'directory' | 'zip'): Promise<string | null> {
-  if (!(await backendAccess()).filesHere) return askServerFolder(kind === 'zip' ? { files: ['zip'] } : {})
-  const picked = await (window.antumi?.pickPet ?? window.antumi?.pickPlugin)?.(kind)
-  return typeof picked === 'string' && picked ? picked : null
-}
-
 export function canOpenPanelWindow(): boolean {
   return window.antumi?.openPanelWindow !== undefined
 }
@@ -726,90 +701,4 @@ export async function setWallpaperFromDrop(file: File): Promise<WallpaperResult>
 
 export async function clearWallpaper(): Promise<boolean> {
   try { return await window.antumi?.wallpaperClear?.() === true } catch { return false }
-}
-
-export function canShowDesktopPet(): boolean {
-  return typeof window !== 'undefined' && window.antumi?.desktopPetSync !== undefined && window.antumi.desktopPetSupported !== false
-}
-
-export function syncDesktopPet(config: PetWindowConfig): void {
-  void window.antumi?.desktopPetSync?.(PetWindowConfig.parse(config)).catch(() => {})
-}
-
-export function tellDesktopPetAttention(unseen: string[]): void {
-  window.antumi?.desktopPetAttention?.(z.array(z.string()).max(10_000).parse(unseen))
-}
-
-export function tellDesktopPetViewing(viewing: string[]): void {
-  window.antumi?.desktopPetViewing?.(z.array(z.string()).max(10_000).parse(viewing))
-}
-
-export function layoutDesktopPetOverlay(overlay: PetOverlayRequest): void {
-  window.antumi?.desktopPetOverlay?.(PetOverlayRequest.parse(overlay))
-}
-
-export function setDesktopPetInteractive(interactive: boolean): void {
-  window.antumi?.desktopPetInteractive?.(z.boolean().parse(interactive))
-}
-
-export function dragDesktopPet(event: PetDragEvent): void {
-  window.antumi?.desktopPetDrag?.(PetDragEvent.parse(event))
-}
-
-export function setDesktopPetMini(edge: PetEdge | null): void {
-  void window.antumi?.desktopPetSetMini?.(PetEdge.nullable().parse(edge)).catch(() => {})
-}
-
-export function sendDesktopPetAction(action: DesktopPetAction): void {
-  void window.antumi?.desktopPetAction?.(DesktopPetAction.parse(action)).catch(() => {})
-}
-
-export function resetDesktopPetPosition(): void {
-  void window.antumi?.desktopPetResetPosition?.().catch(() => {})
-}
-
-export function onDesktopPetGeometry(listener: (value: DesktopPetGeometry) => void): () => void {
-  return window.antumi?.onDesktopPetGeometry?.((value) => {
-    const parsed = DesktopPetGeometry.safeParse(value)
-    if (parsed.success) listener(parsed.data)
-  }) ?? (() => {})
-}
-
-export function onDesktopPetAttention(listener: (value: string[]) => void): () => void {
-  return window.antumi?.onDesktopPetAttention?.((value) => {
-    const parsed = z.array(z.string()).max(10_000).safeParse(value)
-    if (parsed.success) listener(parsed.data)
-  }) ?? (() => {})
-}
-
-export function onDesktopPetViewing(listener: (value: string[]) => void): () => void {
-  return window.antumi?.onDesktopPetViewing?.((value) => {
-    const parsed = z.array(z.string()).max(10_000).safeParse(value)
-    if (parsed.success) listener(parsed.data)
-  }) ?? (() => {})
-}
-
-export function onDesktopPetPositionSaved(listener: (value: PetSavedPosition) => void): () => void {
-  return window.antumi?.onDesktopPetPositionSaved?.((value) => {
-    const parsed = PetSavedPosition.safeParse(value)
-    if (parsed.success) listener(parsed.data)
-  }) ?? (() => {})
-}
-
-export function onDesktopPetMiniChanged(listener: (value: PetEdge | null) => void): () => void {
-  return window.antumi?.onDesktopPetMiniChanged?.((value) => {
-    const parsed = PetEdge.nullable().safeParse(value)
-    if (parsed.success) listener(parsed.data)
-  }) ?? (() => {})
-}
-
-export function onDesktopPetAction(listener: (value: DesktopPetAction) => void): () => void {
-  return window.antumi?.onDesktopPetAction?.((value) => {
-    const parsed = DesktopPetAction.safeParse(value)
-    if (parsed.success) listener(parsed.data)
-  }) ?? (() => {})
-}
-
-export function onDesktopPetMainState(listener: (alive: boolean) => void): () => void {
-  return window.antumi?.onDesktopPetMainState?.(listener) ?? (() => {})
 }
