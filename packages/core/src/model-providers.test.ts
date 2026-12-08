@@ -104,6 +104,24 @@ describe('ModelProviderStore', () => {
     }
   })
 
+  it('neither polls nor shows a New API threshold saved on a preset', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const alert = vi.fn()
+    store.startQuotaMonitoring(new QuotaAlerts(alert))
+    try {
+      const saved = await store.save(preset({ newApiThreshold: 10 }))
+      expect(saved.newApiThreshold).toBeUndefined()
+      expect(store.list()[0]?.newApiThreshold).toBeUndefined()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(fetch).not.toHaveBeenCalled()
+      expect(store.get(saved.id)?.newApiQuota).toBeUndefined()
+    } finally {
+      store.stopQuotaMonitoring()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('checks a shared New API site again on the five-minute timer', async () => {
     const paths: string[] = []
     let balance = 12

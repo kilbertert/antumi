@@ -10,7 +10,7 @@ import { pop, reset, useNavigation } from '../navigation'
 import { computerOf, connect, disconnect, forget, pushTurnedOff, pushTurnedOn, setBackgroundConnection, setConversationAlerts, setLock, setOfflineAlerts, setOfflineRecovery, startBackgroundConnection, useSession } from '../session'
 import { quotaNotices, openAppSettings, pushAvailable, startPush, usePush, type PushState } from '../push'
 import { radius, type, useTheme } from '../theme'
-import { checkNow, currentVersion, useUpdate } from '../updates'
+import { checkNow, currentVersion, updatesSupported, useUpdate } from '../updates'
 import { updateFailure } from '../update-failure'
 
 function RowIcon({ icon: Icon, tone = 'plain' }: { icon: typeof Info; tone?: 'plain' | 'danger' | 'accent' }) {
@@ -127,12 +127,13 @@ export function SettingsScreen({ app }: { app: boolean }) {
       } }
     ])
   }
+  const lockFooter = lockable === null ? undefined : t(lockable ? 'lockAfterBackground' : 'lockUnavailable')
   const updateText = checked === 'checking' ? null : checked && typeof checked === 'object' ? checked.failure
     : found ? t('updateAvailable', { version: found.version }) : checked === 'none' ? t('upToDate') : null
   return (
     <Screen large title={t('settings')} onBack={() => pop()} linkBanner={!app}>
-      <ListGroup title={t('security')}>
-        <ListRow leading={<RowIcon icon={Fingerprint} />} title={t('lockOnOpen')} subtitle={lockable === false ? t('lockUnavailable') : null} subtitleLines={3} chevron={false}
+      <ListGroup title={t('security')} footer={lockFooter}>
+        <ListRow leading={<RowIcon icon={Fingerprint} />} title={t('lockOnOpen')} chevron={false}
           trailing={<Switch value={settings.lock} disabled={!lockable} onValueChange={(lock) => void setLock(lock)} trackColor={{ true: theme.accent, false: theme.sunken }} thumbColor="#FFFFFF" />} />
       </ListGroup>
       {pushAvailable() ? <PushGroup /> : null}
@@ -194,10 +195,14 @@ export function SettingsScreen({ app }: { app: boolean }) {
       ) : null}
       <ListGroup title={t('about')}>
         <ListRow leading={<RowIcon icon={Info} />} title={t('appName')} chevron={false} trailing={<Text style={[type.secondary, { color: theme.textMuted }]}>{currentVersion()}</Text>} />
-        <ListRow leading={<RowIcon icon={RefreshCw} />} title={t('checkUpdate')} subtitle={updateText} subtitleLines={3} chevron={false}
-          trailing={checked === 'checking' ? <ActivityIndicator color={theme.textMuted} /> : null} onPress={checked === 'checking' ? undefined : () => void check()} />
-        {found ? (
-          <ListRow leading={<RowIcon icon={Download} tone="accent" />} title={t(apkUpdatesAvailable ? 'updateNow' : 'download')} subtitle={found.version} onPress={() => openApkUpdate(found)} />
+        {updatesSupported ? (
+          <>
+            <ListRow leading={<RowIcon icon={RefreshCw} />} title={t('checkUpdate')} subtitle={updateText} subtitleLines={3} chevron={false}
+              trailing={checked === 'checking' ? <ActivityIndicator color={theme.textMuted} /> : null} onPress={checked === 'checking' ? undefined : () => void check()} />
+            {found ? (
+              <ListRow leading={<RowIcon icon={Download} tone="accent" />} title={t(apkUpdatesAvailable ? 'updateNow' : 'download')} subtitle={found.version} onPress={() => openApkUpdate(found)} />
+            ) : null}
+          </>
         ) : null}
       </ListGroup>
       <Muted center>{t('settingsFooter')}</Muted>

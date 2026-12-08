@@ -46,6 +46,10 @@ export const AgentConcurrency = z.record(z.string(), z.unknown())
   .transform((limits) => Object.fromEntries(Object.entries(limits).filter(([kind]) => isAgentKind(kind))))
   .pipe(z.partialRecord(AgentKind, z.number().int().min(1).max(50)))
 
+// ChatSettings.disabledAgents as a phone is told it: kinds its build does not know are dropped, so a
+// computer with agents added later never makes its chat defaults unreadable.
+export const DisabledAgents = z.array(z.string()).transform((agents) => agents.filter(isAgentKind))
+
 // promptSuggestions: after each turn the agent predicts the user's next message (Claude Code only).
 // unattendedMode: see UnattendedMode; always bypass from a core that no longer keeps runs careful,
 // and left out by older cores.

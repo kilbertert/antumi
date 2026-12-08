@@ -113,6 +113,10 @@ describe('mentionLabel', () => {
     expect(mentionLabel(orca)).toBe('orca')
     expect(mentionLabel({ kind: 'directory', path: '/repo/src/lib', relative: 'src/lib' })).toBe('lib/')
   })
+
+  it('names a file picked on the phone by the name the phone sent', () => {
+    expect(mentionLabel({ kind: 'file', path: '/home/.antumi/attachments/pasted/c/uploads/abc123-report.pdf', relative: null, uploaded: { name: '季度报告.pdf', size: 2048 } })).toBe('季度报告.pdf')
+  })
 })
 
 describe('placeMention', () => {

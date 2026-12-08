@@ -102,7 +102,7 @@ export class ModelProviderStore {
   }
 
   private async refreshQuota(saved: Saved): Promise<void> {
-    if (!this.quotaAlerts || saved.newApiThreshold == null || this.querying.has(saved)) return
+    if (!this.quotaAlerts || monitoredThreshold(saved) == null || this.querying.has(saved)) return
     this.querying.add(saved)
     try {
       const provider = this.shown(saved)
@@ -227,14 +227,16 @@ export class ModelProviderStore {
   }
 
   private shown(saved: Saved): ModelProvider {
-    const { keyRef: _keyRef, ...rest } = saved
+    const { keyRef: _keyRef, newApiThreshold: _newApiThreshold, ...rest } = saved
     const preset = saved.preset === 'custom' ? null : MODEL_PROVIDER_PRESETS[saved.preset]
+    const threshold = monitoredThreshold(saved)
     const models = saved.models ?? (preset ? [...preset.models] : [])
     const ids = models.map((model) => model.id)
     // A model chosen from the preset's list that a release retired gives way to the preset's own.
     const pick = (chosen: string | null, presets: string | undefined) => (chosen !== null && ids.includes(chosen) ? chosen : presets !== undefined && ids.includes(presets) ? presets : ids[0] ?? '')
     return {
       ...rest,
+      ...(threshold !== undefined && { newApiThreshold: threshold }),
       ...(this.quotas.has(saved.id) && { newApiQuota: this.quotas.get(saved.id) }),
       ...(this.planUsage.has(saved.id) && { planUsage: this.planUsage.get(saved.id) }),
       anthropic: preset ? preset.anthropic : saved.anthropic,
@@ -290,9 +292,10 @@ export class ModelProviderStore {
       const previous = before.find((item) => item.id === saved.id)
       // Another key or address reads another plan: the old numbers are not this one's.
       if (previous && planIdentity(previous) !== planIdentity(saved)) this.planUsage.delete(saved.id)
-      if (previous?.keyRef !== saved.keyRef || (previous?.newApiThreshold == null) !== (saved.newApiThreshold == null)) {
+      const monitored = monitoredThreshold(saved) != null
+      if (previous?.keyRef !== saved.keyRef || (previous ? monitoredThreshold(previous) != null : false) !== monitored) {
         this.quotas.delete(saved.id)
-        this.quotaAlerts?.resetProvider(saved.id, saved.newApiThreshold != null)
+        this.quotaAlerts?.resetProvider(saved.id, monitored)
       }
       void this.refreshQuota(saved)
     }
@@ -309,6 +312,12 @@ function endpointsOf(input: Pick<ModelProviderInput, 'preset' | 'anthropic' | 'o
 // What a plan reading depends on: a reading taken under another is dropped.
 function planIdentity(saved: Saved): string {
   return JSON.stringify([saved.preset, saved.keyRef, saved.anthropic?.baseUrl ?? null, saved.headers ?? {}])
+}
+
+// A preset is the vendor's own endpoint, never a New API site: a threshold saved on one (the
+// switch was once offered there) is kept but neither polled nor shown, so it never reads as failed.
+function monitoredThreshold(saved: Saved): number | null | undefined {
+  return saved.preset === 'custom' ? saved.newApiThreshold : undefined
 }
 
 // Where a key would be sent: what keeps one may differ in anything else.

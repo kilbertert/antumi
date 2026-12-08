@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { AttachmentId, DelegationMode, MAX_TASK_IMAGES, SQUAD_CALL_TOOLS, type RpcConnection } from '@antumi/protocol'
+import { mcpInputSchema } from './mcp-schema'
 
 const schemas = {
   list: z.object({}),
@@ -21,7 +22,7 @@ export function teamToolsOverCore(withCore: <T>(action: (rpc: RpcConnection) => 
   const modes = features.includes('caller-permission-mode')
   return (['list', 'dispatch', 'status', 'cancel'] as const).map((kind) => ({
     spec: { name: SQUAD_CALL_TOOLS[kind], description: kind === 'dispatch' && modes ? `${descriptions.dispatch}${PICKED_MODE}` : descriptions[kind],
-      inputSchema: z.toJSONSchema(kind === 'dispatch' && modes ? dispatchInMode : schemas[kind]),
+      inputSchema: mcpInputSchema(kind === 'dispatch' && modes ? dispatchInMode : schemas[kind]),
       annotations: { readOnlyHint: kind === 'list' || kind === 'status', destructiveHint: false, idempotentHint: true, openWorldHint: false } },
     run: async (raw: Record<string, unknown>) => {
       try {

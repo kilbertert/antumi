@@ -67,7 +67,7 @@ describe('squad execution', () => {
       else chats.handleStderr(event.sessionId, event.data)
     }
   }
-  beforeEach(() => {
+  beforeEach(async () => {
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'antumi-squad-')))
     const db = path.join(root, 'antumi.db')
     tasks = new TaskStore(db); chatsStore = new ConversationStore(db); projects = new ProjectRegistry(db)
@@ -75,7 +75,7 @@ describe('squad execution', () => {
     daemon.reply = () => {}
     openServices()
     const repo = path.join(root, 'project'); mkdirSync(repo)
-    squad = squads.create({ name: 'Delivery', leaderId: id(1), instructions: 'Review before submitting.', members: [
+    squad = await squads.create({ name: 'Delivery', leaderId: id(1), instructions: 'Review before submitting.', members: [
       { id: id(1), name: 'Lead', agent: 'claude', capability: 'readOnly', role: 'coordinate' },
       { id: id(2), name: 'Build', agent: 'claude', capability: 'develop', role: 'implement' },
       { id: id(3), name: 'Second build', agent: 'claude', capability: 'develop', role: 'test' },
@@ -91,7 +91,7 @@ describe('squad execution', () => {
     await squads.close(); projects.close(); chatsStore.close(); tasks.close()
     rmSync(root, { recursive: true, force: true })
   })
-  async function start() { await service.start(taskId); return current() }
+  async function start() { await service.start(taskId, false, undefined, { permissionMode: 'ask' }); return current() }
   async function dispatch(memberId: string, capability: SquadWork['capability'] = 'develop') {
     return squads.dispatch(leaderId(), memberId, 'Do this part and report validation', capability)
   }
@@ -406,7 +406,7 @@ describe('squad execution', () => {
     const spawns = daemon.spawns.length
     const profile = AgentProfile.parse({ id: id(5), name: 'Frozen leader', agent: 'claude', capability: 'readOnly', createdAt: 0, updatedAt: 0, archivedAt: null })
     squads.setProfiles(() => profile)
-    squads.update(squad.id, { ...squad, members: squad.members.map((member) => member.id === squad.leaderId ? { ...member, profileId: profile.id } : member) })
+    await squads.update(squad.id, { ...squad, members: squad.members.map((member) => member.id === squad.leaderId ? { ...member, profileId: profile.id } : member) })
 
     const starting = squads.start(taskId)
     await waitFor(() => terminals.waitForExit.mock.calls.length === 1)
@@ -514,7 +514,7 @@ describe('squad execution', () => {
     const options = chatsStore.chatOptions(previous.id)
     const profile = AgentProfile.parse({ id: id(5), name: 'Leader', agent: 'claude', capability: 'readOnly', createdAt: 0, updatedAt: 0, archivedAt: null })
     squads.setProfiles(() => profile)
-    squads.update(squad.id, { ...squad, members: squad.members.map((member) => member.id === squad.leaderId ? { ...member, profileId: profile.id } : member) })
+    await squads.update(squad.id, { ...squad, members: squad.members.map((member) => member.id === squad.leaderId ? { ...member, profileId: profile.id } : member) })
     const request = daemon.request.bind(daemon)
     vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
       if (method === 'spawnPipe') throw new Error('leader spawn failed')
@@ -530,21 +530,21 @@ describe('squad execution', () => {
     ...squad, members: squad.members.map((member) => member.id === memberId ? { ...member, agent } : member)
   })
 
-  it.each([[id(1), 'gemini'], [id(4), 'kimi']] as const)('takes a leader or read-only member on an agent with no read-only mode, its instructions holding it', (memberId, agent) => {
+  it.each([[id(1), 'gemini'], [id(4), 'kimi']] as const)('takes a leader or read-only member on an agent with no read-only mode, its instructions holding it', async (memberId, agent) => {
     const fields = withAgent(memberId, agent)
-    expect(squads.create(fields).members.find((member) => member.id === memberId)).toMatchObject({ agent })
-    expect(squads.update(squad.id, fields).members.find((member) => member.id === memberId)).toMatchObject({ agent })
+    expect((await squads.create(fields)).members.find((member) => member.id === memberId)).toMatchObject({ agent })
+    expect((await squads.update(squad.id, fields)).members.find((member) => member.id === memberId)).toMatchObject({ agent })
   })
 
-  it('allows Antigravity as squad leader, read-only member, or developer', () => {
-    const antiLead = squads.create({ ...squad, name: 'Anti Lead', members: squad.members.map((member) =>
+  it('allows Antigravity as squad leader, read-only member, or developer', async () => {
+    const antiLead = await squads.create({ ...squad, name: 'Anti Lead', members: squad.members.map((member) =>
       member.id === id(1) || member.id === id(4) ? { ...member, agent: 'antigravity' } : member) })
     expect(antiLead.members[0]).toMatchObject({ agent: 'antigravity', capability: 'readOnly' })
     expect(antiLead.members[3]).toMatchObject({ agent: 'antigravity', capability: 'readOnly' })
   })
 
   it('rejects planning first for an Antigravity leader even when its backend offers plan mode', async () => {
-    squads.update(squad.id, withAgent(squad.leaderId, 'antigravity'))
+    await squads.update(squad.id, withAgent(squad.leaderId, 'antigravity'))
     const previous = service.get(taskId)
     vi.spyOn(chats, 'validateStartOptions').mockResolvedValue(undefined)
     const planning = vi.spyOn(service, 'planForSquad').mockRejectedValueOnce(new Error('planning started'))
@@ -570,21 +570,124 @@ describe('squad execution', () => {
     } finally { chats.validateStartOptions = original }
   })
 
+  describe('each developer in its own mode (squad-member-modes)', () => {
+    const developers = (build: Partial<Squad['members'][number]>, second: Partial<Squad['members'][number]> = {}) => ({
+      ...squad, members: squad.members.map((member) => member.id === id(2) ? { ...member, ...build } : member.id === id(3) ? { ...member, ...second } : member)
+    })
+
+    it('starts a team whose developers share no mode, each in its own, none picked going by its agent', async () => {
+      // A team saved before members had modes, with a Cursor developer, which has no bypass.
+      store.update(squad.id, developers({}, { agent: 'cursor' }))
+      const validated: Array<{ agent: string; permissionMode?: string }> = []
+      const original = chats.validateStartOptions.bind(chats)
+      chats.validateStartOptions = async (agent, options, providerId) => {
+        validated.push({ agent, permissionMode: options.permissionMode })
+        return original(agent, options, providerId)
+      }
+      try {
+        await squads.start(taskId, true, {}, squad.id)
+      } finally { chats.validateStartOptions = original }
+      // The leader and readers go no wider than the widest developer.
+      expect(current()).toMatchObject({ permissionMode: 'bypass', memberModes: { [id(2)]: 'bypass', [id(3)]: 'ask' } })
+      expect(validated.slice(0, 4)).toEqual([
+        { agent: 'claude', permissionMode: 'bypass' }, { agent: 'claude', permissionMode: 'bypass' },
+        { agent: 'cursor', permissionMode: 'ask' }, { agent: 'claude', permissionMode: 'bypass' }
+      ])
+      const work = await dispatch(id(2))
+      await releaseLeader()
+      const developer = current().works.find((each) => each.id === work.id)!
+      expect(chats.get(developer.conversationId!).chatOptions?.permissionMode).toBe('bypass')
+    })
+
+    it('keeps a developer\'s own mode over the one an older client names, which the others take', async () => {
+      await squads.update(squad.id, developers({ permissionMode: 'acceptEdits' }))
+      await squads.start(taskId, true, { permissionMode: 'bypass' }, squad.id)
+      expect(current()).toMatchObject({ permissionMode: 'bypass', memberModes: { [id(2)]: 'acceptEdits', [id(3)]: 'bypass' } })
+      const work = await dispatch(id(2))
+      await releaseLeader()
+      const conversationId = () => current().works.find((each) => each.id === work.id)!.conversationId!
+      expect(chats.get(conversationId()).chatOptions?.permissionMode).toBe('acceptEdits')
+      // Switched as a whole by an older client: only the developer without a mode of its own follows.
+      expect((await squads.setPermissionMode(current().id, 'ask')).memberModes).toEqual({ [id(2)]: 'acceptEdits', [id(3)]: 'ask' })
+      expect(chats.get(conversationId()).chatOptions?.permissionMode).toBe('acceptEdits')
+    })
+
+    it('holds a developer to the mode set on the saved agent it is, over its pick in the team', async () => {
+      const profile = AgentProfile.parse({ id: id(5), name: 'Careful builder', agent: 'claude', capability: 'develop', permissions: { mode: 'ask' }, createdAt: 0, updatedAt: 0, archivedAt: null })
+      squads.setProfiles(() => profile)
+      await squads.update(squad.id, developers({ profileId: profile.id, permissionMode: 'bypass' }))
+      await squads.start(taskId, true, {}, squad.id)
+      expect(current().memberModes).toEqual({ [id(2)]: 'ask', [id(3)]: 'bypass' })
+    })
+
+    it('lets the user switch a member\'s mode in its conversation for the rest of the run, and nothing else', async () => {
+      await start()
+      const first = await dispatch(id(2))
+      await releaseLeader()
+      const conversationId = current().works.find((each) => each.id === first.id)!.conversationId!
+      // The model stays the team's, and nothing but the user's switch goes through.
+      await expect(chats.setOption(conversationId, 'model', 'haiku')).rejects.toMatchObject({ reason: 'squad-managed' })
+      await expect(chats.setOption(conversationId, 'permissionMode', 'acceptEdits')).rejects.toMatchObject({ reason: 'squad-managed' })
+      // Bypass only with leave, and only modes it works in.
+      await expect(squads.setMemberMode(conversationId, 'bypass')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+      await expect(squads.setMemberMode(conversationId, 'plan')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+      await expect(squads.setMemberMode(leaderId(), 'acceptEdits')).rejects.toMatchObject({ reason: 'squad-managed' })
+
+      const run = await squads.setMemberMode(conversationId, 'acceptEdits')
+      expect(run.memberModes).toMatchObject({ [id(2)]: 'acceptEdits', [id(3)]: 'ask' })
+      expect(daemon.written(chats.get(conversationId).sessionId!).filter((frame) => JSON.stringify(frame).includes('set_permission_mode')))
+        .toEqual([expect.objectContaining({ request: expect.objectContaining({ subtype: 'set_permission_mode', mode: 'acceptEdits' }) })])
+      // The saved team is as it was.
+      expect(squads.list().find((each) => each.id === squad.id)?.members[1]?.permissionMode).toBeUndefined()
+
+      // Later work for the same member in this run starts in it.
+      complete(workSession(current().works.find((each) => each.id === first.id)!))
+      await waitFor(() => current().works.find((each) => each.id === first.id)?.delivered === true)
+      const second = await dispatch(id(2))
+      complete(chats.get(leaderId()).sessionId!, 'delegated again')
+      await waitFor(() => current().works.find((each) => each.id === second.id)?.state === 'running')
+      expect(chats.get(current().works.find((each) => each.id === second.id)!.conversationId!).chatOptions?.permissionMode).toBe('acceptEdits')
+
+      // An older client's switch of the whole team is the later word for a member without a mode of its own.
+      await squads.setPermissionMode(current().id, 'acceptEdits')
+      expect((await squads.setPermissionMode(current().id, 'ask')).memberModes).toEqual({ [id(2)]: 'ask', [id(3)]: 'ask' })
+    })
+
+    it('keeps a member\'s switch by hand when an older client switches the team, where it has a mode of its own', async () => {
+      await squads.update(squad.id, developers({ permissionMode: 'ask' }))
+      await start()
+      const work = await dispatch(id(2))
+      await releaseLeader()
+      await squads.setMemberMode(current().works.find((each) => each.id === work.id)!.conversationId!, 'acceptEdits')
+      expect((await squads.setPermissionMode(current().id, 'acceptEdits')).memberModes).toEqual({ [id(2)]: 'acceptEdits', [id(3)]: 'acceptEdits' })
+      expect((await squads.setPermissionMode(current().id, 'ask')).memberModes).toEqual({ [id(2)]: 'acceptEdits', [id(3)]: 'ask' })
+    })
+
+    it('saves only a mode the developer\'s agent offers', async () => {
+      await expect(squads.update(squad.id, developers({}, { agent: 'cursor', permissionMode: 'acceptEdits' }))).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+      await expect(squads.update(squad.id, developers({ permissionMode: 'plan' }))).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+      const saved = await squads.update(squad.id, developers({ permissionMode: 'bypass' }, { agent: 'cursor', permissionMode: 'ask' }))
+      expect(saved.members.map((member) => member.permissionMode)).toEqual([undefined, 'bypass', 'ask', undefined])
+      // A reader's is not its to use, so not checked.
+      expect((await squads.update(squad.id, { ...squad, members: squad.members.map((member) => member.id === id(4) ? { ...member, permissionMode: 'plan' } : member) })).members[3]?.permissionMode).toBe('plan')
+    })
+  })
+
   it('hands read-only work to a member on an agent with no read-only mode', async () => {
-    const developer = squads.create(withAgent(id(2), 'gemini'))
+    const developer = await squads.create(withAgent(id(2), 'gemini'))
     expect(developer.members[1]).toMatchObject({ agent: 'gemini', capability: 'develop' })
     const run = await start()
     store.saveRun({ ...run, squad: developer })
     expect(await dispatch(id(2), 'readOnly')).toMatchObject({ memberId: id(2), capability: 'readOnly' })
   })
 
-  it('takes no agent that only coordinates as a member', () => {
+  it('takes no agent that only coordinates as a member', async () => {
     const profile = AgentProfile.parse({ id: id(5), name: 'Lead', agent: 'claude', capability: 'develop', coordinator: true, createdAt: 0, updatedAt: 0, archivedAt: null })
     squads.setProfiles(() => profile)
     const link = { ...squad, members: squad.members.map((member) => member.id === id(2) ? { ...member, profileId: profile.id } : member) }
-    expect(() => squads.create(link)).toThrow(expect.objectContaining({ reason: 'profile-coordinator' }))
+    await expect(squads.create(link)).rejects.toMatchObject({ reason: 'profile-coordinator' })
     squads.setProfiles(() => ({ ...profile, coordinator: false }))
-    expect(squads.create(link).members[1]?.profileId).toBe(profile.id)
+    expect((await squads.create(link)).members[1]?.profileId).toBe(profile.id)
   })
 
   it('runs both a custom team leader and its member on their configured provider', async () => {
@@ -599,7 +702,7 @@ describe('squad execution', () => {
       models: [{ id: 'team-model', label: null, contextWindow: null, maxOutput: null, efforts: [] }],
       defaultModel: 'team-model', smallModel: 'team-model'
     })
-    squad = squads.update(squad.id, { ...squad, members: squad.members.map((member) => ({ ...member, modelProvider: provider.id, model: 'team-model' })) })
+    squad = await squads.update(squad.id, { ...squad, members: squad.members.map((member) => ({ ...member, modelProvider: provider.id, model: 'team-model' })) })
     await start()
     expect(chats.get(leaderId()).modelProvider).toBe(provider.id)
     await dispatch(id(2))
@@ -631,7 +734,7 @@ describe('squad execution', () => {
     expect(daemon.spawns[0]?.args).not.toContain('--allow-dangerously-skip-permissions')
     await expect(chats.setOption(leaderId(), 'permissionMode', 'acceptEdits')).rejects.toMatchObject({ reason: 'squad-managed' })
     await expect(chats.setOption(leaderId(), 'model', 'haiku')).rejects.toMatchObject({ reason: 'squad-managed' })
-    squads.update(squad.id, { ...squad, name: 'Changed', members: squad.members.map((member) => ({ ...member, role: 'new role' })) })
+    await squads.update(squad.id, { ...squad, name: 'Changed', members: squad.members.map((member) => ({ ...member, role: 'new role' })) })
     expect(current().squad.name).toBe(run.squad.name)
     expect(current().squad.members[1]?.role).toBe('implement')
     expect(service.get(taskId).status).toBe('running')
@@ -705,7 +808,7 @@ describe('squad execution', () => {
     { terminal: { message: 'Turn failed' }, reason: 'model-unavailable' },
     { terminal: { message: 'Credentials rejected', codexErrorInfo: 'unauthorized' }, reason: 'credentials-invalid' }
   ] as const)('reports a Codex member failure once with $reason after writing back to the leader', async ({ terminal, reason }) => {
-    const codexSquad = squads.update(squad.id, withAgent(id(2), 'codex'))
+    const codexSquad = await squads.update(squad.id, withAgent(id(2), 'codex'))
     expect(codexSquad.members[1]?.agent).toBe('codex')
     await start()
     const work = await dispatch(id(2))
@@ -731,7 +834,7 @@ describe('squad execution', () => {
   })
 
   it.each(['recovery', 'manual interruption', 'stop team'] as const)('keeps member %s quiet', async (outcome) => {
-    squads.update(squad.id, withAgent(id(2), 'codex'))
+    await squads.update(squad.id, withAgent(id(2), 'codex'))
     await start()
     await dispatch(id(2))
     const session = 'pipe-' + (daemon.spawns.length + 1)
@@ -973,7 +1076,7 @@ describe('squad execution', () => {
 
   it('restores a running single-agent task after its squad handoff fails to launch', async () => {
     tasks.update(taskId, { squadId: null, agent: 'claude' })
-    const target = squads.create({ ...withAgent(id(1), 'codex'), name: 'Codex coordinator' })
+    const target = await squads.create({ ...withAgent(id(1), 'codex'), name: 'Codex coordinator' })
     await service.start(taskId)
     const sessionId = chats.get(leaderId()).sessionId!
     daemon.emit(sessionId, { type: 'control_request', request_id: 'failed-handoff', request: {
@@ -1105,7 +1208,7 @@ describe('squad execution', () => {
   })
 
   it('coordinates a Codex developer from a Claude leader through their native protocols', async () => {
-    squads.update(squad.id, { ...squad, members: squad.members.map((member) => member.id === id(2) ? { ...member, agent: 'codex' } : member) })
+    await squads.update(squad.id, { ...squad, members: squad.members.map((member) => member.id === id(2) ? { ...member, agent: 'codex' } : member) })
     await start(); await dispatch(id(2))
     const sessionId = `pipe-${daemon.spawns.length + 1}`
     const asked = (method: string) => daemon.written(sessionId).some((frame) => JSON.stringify(frame).includes(`"method":"${method}"`))

@@ -46,6 +46,10 @@ describe('a squad run at a glance', () => {
     // A plan the agent entered on its own is no mode of the team's.
     expect(membersOffMode(run, { [id(22)]: options(22, 'plan') })).toEqual([])
     expect(membersOffMode({ ...run, state: 'review' }, { [id(22)]: options(22, 'acceptEdits') })).toEqual([])
+    // A developer held to a mode of its own is off only outside that one.
+    const own = { ...run, memberModes: { [id(3)]: 'acceptEdits' as const } }
+    expect(membersOffMode(own, { [id(22)]: options(22, 'acceptEdits') })).toEqual([])
+    expect(membersOffMode(own, { [id(22)]: options(22, 'ask') })).toEqual([{ member: squad.members[1], mode: 'ask' }])
   })
   it('puts what goes on first, then what ended, the latest first', () => {
     const { open, ended } = orderedWorks(run.works)

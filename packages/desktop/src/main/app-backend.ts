@@ -2,7 +2,7 @@ import type { SpawnOptions } from 'node:child_process'
 import { join } from 'node:path'
 import { compareVersions, type CoreEndpoint } from '@antumi/protocol'
 import { antumiPaths, readCoreEndpoint } from '@antumi/protocol/node'
-import type { BackendAccess, BackendLocation, BackendLocationState, BackendProblem, SaveBackendServer, SavedSshServer } from '../shared/backend-location'
+import type { BackendAccess, BackendLocation, BackendLocationState, BackendProblem, SaveBackendServer, SavedSshServer, SshStartupProgress, SshStartupStage } from '../shared/backend-location'
 import { ensureBackend, replaceOldDaemon, restoreCore, stopBackendForInstall, type BackendStop } from './backend'
 import { readBackendLocation, writeBackendLocation } from './backend-location'
 import { readSavedServers, SAVED_SERVER_LIMIT, writeSavedServers } from './backend-servers'
@@ -15,6 +15,7 @@ import { nodeSshHost, sshExecutable } from './ssh/ssh-command'
 import { SshSession } from './ssh/ssh-session'
 import { listDistros } from './wsl/wsl-distros'
 import { WslSession } from './wsl/wsl-session'
+import { WatchedSsh, type WatchedBackend } from './watched-backends'
 
 // The backend this app talks to, wherever the user chose to run it: on this machine as ever, in a
 // WSL distro (docs/WSL.md), on a server over SSH (docs/REMOTE.md), or on a remote host over ssh
@@ -41,6 +42,7 @@ export type AppBackendOptions = {
   sshConfig?: string
   // Where Node archives fetched for a machine that cannot download them itself are kept.
   nodeCache: string
+  onSshStartup?: (progress: SshStartupProgress) => void
 }
 
 
@@ -56,6 +58,7 @@ export class AppBackend {
   private started: Promise<void> | null = null
   private restoring: Promise<void> | null = null
   private restoreChecked = 0
+  private sshProgress: SshStartupProgress | null = null
 
   constructor(private readonly options: AppBackendOptions) {}
 
@@ -119,7 +122,21 @@ export class AppBackend {
           archive: (arch) => this.linuxArchive(arch),
           host,
           fetchNode: fetchNodeInto(this.options.nodeCache),
-          allowSharedStorage: chosen.allowSharedStorage === true
+          allowSharedStorage: chosen.allowSharedStorage === true,
+          report: (stage) => this.reportSshStage(chosen.host, stage),
+          reportProblem: (problem) => {
+            if (this.sshProgress) this.publishSshStartup({
+              ...this.sshProgress,
+              failure: { problem, at: Date.now(), fellBack: this.session === null }
+            })
+          },
+          reportTunnelError: (detail) => {
+            const progress = this.sshProgress
+            const stage = progress?.steps.at(-1)?.stage
+            if (progress && (stage === 'tunnel' || stage === 'connect') && detail !== progress.tunnelError) {
+              this.publishSshStartup({ ...progress, tunnelError: detail })
+            }
+          }
         })
       } else {
         return
@@ -135,14 +152,40 @@ export class AppBackend {
     return this.decided
   }
 
+  // Available before decide() finishes, including to a renderer that opened midway through startup.
+  sshStartup(): SshStartupProgress | null {
+    return this.sshProgress
+  }
+
+  private reportSshStage(host: string, stage: SshStartupStage): void {
+    const step = { stage, at: Date.now() }
+    const current = this.sshProgress
+    this.publishSshStartup({
+      host,
+      steps: stage === 'probe' || !current ? [step] : [...current.steps, step],
+      failure: null,
+      tunnelError: null
+    })
+  }
+
+  private publishSshStartup(progress: SshStartupProgress): void {
+    this.sshProgress = progress
+    this.options.onSshStartup?.(progress)
+  }
+
   // Re-read on every call: core rewrites its endpoint with a new port/token on restart. Nothing
   // until it is known which backend this is: the renderer must not find this machine's core while
   // the chosen one is still starting — and never when remote was chosen and did not come up.
   async coreEndpoint(): Promise<CoreEndpoint | null> {
     await this.decide()
-    if (this.session) return this.session.endpoint()
-    if (this.chosen.kind === 'remote') return null
-    return readCoreEndpoint()
+    if (!this.session) {
+      if (this.chosen.kind === 'remote') return null
+      return readCoreEndpoint()
+    }
+    const endpoint = await this.session.endpoint()
+    const progress = this.sshProgress
+    if (endpoint && progress?.steps.at(-1)?.stage === 'tunnel') this.reportSshStage(progress.host, 'connect')
+    return endpoint
   }
 
   // Asked while a window looks for core, which it does only without one: brings back this machine's
@@ -278,7 +321,11 @@ export class AppBackend {
     await this.loadServers()
     if (!this.servers.some((server) => server.host === location.host)) return
     this.servers = this.servers.map((server) => server.host === location.host
-      ? { host: server.host, ...(location.allowSharedStorage === true ? { allowSharedStorage: true } : {}) }
+      ? {
+          host: server.host,
+          ...(server.name ? { name: server.name } : {}),
+          ...(location.allowSharedStorage === true ? { allowSharedStorage: true } : {})
+        }
       : server)
     await writeSavedServers(this.options.serversFile, this.servers)
   }
@@ -292,12 +339,56 @@ export class AppBackend {
   // Keep or forget a server for the picker; this changes no running backend.
   async setServerSaved(request: SaveBackendServer): Promise<SavedSshServer[]> {
     await this.loadServers()
-    const server: SavedSshServer = { host: request.host, ...(request.allowSharedStorage === true ? { allowSharedStorage: true } : {}) }
+    const existing = this.servers.find((saved) => saved.host === request.host)
+    // A name left out keeps the one it had; an empty one takes it away.
+    const name = request.name === undefined ? existing?.name : request.name.trim() || undefined
+    const allow = request.allowSharedStorage === undefined ? existing?.allowSharedStorage === true : request.allowSharedStorage === true
+    const server: SavedSshServer = {
+      host: request.host,
+      ...(name ? { name } : {}),
+      ...(allow ? { allowSharedStorage: true } : {})
+    }
     this.servers = request.saved
       ? [server, ...this.servers.filter((saved) => saved.host !== request.host)].slice(0, SAVED_SERVER_LIMIT)
       : this.servers.filter((saved) => saved.host !== request.host)
     await writeSavedServers(this.options.serversFile, this.servers)
     return this.servers
+  }
+
+  // What the user calls a kept server, for notifications about it.
+  serverName(host: string): string | undefined {
+    return this.servers.find((server) => server.host === host)?.name
+  }
+
+  // Where this app actually talks to, after a chosen one that would not start fell back here.
+  async runningLocation(): Promise<BackendLocation> {
+    await this.decide()
+    const where = this.session?.where
+    if (!where) return this.chosen.kind === 'remote' ? { kind: 'remote' } : { kind: 'local' }
+    if (where.kind === 'remote') return { kind: 'remote' }
+    if (where.kind === 'wsl') return { kind: 'wsl', distro: where.distro }
+    const consent = this.chosen.kind === 'ssh' && this.chosen.host === where.host
+      ? this.chosen.allowSharedStorage === true
+      : this.servers.find((server) => server.host === where.host)?.allowSharedStorage === true
+    return { kind: 'ssh', host: where.host, ...(consent ? { allowSharedStorage: true } : {}) }
+  }
+
+  // A backend this app is not on, only to be watched: it is never installed or started here. Null
+  // where there is nothing to watch yet, as inside WSL.
+  watch(location: BackendLocation): WatchedBackend | null {
+    if (location.kind === 'local') return { endpoint: () => readCoreEndpoint(), stop: () => {} }
+    if (location.kind !== 'ssh') return null
+    const real = nodeSshHost(join(antumiPaths().home, 'ssh'))
+    const config = this.options.packaged ? undefined : this.options.sshConfig
+    const host = config ? { ...real, spawn: (file: string, args: string[], spawnOptions: SpawnOptions) => real.spawn(file, ['-F', config, ...args], spawnOptions) } : real
+    return new WatchedSsh({
+      destination: location.host,
+      version: this.options.version,
+      archive: (arch) => this.linuxArchive(arch),
+      host,
+      fetchNode: fetchNodeInto(this.options.nodeCache),
+      allowSharedStorage: location.allowSharedStorage === true
+    })
   }
 
   // Lets go of the tunnel to a backend elsewhere; daemon and core run on wherever they are.

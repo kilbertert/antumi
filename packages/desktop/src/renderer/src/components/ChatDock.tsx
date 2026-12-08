@@ -197,7 +197,7 @@ export function ChatDock({ conversation, state, pending, tools, finishedCalls, o
           <ChatComposer compact={compact} dockHidden={composerHidden} conversation={conversation} state={state} onSendNow={onSendNow} repairPermission={repairPermission} />
         </div>
       )}
-      {managed && !waiting && !archived && !resting && <ManagedComposer key={conversation.id} conversation={conversation} way={managed} />}
+      {managed && !waiting && !archived && !resting && <ManagedComposer key={conversation.id} conversation={conversation} way={managed} state={state} />}
       {resting && !waiting && !archived && !delegated && <PaneReply conversationId={conversation.id} pane={pane} />}
     </div>
   )

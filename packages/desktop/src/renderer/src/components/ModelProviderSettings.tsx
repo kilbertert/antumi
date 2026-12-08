@@ -129,7 +129,7 @@ function inputOf(draft: Draft, extras: boolean, images: boolean, canGemini: bool
   const endpoints = endpointsOf(draft, canGemini)
   const { gemini: _gemini, ...baseEndpoints } = endpoints
   return {
-    ...(canQuota && { newApiThreshold: draft.quotaThreshold === null ? null : Number(draft.quotaThreshold) }),
+    ...(canQuota && draft.preset === 'custom' && { newApiThreshold: draft.quotaThreshold === null ? null : Number(draft.quotaThreshold) }),
     ...(extras ? { headers: parseProviderHeaders(draft.headers).headers, smallJobs: draft.smallJobs } : {}),
     id: draft.id, name: draft.name.trim(), preset: draft.preset, ...(draft.preset === 'custom' ? (canGemini ? endpoints : baseEndpoints) : {}),
     models: modelsOf(draft, images), defaultModel: draft.defaultModel, smallModel: draft.smallModel,
@@ -382,7 +382,7 @@ export function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (sav
           {preset && <> <a className="provider-link" href={preset.keyUrl} target="_blank" rel="noreferrer">{t('ModelProviderSettings.getKey')}</a></>}
         </span>
       </label>
-      {canQuota && <div className="chat-command-field">
+      {canQuota && !presetId && <div className="chat-command-field">
         <label><input type="checkbox" checked={draft.quotaThreshold !== null}
           onChange={(event) => set({ quotaThreshold: event.target.checked ? '50000' : null })} /> {t('ModelProviderSettings.newApiMonitor')}</label>
         {draft.quotaThreshold !== null && <label className="chat-command-field">

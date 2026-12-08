@@ -110,6 +110,8 @@ export interface AcpDialect {
   modelMeta?(meta: unknown): { costRate: string | null; contextWindow: number | null }
   // A request listing models with their reasoning levels, which the session config may leave out.
   readonly models?: { method: string; parse(result: unknown): AcpModel[] | null }
+  // A selectable effort sent as an empty string on the agent's wire needs a nonempty client value.
+  readonly emptyEffort?: string
   // The tool a call runs, where its input or the name it gives (an extension) says more than its
   // kind: null leaves it to the kind.
   toolName?(rawInput: unknown, name: string | undefined, title?: string, toolCallId?: string, context?: { previous?: string; kind?: string }): string | null

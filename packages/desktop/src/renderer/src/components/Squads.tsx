@@ -1,21 +1,23 @@
 import { SupportActions } from './ContactAuthor'
 import { t, tr } from '../i18n'
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { forChannels, takesWork, AgentKind, SquadFields, SquadMember, type Squad, MAX_SQUAD_MEMBERS } from '@antumi/protocol'
-import { openConversationDraft, perform, selectSquad, useCore, useDiscussionPresetsSupported, useReadsByInstruction, useSquadsSupported } from '../core-store'
+import { agentMode, forChannels, takesWork, AgentKind, SquadFields, SquadMember, squadMemberMode, squadTeamModes, type Squad, MAX_SQUAD_MEMBERS } from '@antumi/protocol'
+import { openConversationDraft, perform, selectSquad, useCore, useDiscussionPresetsSupported, useReadsByInstruction, useSquadMemberModesSupported, useSquadsSupported } from '../core-store'
 import { squadCopySeed } from '../configuration-copy'
 import { useInstalledAgents } from '../installed-agents'
 import { agentLabel, reasonText } from '../labels'
-import { defaultAddedMember, defaultSquadMembers, readOnlySeat, resolveSquadRoster, saveSquad, squadReadOnlyIssueText, squadSeatIssues } from '../squads'
+import { defaultAddedMember, defaultSquadMembers, readOnlySeat, resolveSquadRoster, saveSquad, squadModeLabel, squadReadOnlyIssueText, squadSeatIssues } from '../squads'
 import { timeAgo } from '../conversation-state'
 import { AgentIcon, AgentsIcon, ChevronRightIcon, CopyIcon, PencilIcon, PlusIcon, SquadIcon } from './icons'
 import { AgentsPageHeader } from './AgentsPageHeader'
 import { usePreferences } from '../preferences'
 import { ProviderPicker } from './ProviderPicker'
-import { useProviderCatalog } from '../agent-models'
+import { resolveModel, useProviderCatalog } from '../agent-models'
+import { providerFor } from '../model-provider-choice'
 import { AgentModelPicker } from './AgentModelPicker'
 import { effortLabel } from './ChatOptionsBar'
 import { ChatPicker } from './ChatPicker'
+import { MemberModePicker } from './MemberModePicker'
 import { Segmented } from './SettingsControls'
 import { ListSearch } from './ListSearch'
 import { narrowList, searchNeedle } from '../list-search'
@@ -216,6 +218,8 @@ function MemberEditor({ member, leader, open, agents, disabled, onToggle, onChan
   const effectiveEffort = profile ? profile.effort : member.effort
   const modelProvider = profile ? profile.modelProvider : member.modelProvider ?? null
   const catalog = useProviderCatalog(effectiveAgent, modelProvider, open)
+  const provider = useCore((state) => providerFor(state.modelProviders, modelProvider, effectiveAgent))
+  const modesSupported = useSquadMemberModesSupported()
   const byInstruction = useReadsByInstruction()
   const supportsReadOnly = readOnlySeat(effectiveAgent, byInstruction)
   const readOnlyUnsupported = (leader || member.capability === 'readOnly') && !supportsReadOnly
@@ -286,6 +290,14 @@ function MemberEditor({ member, leader, open, agents, disabled, onToggle, onChan
                   { value: 'develop', label: t('Squads.developmentTesting'), description: t('Squads.editCodeAndRunTestsSequentiallyWithOther') }
                 ]}
                 onChange={(value) => onChange({ ...member, capability: value === 'develop' ? 'develop' : 'readOnly' })} /> })}</div>}
+            {/* A developer's own; its pick goes back to the agent's default where a new agent lacks it. */}
+            {modesSupported && !leader && member.capability === 'develop' && <div className="squad-field">{tr('Squads.permissionMode', { value1: <MemberModePicker
+                agent={effectiveAgent} model={resolveModel(catalog, { model: effectiveModel ?? undefined }).model} onProvider={Boolean(provider)} loading={catalog === undefined}
+                value={member.permissionMode ?? undefined} size="field" placement="below" disabled={disabled}
+                offer={(modes) => modes.filter((mode) => squadTeamModes(true).includes(mode))}
+                settle={(offered) => squadMemberMode({ agent: effectiveAgent, profile: profile ?? undefined, permissionMode: member.permissionMode && offered.includes(member.permissionMode) ? member.permissionMode : null }, offered)}
+                held={profile && agentMode(profile) ? (mode) => t('Squads.followsAgent', { mode: squadModeLabel(mode) }) : null}
+                onChange={(permissionMode) => onChange({ ...member, permissionMode })} /> })}</div>}
           </div>
           {readOnlyUnsupported && <p className="modal-error" role="alert">{t(leader ? 'Squads.leaderReadOnlyUnsupportedHint' : 'Squads.capabilityReadOnlyUnsupported', { agent: agentLabel(effectiveAgent) })}</p>}
           <label className="squad-field">{tr('Squads.roleDescription', { value1: <textarea className="input" value={member.role} maxLength={2000} rows={2} placeholder={t('Squads.responsibilitiesExpertiseAndDeliveryRequirements')} onChange={(event) => onChange({ ...member, role: event.target.value })} /> })}</label>

@@ -72,6 +72,8 @@ export const MESSAGES = {
   "ContactAuthor.copyFailed": {"zh": "复制失败，请展开问题信息后手动复制。", "en": "Could not copy. Expand the problem details and copy them manually."},
   "ContactAuthor.crashed": {"zh": "界面遇到了异常，可以重新加载，或联系作者帮忙。", "en": "The interface encountered an error. Reload it or contact the author for help."},
   "ContactAuthor.reload": {"zh": "重新加载", "en": "Reload"},
+  "StartReport.copy": {"zh": "复制详细日志", "en": "Copy detailed log"},
+  "StartReport.hint": {"zh": "复制这次启动失败的诊断信息（已隐藏密钥和个人路径），可以贴到问题反馈里。", "en": "Copy diagnostics for this failed start, with keys and personal paths hidden, to paste into a bug report."},
   "AgentPermissions.modeUnset": {"zh": "不指定", "en": "Not set"},
   "AgentPermissions.memoryDirect": {"zh": "直接生效", "en": "Take effect at once"},
   "AgentPermissions.bypassAnswered": {"zh": "它没有自己的全部放行模式：用「{mode}」运行，还要问的由 Antumi 替你同意", "en": "It has no such mode of its own: it runs in “{mode}”, and Antumi approves what it still asks"},
@@ -1855,6 +1857,58 @@ export const MESSAGES = {
     "zh": "Agent 这一轮做完了",
     "en": "Agent finished this turn"
   },
+  "WatchedNotifications.needsAttention": {
+    "zh": "「{name}」需要你的授权或回答",
+    "en": "“{name}” needs your approval or answer"
+  },
+  "WatchedNotifications.finishedAsking": {
+    "zh": "「{name}」完成了这一轮，并且有问题",
+    "en": "“{name}” finished this turn and has a question"
+  },
+  "WatchedNotifications.finished": {
+    "zh": "「{name}」完成了这一轮",
+    "en": "“{name}” finished this turn"
+  },
+  "WatchedNotifications.exited": {
+    "zh": "「{name}」的智能体意外退出（代码 {code}）",
+    "en": "“{name}” exited unexpectedly (code {code})"
+  },
+  "WatchedNotifications.unknownCode": {
+    "zh": "未知",
+    "en": "unknown"
+  },
+  "WatchedNotifications.deliveredForReview": {
+    "zh": "「{name}」已交付，等待验收",
+    "en": "“{name}” was delivered for review"
+  },
+  "WatchedNotifications.failure": {
+    "zh": "「{name}」{what}{why}",
+    "en": "“{name}”{what}{why}"
+  },
+  "WatchedNotifications.memberFailed": {
+    "zh": "团队成员工作失败",
+    "en": "a team member’s work failed"
+  },
+  "WatchedNotifications.agentFailed": {
+    "zh": "智能体工作失败",
+    "en": "the agent’s work failed"
+  },
+  "WatchedNotifications.modelUnavailable": {
+    "zh": " · 模型服务不可用",
+    "en": " · model unavailable"
+  },
+  "WatchedNotifications.credentialsInvalid": {
+    "zh": " · 登录失效",
+    "en": " · credentials invalid"
+  },
+  "WatchedNotifications.untitled": {
+    "zh": "未命名",
+    "en": "Untitled"
+  },
+  "WatchedNotifications.clickToSwitch": {
+    "zh": "点击切回并重启 Antumi",
+    "en": "Click to switch back and restart Antumi"
+  },
   "browserActivity.openingPage": {
     "zh": "正在打开页面…",
     "en": "Opening page…"
@@ -2564,6 +2618,10 @@ export const MESSAGES = {
   "BrowserPanel.escToReturnToAppShiftEscTo": {
     "zh": "Esc 回到应用 · Shift+Esc 发给页面",
     "en": "Esc to return to app · Shift+Esc to send to page"
+  },
+  "BrowserPanel.noPagesInThisChat": {
+    "zh": "这个会话还没有打开网页。",
+    "en": "This chat has no pages open yet."
   },
   "BrowserPanel.noTabsOpenYet": {
     "zh": "还没有打开标签页。",
@@ -3342,6 +3400,10 @@ export const MESSAGES = {
   "ChatMessageList.yourSentMessages": {
     "zh": "你发过的消息",
     "en": "Your sent messages"
+  },
+  "ChatOptionsBar.defaultEffort": {
+    "zh": "默认",
+    "en": "Default"
   },
   "ChatOptionsBar.none": {
     "zh": "无",
@@ -4897,6 +4959,10 @@ export const MESSAGES = {
   "ConversationList.created": {
     "zh": "创建时间",
     "en": "Created"
+  },
+  "ConversationList.manualOrder": {
+    "zh": "手动排序",
+    "en": "Manual order"
   },
   "ConversationList.title": {
     "zh": "标题",
@@ -8198,6 +8264,34 @@ export const MESSAGES = {
     "zh": "每小时",
     "en": "Hourly"
   },
+  "RoutineEditor.cron": {
+    "zh": "Cron",
+    "en": "Cron"
+  },
+  "RoutineEditor.cronExpression": {
+    "zh": "Cron 表达式",
+    "en": "Cron expression"
+  },
+  "RoutineEditor.cronHint": {
+    "zh": "分 时 日 月 周。例：0 9 1 * * 每月 1 日 09:00 运行。",
+    "en": "Minute, hour, day of month, month, day of week. Example: 0 9 1 * * runs on the first of each month at 09:00."
+  },
+  "RoutineEditor.cronChecking": {
+    "zh": "正在计算触发时间…",
+    "en": "Checking run times…"
+  },
+  "RoutineEditor.cronUnavailable": {
+    "zh": "暂时无法预览，请重新输入表达式再试。",
+    "en": "Preview is unavailable. Edit the expression to try again."
+  },
+  "RoutineEditor.cronInvalid": {
+    "zh": "表达式无效或没有可触发的日期。",
+    "en": "The expression is invalid or does not match any dates."
+  },
+  "RoutineEditor.cronNextRuns": {
+    "zh": "接下来 5 次运行（{zone}）",
+    "en": "Next 5 runs ({zone})"
+  },
   "RoutineEditor.manual": {
     "zh": "手动",
     "en": "Manual"
@@ -9933,6 +10027,7 @@ export const MESSAGES = {
     "en": "Read-only member {name} uses {agent}, which does not support read-only mode. Change the agent or switch the member to development and testing in team settings."
   },
   "SquadLaunchDialog.editSquad": { "zh": "去修改团队", "en": "Edit team" },
+  "SquadLaunchDialog.memberMode": { "zh": "{name} {mode}", "en": "{name}: {mode}" },
   "SquadLaunchDialog.startDirectly": {
     "zh": "直接开始",
     "en": "Start directly"
@@ -10202,6 +10297,12 @@ export const MESSAGES = {
     "zh": "能力{value1}",
     "en": "Capability{value1}"
   },
+  "Squads.permissionMode": {
+    "zh": "开发权限{value1}",
+    "en": "Development permissions{value1}"
+  },
+  "Squads.followsAgent": { "zh": "跟随智能体（{mode}）", "en": "Follows the agent ({mode})" },
+  "ChatOptionsBar.squadMemberModeThisRun": { "zh": "只在这次团队运行里生效，不改团队设置", "en": "For this team run only; the team's settings stay as they are" },
   "Squads.capability_1905": {
     "zh": "能力",
     "en": "Capability"
@@ -14882,9 +14983,26 @@ export const MESSAGES = {
   "ServerFolder.hidden": {"zh": "显示隐藏项", "en": "Show hidden items"},
   "ServerFolder.choose": {"zh": "选择此文件夹", "en": "Choose this folder"},
   "ServerFolder.chooseFile": {"zh": "选择", "en": "Choose"},
+  "SshConnection.title": {"zh": "SSH 连接详情 · {host}", "en": "SSH connection details · {host}"},
+  "SshConnection.probe": {"zh": "正在通过 SSH 检查服务器", "en": "Checking server over SSH"},
+  "SshConnection.node": {"zh": "正在检查远程 Node.js", "en": "Checking remote Node.js"},
+  "SshConnection.managedNode": {"zh": "正在服务器上准备 Node.js", "en": "Preparing Node.js on the server"},
+  "SshConnection.localNode": {"zh": "正在本机准备 Node.js 安装包", "en": "Preparing the Node.js archive locally"},
+  "SshConnection.sendNode": {"zh": "正在上传并安装 Node.js", "en": "Uploading and installing Node.js"},
+  "SshConnection.backend": {"zh": "正在检查远程后端", "en": "Checking remote backend"},
+  "SshConnection.install": {"zh": "正在上传并安装远程后端", "en": "Uploading and installing remote backend"},
+  "SshConnection.core": {"zh": "正在等待远程 Core 就绪", "en": "Waiting for remote Core"},
+  "SshConnection.tunnel": {"zh": "正在建立 SSH 隧道", "en": "Opening SSH tunnel"},
+  "SshConnection.connect": {"zh": "正在连接远程 Core", "en": "Connecting to remote Core"},
+  "SshConnection.reconnecting": {"zh": "正在重新连接远程 Core", "en": "Reconnecting to remote Core"},
+  "SshConnection.failed": {"zh": "SSH 后端连接失败", "en": "SSH backend connection failed"},
+  "SshConnection.fellBack": {"zh": "SSH 连接失败 · 已切回本机", "en": "SSH connection failed · Using local backend"},
+  "SshConnection.localTasks": {"zh": "当前显示本机的任务和会话。", "en": "Showing this machine’s tasks and conversations."},
+  "SshConnection.elapsed": {"zh": "{seconds} 秒", "en": "{seconds} s"},
   "BackendLocation.title": {"zh": "运行位置", "en": "Runtime location"},
   "BackendLocation.description": {"zh": "切换位置后，Antumi 会重启，并显示所选环境中的项目、任务和会话。", "en": "When you switch locations, Antumi restarts and shows the projects, tasks, and conversations in the selected environment."},
   "BackendLocation.choose": {"zh": "切换位置", "en": "Switch location"},
+  "BackendLocation.manageServers": {"zh": "管理服务器…", "en": "Manage servers…"},
   "BackendLocation.chooseDescription": {"zh": "WSL 发行版里需要装好要用的 Agent。没有 Node 24 时，Antumi 会自动安装。", "en": "Install the Agents you use in the WSL distro. Antumi installs Node 24 there if needed."},
   "BackendLocation.local": {"zh": "本机", "en": "This machine"},
   "BackendLocation.localDescription": {"zh": "这台电脑上的项目和 Agent", "en": "Projects and Agents on this computer"},
@@ -14900,6 +15018,7 @@ export const MESSAGES = {
   "BackendLocation.rechecking": {"zh": "正在检测…", "en": "Checking…"},
   "BackendLocation.confirmLocal": {"zh": "把后端换到本机？", "en": "Move the backend to this machine?"},
   "BackendLocation.confirmWsl": {"zh": "把后端换到 WSL 里的「{distro}」？", "en": "Move the backend to {distro} in WSL?"},
+  "BackendLocation.doNotAskAgain": {"zh": "不再提醒", "en": "Don't ask again"},
   "BackendLocation.confirmBody": {"zh": "Antumi 会立即重启。那边有自己的一份任务、会话和设置，和现在看到的互不相通；切回来时，这边的都还在。", "en": "Antumi restarts right away. That place has its own tasks, conversations and settings, separate from the ones you see now; switching back brings these back."},
   "BackendLocation.confirmAction": {"zh": "切换并重启", "en": "Switch and restart"},
   "BackendLocation.restarting": {"zh": "正在重启…", "en": "Restarting…"},
@@ -14938,12 +15057,13 @@ export const MESSAGES = {
   "BackendLocation.problemStartFix": {"zh": "完整日志在发行版里的 {log}。", "en": "The full log is in {log} inside the distro."},
   "BackendLocation.chooseDescriptionSsh": {"zh": "远程服务器需要运行 Linux、装好要用的 Agent，并支持 SSH 免密码登录。没有 Node 24 时，Antumi 会自动安装。", "en": "The server must run Linux, have the Agents you use installed, and allow SSH login without a password prompt. Antumi installs Node 24 there if needed."},
   "BackendLocation.ssh": {"zh": "服务器 {host}", "en": "{host} over SSH"},
-  "BackendLocation.sshOption": {"zh": "远程服务器（SSH）…", "en": "Remote server (SSH)…"},
+  "BackendLocation.sshOption": {"zh": "连接新的服务器", "en": "Connect a new server"},
   "BackendLocation.sshOptionDescription": {"zh": "在一台 Linux 服务器上运行，用 ssh 连接", "en": "Run on a Linux server, reached with ssh"},
   "BackendLocation.sshHost": {"zh": "服务器", "en": "Server"},
   "BackendLocation.sshHostDescription": {"zh": "ssh 认得的目标：user@host，或 ~/.ssh/config 里的别名。", "en": "What ssh connects to: user@host, or an alias from ~/.ssh/config."},
   "BackendLocation.sshHostInvalid": {"zh": "不能有空格，也不能以 - 开头。", "en": "No spaces, and it cannot start with -."},
   "BackendLocation.sshConnect": {"zh": "连接并重启", "en": "Connect and restart"},
+  "BackendLocation.cancel": {"zh": "取消", "en": "Cancel"},
   "BackendLocation.confirmSsh": {"zh": "把后端换到服务器「{host}」？", "en": "Move the backend to the server {host}?"},
   "BackendLocation.fellBackSsh": {"zh": "服务器「{host}」上的后端没能启动，这次先用本机的，看到的是本机的任务和会话。", "en": "The backend on {host} did not start, so this machine's is in use for now, with this machine's tasks and conversations."},
   "BackendLocation.noticeSsh": {"zh": "服务器「{host}」上的后端没能启动，现在显示的是本机的任务和会话。", "en": "The backend on {host} did not start; this machine's tasks and conversations are shown instead."},
@@ -14960,9 +15080,23 @@ export const MESSAGES = {
   "BackendLocation.problemSshSharedStorageFix": {"zh": "把数据目录移到这台服务器的本地磁盘后重启；或固定连接这一台服务器并接受共享存储，数据库仍在共享盘上，可靠性低于本地磁盘。", "en": "Move the data folder to this server’s local disk and restart, or pin the connection to this one server and accept shared storage; the database then stays on the shared disk, which is less reliable than local storage."},
   "BackendLocation.acceptSharedStorage": {"zh": "接受共享存储并重启", "en": "Accept shared storage and restart"},
   "BackendLocation.saveServer": {"zh": "保存这台服务器", "en": "Save this server"},
-  "BackendLocation.saveServerDescription": {"zh": "重启后仍会出现在下拉栏里，可直接切换；保存不会改变当前连接。", "en": "Keeps this server in the dropdown after a restart so you can switch back to it. Saving does not change the current connection."},
+  "BackendLocation.saveServerDescription": {"zh": "重启后仍会出现在下拉栏里，可直接切换。", "en": "Keeps this server in the dropdown after a restart so you can switch back to it."},
+  "BackendLocation.serverName": {"zh": "名称", "en": "Name"},
+  "BackendLocation.serverNameDescription": {"zh": "给这台服务器起一个名字，下拉栏和切换提示用它显示，下面附 ssh 目标。", "en": "A name for this server, shown in the dropdown and switch prompt with its ssh destination underneath."},
   "BackendLocation.saveServerFailed": {"zh": "没能保存服务器列表，请再试一次。", "en": "Could not save the server list. Try again."},
   "BackendLocation.savedServer": {"zh": "已保存", "en": "Saved"},
+  "BackendLocation.unsavedServer": {"zh": "尚未保存", "en": "Not saved"},
+  "BackendLocation.deleteServerLabel": {"zh": "删除服务器「{host}」", "en": "Remove server {host}"},
+  "BackendLocation.confirmDeleteServer": {"zh": "删除保存的服务器「{host}」？不会断开当前连接。", "en": "Remove the saved server {host}? The current connection stays."},
+  "BackendLocation.deleteServer": {"zh": "删除", "en": "Remove"},
+  "BackendLocation.deleteServerFailed": {"zh": "没能删除服务器，请再试一次。", "en": "Could not remove the server. Try again."},
+  "BackendLocation.save": {"zh": "保存", "en": "Save"},
+  "BackendLocation.saveCurrentServerDescription": {"zh": "当前连接的服务器还没有保存。给它起个名字，保存后不用重启就能在下拉栏里找到它。", "en": "The server you are on is not saved yet. Name it to find it in the dropdown without restarting."},
+  "BackendLocation.renameServerLabel": {"zh": "重命名服务器「{host}」", "en": "Rename server {host}"},
+  "BackendLocation.renameServerFailed": {"zh": "没能改名，请再试一次。", "en": "Could not rename the server. Try again."},
+  "BackendLocation.switchConfirmOff": {"zh": "切换前不再询问", "en": "No confirmation before switching"},
+  "BackendLocation.switchConfirmOffDescription": {"zh": "勾选过「不再提醒」。恢复后，切换位置会再次先确认。", "en": "You chose Don't ask again. Restore it to confirm before switching again."},
+  "BackendLocation.restoreSwitchConfirm": {"zh": "恢复询问", "en": "Ask again"},
   "BackendLocation.allowSharedStorage": {"zh": "允许共享数据目录", "en": "Allow a shared data folder"},
   "BackendLocation.allowSharedStorageDescription": {"zh": "「{host}」上的 Antumi 数据位于共享文件系统时仍允许连接。只应固定连接这一台服务器；更改后 Antumi 会重启。", "en": "Allow connecting when Antumi's data on {host} is on a shared filesystem. Keep the backend on this one server; the app restarts after a change."},
   "BackendLocation.confirmSharedStorage": {"zh": "「{host}」上的 Antumi 数据位于共享文件系统。接受后请只在这一台服务器上运行后端；数据库仍在共享盘上，可靠性低于本地磁盘。", "en": "Antumi data on {host} is on a shared filesystem. After accepting, run the backend on this one server only; the database stays on the shared disk, which is less reliable than local storage."},
@@ -15688,5 +15822,17 @@ export const MESSAGES = {
   "CodingRules.importWarnFallbackRaw": {"zh": "该 {format} 文件不是 Antumi 规则包格式，已按原文导入到规则正文。", "en": "This {format} file is not an Antumi rule bundle; imported verbatim into rule content."},
   "CodingRules.nativeFilterAll": {"zh": "全部 Agent（{count}）", "en": "All agents ({count})"},
   "CodingRules.nativeFilterCurrent": {"zh": "当前预览 Agent（{count}）", "en": "Selected agent ({count})"},
-  "CodingRules.nativeReadByCurrent": {"zh": "当前预览会读取", "en": "Read by previewed agent"}
+  "CodingRules.nativeReadByCurrent": {"zh": "当前预览会读取", "en": "Read by previewed agent"},
+  "CodingRules.trashNative": {"zh": "移入回收站", "en": "Move to Trash"},
+  "CodingRules.trashingNative": {"zh": "移入中…", "en": "Moving…"},
+  "CodingRules.trashNativeConfirmTitle": {"zh": "将原生规则文件移入回收站？", "en": "Move native rule file to Trash?"},
+  "CodingRules.trashNativeConfirmUser": {"zh": "路径：{path}\n\n文件将移入系统回收站（可随时还原），不会被永久删除。移除后，脱离 Antumi 直接在终端或 IDE 单独运行对应 Agent 时，将不再自动加载此文件。", "en": "Path: {path}\n\nThis file will be moved to the system Trash (recoverable) rather than permanently deleted. Running the agent outside Antumi will no longer load it automatically."},
+  "CodingRules.trashNativeConfirmProject": {"zh": "路径：{path}\n\n文件将移入系统回收站（可随时还原）。移除后，脱离 Antumi 单独运行对应 Agent 时将不再加载此文件；且此文件位于项目目录内，可能产生 Git 变更，团队协作仓库请谨慎操作。", "en": "Path: {path}\n\nThis file will be moved to the system Trash (recoverable). Running the agent outside Antumi will no longer load it, and removing a project file may create Git changes in a shared repository."},
+  "CodingRules.trashNativeConfirmButton": {"zh": "移入回收站", "en": "Move to Trash"},
+  "CodingRules.trashNativeSuccess": {"zh": "已将「{path}」移入系统回收站，如需恢复可在回收站还原。", "en": "Moved \"{path}\" to the system Trash. Restore it from Trash if needed."},
+  "CodingRules.trashNativeRemoteUnsupported": {"zh": "当前后端运行在 WSL 或远程服务器上，暂不支持通过本机回收站删除远端规则文件。", "en": "The backend is running on WSL or a remote server; moving remote rule files to the local Trash is not supported."},
+  "CodingRules.trashNativeNotFound": {"zh": "找不到该原生规则文件，或该文件不在允许操作的原生规则范围内。", "en": "This native rule file could not be found or is outside the allowed native rule locations."},
+  "CodingRules.trashNativeCoreUnavailable": {"zh": "暂时无法连接核心服务校验该文件，请稍后重试。", "en": "Could not verify the file with core. Try again in a moment."},
+  "CodingRules.trashNativeFailed": {"zh": "移入系统回收站失败：{detail}", "en": "Failed to move file to Trash: {detail}"},
+  "CodingRules.trashNativeFailedGeneric": {"zh": "移入系统回收站失败，请检查文件是否被其他程序占用后重试。", "en": "Failed to move file to Trash. Check whether another program is using it and try again."}
 } as const

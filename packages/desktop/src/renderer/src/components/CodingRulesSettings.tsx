@@ -42,6 +42,8 @@ import {
   workModeLabel
 } from '../coding-rules-presentation'
 import { askConfirm } from '../confirm-dialog'
+import { canTrashNativeRuleFile, trashNativeRuleFile } from '../desktop-bridge'
+import type { NativeRuleTrashReason } from '../../../shared/native-rule-trash'
 import { t, tr } from '../i18n'
 import { useInstalledAgents } from '../installed-agents'
 import { isShortcut, useShortcutLabel } from '../keyboard-shortcuts'
@@ -545,6 +547,21 @@ function RuleRow({
   )
 }
 
+function trashNativeErrorText(reason: NativeRuleTrashReason, detail?: string): string {
+  switch (reason) {
+    case 'remote-backend': return t('CodingRules.trashNativeRemoteUnsupported')
+    case 'not-found': return t('CodingRules.trashNativeNotFound')
+    case 'core-unavailable': return t('CodingRules.trashNativeCoreUnavailable')
+    case 'trash-failed':
+      return detail
+        ? t('CodingRules.trashNativeFailed', { detail })
+        : t('CodingRules.trashNativeFailedGeneric')
+    case 'invalid-sender':
+    case 'invalid-request':
+      return t('CodingRules.trashNativeFailedGeneric')
+  }
+}
+
 function RulePreviewSection({
   rules,
   projects,
@@ -562,8 +579,12 @@ function RulePreviewSection({
   const [preview, setPreview] = useState<CodingRulesPreview | null>(null)
   const [loading, setLoading] = useState(false)
   const [importingPath, setImportingPath] = useState<string | null>(null)
+  const [trashingPath, setTrashingPath] = useState<string | null>(null)
+  const [nativeRefreshKey, setNativeRefreshKey] = useState(0)
+  const [trashedNotice, setTrashedNotice] = useState<string | null>(null)
   const previewWorkModeId = useId()
   const nativeFilterId = useId()
+  const canTrashNative = canTrashNativeRuleFile()
 
   const projectOptions = useMemo(() => {
     const all = new Set<string>(projects)
@@ -576,6 +597,10 @@ function RulePreviewSection({
     for (const kind of AGENT_KINDS) if (!ordered.includes(kind)) ordered.push(kind)
     return ordered
   }, [installed])
+
+  useEffect(() => {
+    setTrashedNotice(null)
+  }, [projectPath])
 
   useEffect(() => {
     let active = true
@@ -591,19 +616,51 @@ function RulePreviewSection({
       setLoading(false)
     })
     return () => { active = false }
-  }, [agent, projectPath, workMode, rules])
+  }, [agent, projectPath, workMode, rules, nativeRefreshKey])
 
   const allNative = preview?.nativeFiles ?? []
   const currentNative = allNative.filter((file) => file.agents.includes(agent))
   const shownNative = nativeScopeFilter === 'current' ? currentNative : allNative
+  const nativeActionBusy = importingPath !== null || trashingPath !== null
 
   const importNative = async (file: NativeRuleFile) => {
-    if (importingPath) return
+    if (nativeActionBusy) return
     setImportingPath(file.path)
     try {
       await onImportNative(file, projectPath || null)
     } finally {
       setImportingPath(null)
+    }
+  }
+
+  const trashNative = async (file: NativeRuleFile) => {
+    if (nativeActionBusy) return
+    const confirmed = await askConfirm({
+      title: t('CodingRules.trashNativeConfirmTitle'),
+      message: t(
+        file.scope === 'project'
+          ? 'CodingRules.trashNativeConfirmProject'
+          : 'CodingRules.trashNativeConfirmUser',
+        { path: file.path }
+      ),
+      confirm: t('CodingRules.trashNativeConfirmButton'),
+      danger: true
+    })
+    if (!confirmed) return
+    setTrashingPath(file.path)
+    try {
+      const result = await trashNativeRuleFile({
+        path: file.path,
+        projectPaths: projectPath ? [projectPath] : []
+      })
+      if (result.ok) {
+        setTrashedNotice(t('CodingRules.trashNativeSuccess', { path: result.displayPath }))
+        setNativeRefreshKey((count) => count + 1)
+      } else {
+        showError(trashNativeErrorText(result.reason, result.detail))
+      }
+    } finally {
+      setTrashingPath(null)
     }
   }
 
@@ -736,6 +793,9 @@ function RulePreviewSection({
                   </>
                 )}
               </div>
+              {trashedNotice && (
+                <p className="coding-rules-native-notice" role="status">{trashedNotice}</p>
+              )}
               {shownNative.length === 0 ? (
                 <p className="muted" style={{ marginTop: 8 }}>{t('CodingRules.nativeEmpty')}</p>
               ) : (
@@ -761,18 +821,28 @@ function RulePreviewSection({
                             )}
                           </span>
                         </div>
-                        <span className="chat-stage-rules-item-left">
+                        <span className="coding-rules-native-actions">
                           <span className="coding-rules-tag">
                             {file.scope === 'project' ? t('CodingRules.nativeProject') : t('CodingRules.nativeGlobal')}
                           </span>
                           <button
                             type="button"
                             className="link-button"
-                            disabled={importingPath !== null}
+                            disabled={nativeActionBusy}
                             onClick={() => void importNative(file)}
                           >
                             {t('CodingRules.importFromNative')}
                           </button>
+                          {canTrashNative && (
+                            <button
+                              type="button"
+                              className="link-button coding-rules-trash-link"
+                              disabled={nativeActionBusy}
+                              onClick={() => void trashNative(file)}
+                            >
+                              {trashingPath === file.path ? t('CodingRules.trashingNative') : t('CodingRules.trashNative')}
+                            </button>
+                          )}
                         </span>
                       </li>
                     )

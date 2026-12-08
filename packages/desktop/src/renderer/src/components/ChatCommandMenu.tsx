@@ -48,7 +48,7 @@ function CommandOption({ entry, id, active, onHover, onPick }: {
 // skills. Enter runs the one picked (the user's own expands into the input, a solo leading agent
 // command is sent, a skill or mid-text pick waits in the input), Tab only completes its name,
 // Esc puts the list away until the text changes.
-export function useChatCommandMenu({ text, caret = text.length, mentions = [], entries, agentLabel, input, sendCommand, completeOnly = false, loading = false }: {
+export function useChatCommandMenu({ text, caret = text.length, mentions = [], entries, agentLabel, input, sendCommand, completeOnly = false, loading = false, suppressed = false }: {
   text: string
   caret?: number
   mentions?: readonly Pick<Mention, 'start' | 'end'>[]
@@ -58,6 +58,7 @@ export function useChatCommandMenu({ text, caret = text.length, mentions = [], e
   sendCommand: (text: string) => void
   completeOnly?: boolean
   loading?: boolean
+  suppressed?: boolean
 }): {
   menu: ReactNode
   inputProps: InputProps
@@ -76,7 +77,7 @@ export function useChatCommandMenu({ text, caret = text.length, mentions = [], e
     return [...matches.filter((entry) => entry.source === 'antumi'), ...agent.filter((entry) => entry.kind !== 'skill'), ...agent.filter((entry) => entry.kind === 'skill')]
   }, [entries, range?.leading, query, getLocale()])
   // Mid-text, a list still loading would take the Enter meant to send the message.
-  const open = query !== null && text !== closedAt && (shown.length > 0 || (loading && range?.leading === true))
+  const open = !suppressed && query !== null && text !== closedAt && (shown.length > 0 || (loading && range?.leading === true))
   const active = Math.min(highlight, shown.length - 1)
   useEffect(() => setHighlight(0), [query, range?.leading])
   useEffect(() => {

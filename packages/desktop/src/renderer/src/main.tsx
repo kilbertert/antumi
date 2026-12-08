@@ -22,6 +22,7 @@ import { SettingsPage } from './components/SettingsPage'
 import { applyTitleBar } from './desktop-bridge'
 import { startInboxSeen } from './inbox-news'
 import { startNotifications } from './notifications'
+import { startWatchedNotifications } from './watched-notifications'
 import { startDisabledAgentsMirror } from './installed-agents'
 import { startUnattendedWidenedNotice } from './unattended-widened'
 import { startProjectColorsMirror } from './project-colors'
@@ -63,6 +64,7 @@ if (popup) {
   startUnsavedEditRetries()
   startWorktreeUpdates()
   startNotifications()
+  startWatchedNotifications()
   startInboxSeen()
   startDisabledAgentsMirror()
   startUnattendedWidenedNotice()

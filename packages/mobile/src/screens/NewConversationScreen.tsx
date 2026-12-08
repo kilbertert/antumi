@@ -34,8 +34,11 @@ export function NewConversationScreen() {
   const [picking, setPicking] = useState(false)
   const browse = useSession((s) => s.welcome?.access === 'operate' && s.welcome.features.includes('mobile-project-folders'))
   const usage = useSession((s) => s.usage)
+  const providers = useSession((s) => s.providers)
   const now = useNow()
-  const exhausted = agent && !options?.modelProvider ? exhaustedText(usage?.find((each) => each.agent === agent), modelText(options?.model), now) : null
+  const exhausted = options?.modelProvider
+    ? exhaustedText(providers.find((each) => each.id === options.modelProvider)?.planUsage, modelText(options.model), now)
+    : agent ? exhaustedText(usage?.find((each) => each.agent === agent), modelText(options?.model), now) : null
   const unasked = picked.find((path) => !(path in git))
   useEffect(() => {
     if (!unasked) return

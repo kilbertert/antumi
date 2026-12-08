@@ -24,6 +24,7 @@ import {
   type TaskStatus
 } from '@antumi/protocol'
 import { openChatWhileStarting, perform, selectTask, setInspectorOpen, setSchedulesOpen, showTaskChanges, showView, updateTask, useChatOptionsSupported, useCodingRulesEnabled, useConversationRuleSnapshots, useCore, useSchedulesSupported, useTaskCancelSupported, useTaskLaunchSupported, useTaskRedoInPlace, useTaskRowsSupported, useWireLogShown, useWorktreesSupported, type TaskView } from '../core-store'
+import { performStart } from '../start-report'
 import { summarizeConversationRules } from '../coding-rules-presentation'
 import { resolveModel, useAgentCatalog } from '../agent-models'
 import { reasonText, STATUS_HINT, STATUS_LABEL } from '../labels'
@@ -415,7 +416,7 @@ function ScheduleButton({ task, dependencies, labelled }: { task: Task; dependen
 async function startNow(task: Task, launch: TaskLaunch): Promise<void> {
   if (!task.agent || (!onProvider(task) && !await confirmQuota(task.agent, modelText(launch.model)))) return
   const bypass = useCore.getState().rpc?.features.includes('chat-options') ? { allowBypass: true } : {}
-  await openChatWhileStarting(task.id, () => perform((rpc) => rpc.call('tasks.start', { id: task.id, ...bypass, ...launchOptions(launch) })))
+  await openChatWhileStarting(task.id, () => performStart(() => useCore.getState().tasks[task.id]?.conversationId, (rpc) => rpc.call('tasks.start', { id: task.id, ...bypass, ...launchOptions(launch) })))
 }
 
 function startLabel(mode: ChatPermissionMode): string {

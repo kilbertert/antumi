@@ -28,6 +28,13 @@ export function unattendedPermission(agent: AgentKind, mode: UnattendedMode, off
   return wanted.find((each) => offered.includes(each)) ?? null
 }
 
+// The mode an agent asks least in, of those offered, for a member nobody picked one for (a group
+// chat's, a team's developer): bypass where offered, else its careful unattended mode; null where
+// it has neither.
+export function leastAskingMode(agent: AgentKind, offered: readonly ChatPermissionMode[]): ChatPermissionMode | null {
+  return offered.includes('bypass') ? 'bypass' : unattendedPermission(agent, 'acceptEdits', offered)
+}
+
 // Resolves the global default permission mode against what the agent currently offers.
 // When globalDefault is unset, keeps the agent's own default; when set but not offered,
 // falls back to the agent's own default and reports fallback: true.

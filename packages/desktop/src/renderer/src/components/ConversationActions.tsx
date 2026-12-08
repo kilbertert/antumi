@@ -2,6 +2,7 @@ import { editAgentProfile, openAgentProfile } from './AgentProfiles'
 import { t } from '../i18n'
 import { agentDescriptor, canReuseConversation, ChatPermissionMode, type AgentKind, type ChatReference, type ChatImage, type ChatItem, type Conversation } from '@antumi/protocol'
 import { openBeside, openConversationDraft, perform, readsByInstruction, reusableAgentAccount, reusableAgentProfile, selectConversation, selectTask, showView, useConversationArchiveSupported, useConversationPinSupported, useCore } from '../core-store'
+import { performStart } from '../start-report'
 import { proposeHandoff } from '../chat-handoff'
 import { agentLabel } from '../labels'
 import { offerDraft } from '../chat-drafts'
@@ -139,7 +140,7 @@ export function startOptions(): { allowBypass?: boolean } {
 export async function continueConversation(id: string) {
   const agent = useCore.getState().conversations[id]?.agent
   if (agent && !await confirmQuota(agent)) return null
-  return perform((rpc) => rpc.call('conversations.continue', { id, ...startOptions() }))
+  return performStart(() => id, (rpc) => rpc.call('conversations.continue', { id, ...startOptions() }))
 }
 
 export function stopConversation(id: string) {

@@ -31,6 +31,22 @@ it('sends the live failure through the system notification bridge once and honor
     title: 'Antumi', body: expect.stringMatching(/团队成员工作失败 · 模型服务不可用|team member’s work failed · Model service unavailable/), target: { kind: 'conversation', id: conversationId }
   })
 })
+
+it('opens what a notification from another backend left, once core answers', async () => {
+  vi.resetModules()
+  const takePendingOpen = vi.fn(async () => ({ kind: 'task', id: 't' }))
+  vi.stubGlobal('window', { antumi: { notify: vi.fn(async () => {}), setBadge: vi.fn(async () => {}), onNotificationClick: vi.fn(), takePendingOpen } })
+  vi.stubGlobal('document', { hasFocus: () => true })
+  const { useCore: freshCore } = await import('./core-store')
+  const { startNotifications: freshStart } = await import('./notifications')
+  const pendingTask = Task.parse({ id: 't', title: '被通知的任务', details: '', status: 'running', repos: [], dependsOn: [], agent: 'claude', createdAt: 1, updatedAt: 1 })
+  freshCore.setState({ ...freshCore.getInitialState(), connection: 'connecting', tasks: { t: pendingTask } }, true)
+  freshStart()
+  freshCore.setState({ connection: 'connected' })
+  await vi.waitFor(() => expect(freshCore.getState().selectedId).toBe('t'))
+  expect(takePendingOpen).toHaveBeenCalledOnce()
+})
+
 it('routes squad member blocking requests to the request popup when enabled and falls back to system notifications when unavailable', async () => {
   vi.resetModules()
   const { useCore: freshCore } = await import('./core-store')

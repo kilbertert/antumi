@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { agentSupportsReadOnly, squadReadOnlyIssues, type AgentKind, type ChatPermissionMode, type AgentProfile, type Squad, type SquadFields, type SquadMember, type SquadReadOnlyIssue, type SquadRun } from '@antumi/protocol'
+import { agentDescriptor, agentSupportsReadOnly, squadMemberMode, squadMemberOwnMode, squadReadOnlyIssues, startModes, type AgentKind, type ChatPermissionMode, type AgentProfile, type Squad, type SquadFields, type SquadMember, type SquadReadOnlyIssue, type SquadRun } from '@antumi/protocol'
 import { perform, selectSquad, useCore } from './core-store'
 import { setPreference, usePreferences } from './preferences'
 import { replaySummaryChanges } from './attention-summaries'
@@ -35,6 +35,22 @@ export function defaultAddedMember(installed: readonly AgentKind[], providerFor:
   const reader = installed.find(agentSupportsReadOnly)
   const agent = reader ?? installed[0] ?? 'claude'
   return { id: createId(), name, agent, modelProvider: providerFor(agent), model: null, effort: null, role: '', capability: reader ? 'readOnly' : 'develop' }
+}
+
+// Each developer of a team with the mode it works in, as core settles it when the team starts with
+// leave to bypass, which a launch gives (squadMemberMode). runtimeOf: the backend an agent runs on
+// here; onProvider: whether a member runs on a model provider. Whether its model takes auto is not
+// known without its catalog, so a pick of auto, which core checked on save, counts as offered.
+export function squadMemberModes(squad: Pick<Squad, 'members' | 'leaderId'>, profiles: Readonly<Record<string, AgentProfile>>,
+  runtimeOf: (agent: AgentKind) => string | null, onProvider: (member: SquadMember) => boolean): { member: SquadMember; mode: ChatPermissionMode }[] {
+  return squad.members.filter((member) => member.id !== squad.leaderId && member.capability === 'develop').map((each) => {
+    const profile = each.profileId ? profiles[each.profileId] : undefined
+    const member = profile ? { ...resolveSquadMembers([each], profiles)[0]!, profile } : each
+    const provider = onProvider(member)
+    const offered = startModes(member.agent, undefined, (provider ? agentDescriptor(member.agent).providerBackend : undefined) ?? runtimeOf(member.agent), provider)
+    const own = squadMemberOwnMode(member)
+    return { member, mode: squadMemberMode(member, own === 'auto' && !offered.includes('auto') ? [...offered, own] : offered) }
+  })
 }
 
 export function squadModeLabel(mode: ChatPermissionMode): string {

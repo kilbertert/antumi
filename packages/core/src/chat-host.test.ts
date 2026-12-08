@@ -937,6 +937,66 @@ describe('ChatHost', () => {
     await expect(opening).rejects.toMatchObject({ reason: 'chat-start-failed', message: expect.stringContaining('Invalid API key') })
   })
 
+  it('keeps what a stage showed when its start failed, after the stage has gone', async () => {
+    const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+    daemon.deliver = (event) => {
+      if (event.event === 'exit') host.handleExit(event.sessionId, event.exitCode)
+    }
+    daemon.answerInit = false
+    const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+    daemon.sessions.get(sessionId)!.stderr = 'Invalid API key · Please run /login'
+    const opening = host.open(STAGE, sessionId, 0, true).catch((error: unknown) => error)
+    queueMicrotask(() => daemon.exit(sessionId, 1))
+    const error = await opening
+    expect(error).toMatchObject({ reason: 'chat-start-failed' })
+    expect(host.owns(sessionId)).toBe(false)
+    const snapshot = host.startSnapshot(error, sessionId)
+    expect(snapshot?.stderr).toContain('Invalid API key')
+    expect(snapshot?.records).toContainEqual(expect.objectContaining({ dir: 'out', frame: expect.objectContaining({ request_id: 'antumi-init' }) }))
+    expect(host.startSnapshot(new Error('another'), sessionId)).toBeNull()
+  })
+
+  it('keeps the start of stderr a long traceback would push out of the tail', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+      daemon.answerInit = false
+      const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+      daemon.sessions.get(sessionId)!.stderr = 'Access token expired. Refreshing silently...\n'
+      const opening = host.open(STAGE, sessionId, 0, true).catch((error: unknown) => error)
+      // Attached: what follows comes as events.
+      await vi.advanceTimersByTimeAsync(0)
+      host.handleStderr(sessionId, 'Traceback line\n'.repeat(2_000))
+      host.handleStderr(sessionId, 'TransportError: Read timed out.\n')
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      const snapshot = host.startSnapshot(await opening, sessionId)
+      expect(snapshot?.stderr).toMatch(/^Access token expired\. Refreshing silently\.\.\.\n/)
+      expect(snapshot?.stderr).toMatch(/chars omitted/)
+      expect(snapshot?.stderr).toMatch(/TransportError: Read timed out\.\n$/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps what a stage showed when its start timed out', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+      daemon.answerInit = false
+      const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+      daemon.sessions.get(sessionId)!.stderr = 'credential_manager.py:529] Access token expired. Refreshing silently...'
+      const opening = host.open(STAGE, sessionId, 0, true).catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      const error = await opening
+      expect(error).toMatchObject({ reason: 'chat-start-timeout' })
+      const snapshot = host.startSnapshot(error, sessionId)
+      expect(snapshot?.stderr).toContain('Access token expired')
+      expect(snapshot?.records.map((record) => record.dir)).toContain('out')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('fails the start in plain text, without the colours the agent printed in', async () => {
     const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
     daemon.deliver = (event) => {

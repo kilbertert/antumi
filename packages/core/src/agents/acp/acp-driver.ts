@@ -560,8 +560,9 @@ export class AcpDriver implements ChatDriver {
     const catalog = modelId ? this.thoughts.get(modelId) : undefined
     const configId = live?.id ?? catalog?.id
     const allowed = live ? valuesOf(live) : catalog?.values ?? []
-    if (!configId || !allowed.some((entry) => entry.value === value)) throw new Rejection('chat-option-invalid', `${this.name} 没有提供 effort: ${value}`)
-    return rpc(id, 'session/set_config_option', { sessionId: this.session, configId, value })
+    const wanted = allowed.find((entry) => entry.value === value) ?? allowed.find((entry) => this.effortValue(entry.value) === value)
+    if (!configId || !wanted) throw new Rejection('chat-option-invalid', `${this.name} 没有提供 effort: ${value}`)
+    return rpc(id, 'session/set_config_option', { sessionId: this.session, configId, value: wanted.value })
   }
 
   private modelChange(request: Request): boolean {
@@ -1170,7 +1171,12 @@ export class AcpDriver implements ChatDriver {
 
   private current(option: ChatOption): string | null {
     const category = option === 'permissionMode' ? 'mode' : option === 'model' ? 'model' : 'thought_level'
-    return this.config.find((entry) => entry.category === category)?.currentValue ?? null
+    const value = this.config.find((entry) => entry.category === category)?.currentValue ?? null
+    return option === 'effort' && value !== null ? this.effortValue(value) : value
+  }
+
+  private effortValue(value: string): string {
+    return value === '' ? this.dialect.emptyEffort ?? value : value
   }
 
   private readModels(models: { value: string; name: string; contextWindow?: number | null; costRate?: string | null; configOptions: AcpConfig[] }[]): void {
@@ -1179,7 +1185,7 @@ export class AcpDriver implements ChatDriver {
       const thought = model.configOptions.find((config) => config.category === 'thought_level')
       const values = thought ? valuesOf(thought) : []
       if (thought && values.length) this.thoughts.set(model.value, { id: thought.id, name: thought.name, values })
-      return { id: model.value, label: model.name, description: null, efforts: values.map((entry) => entry.value), isDefault: false, ...(model.contextWindow != null ? { contextWindow: model.contextWindow } : {}), ...(model.costRate != null ? { costRate: model.costRate } : {}) }
+      return { id: model.value, label: model.name, description: null, efforts: values.map((entry) => this.effortValue(entry.value)), isDefault: false, ...(model.contextWindow != null ? { contextWindow: model.contextWindow } : {}), ...(model.costRate != null ? { costRate: model.costRate } : {}) }
     })
   }
 
@@ -1261,7 +1267,7 @@ export class AcpDriver implements ChatDriver {
     let config = this.config.map((entry) => entry.id === value?.configId || (category && entry.category === category) ? { ...entry, currentValue: nextValue ?? entry.currentValue } : entry)
     if (dropping) config = config.filter((entry) => entry.category !== 'thought_level')
     const configId = value?.configId
-    if (configId && nextValue && !config.some((entry) => entry.id === configId)) {
+    if (configId && nextValue !== undefined && !config.some((entry) => entry.id === configId)) {
       const thought = this.thoughts.get(config.find((entry) => entry.category === 'model')?.currentValue ?? '')
       if (thought?.id === configId) {
         config = [...config, { id: thought.id, name: thought.name, category: 'thought_level', currentValue: nextValue, options: thought.values }]
@@ -1286,8 +1292,15 @@ export class AcpDriver implements ChatDriver {
       permissionMode: commanded ? this.held : this.inProcessBypass() ? 'bypass' : (mode ? this.antumiMode(mode.currentValue) : null),
       permissionModes: commanded ? this.commandModes() : permissionModes,
       model: model?.currentValue ?? null,
-      models: model ? this.offered(valuesOf(model)).map((entry) => ({ id: entry.value, label: entry.name, description: entry.description ?? null, ...(entry.contextWindow != null ? { contextWindow: entry.contextWindow } : {}), ...(entry.costRate != null ? { costRate: entry.costRate } : {}), efforts: this.models.find((one) => one.id === entry.value)?.efforts ?? (entry.value === model.currentValue ? (effort ? valuesOf(effort).map((one) => one.value) : []) : this.thoughts.get(entry.value)?.values.map((one) => one.value) ?? []), isDefault: entry.value === (this.catalogOnly ? (this.defaultModel ?? model.currentValue) : model.currentValue) })) : [],
-      effort: effort?.currentValue ?? null
+      models: model ? this.offered(valuesOf(model)).map((entry) => {
+        const live = entry.value === model.currentValue ? effort : undefined
+        const levels = entry.value === model.currentValue ? (live ? valuesOf(live) : []) : this.thoughts.get(entry.value)?.values
+        // Use the same live choices as changeEffort when the catalog can still list an empty default.
+        const listed = live && this.dialect.emptyEffort ? undefined : this.models.find((one) => one.id === entry.value)?.efforts
+        const efforts = listed ?? levels?.map((level) => this.effortValue(level.value)) ?? []
+        return { id: entry.value, label: entry.name, description: entry.description ?? null, ...(entry.contextWindow != null ? { contextWindow: entry.contextWindow } : {}), ...(entry.costRate != null ? { costRate: entry.costRate } : {}), efforts, isDefault: entry.value === (this.catalogOnly ? (this.defaultModel ?? model.currentValue) : model.currentValue) }
+      }) : [],
+      effort: effort ? this.effortValue(effort.currentValue) : null
     })
     this.enforceLockedMode()
   }

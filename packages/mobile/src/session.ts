@@ -9,6 +9,7 @@ import {
   ChatItem,
   Conversation,
   MAX_ATTACHMENT_BYTES,
+  MAX_CHAT_FILES,
   MAX_CHAT_IMAGES,
   RPC_ERROR,
   RpcError,
@@ -57,8 +58,10 @@ import { offlinePreference } from './offline-preferences'
 import { push, reset, useNavigation, type Route } from './navigation'
 import { reconcileDeliveries, type ChatDelivery } from './chat-deliveries'
 import { requestFailure as failure } from './request-failure'
+import { quotaProviders } from './quota-text'
 import { quotaNotices, conversationOnScreen, forgetPush, onPushChanged, pushOwnsAlert, stopPush, syncPush } from './push'
 import { dropCache, loadComputers, loadSettings, phoneKey, readCache, saveComputers, saveSettings, writeCache, type Computer, type ConversationListSettings, type Settings, DEFAULT_CONVERSATION_LIST } from './storage'
+import { appendUploadedFiles, textWithoutUploadedFiles, uploadedFiles, type UploadedFile } from './uploaded-files'
 
 // The phone's one link to a computer at a time, and what it holds of it. After every connect it
 // reads everything again rather than catching up (docs/MOBILE.md, 断线恢复与冲突).
@@ -67,7 +70,7 @@ export type LinkStatus = 'idle' | 'connecting' | 'online' | 'offline' | 'disconn
 export type ChatView = { items: ChatItem[]; before: string | null; truncated: boolean }
 // Images in a draft are already uploaded, so they belong to the computer they went to.
 export type DraftImage = { id: string; width: number; height: number }
-export type Draft = { text: string; images: DraftImage[]; references?: ChatReference[] }
+export type Draft = { text: string; images: DraftImage[]; files?: UploadedFile[]; references?: ChatReference[] }
 export const EMPTY_DRAFT: Draft = { text: '', images: [] }
 
 type State = {
@@ -88,6 +91,8 @@ type State = {
   defaultPermissionMode: ChatPermissionMode | null | undefined
   // Project folder colours synced from the connected computer, by projectColorKey.
   projectColors: Readonly<Record<string, ProjectColor>>
+  // Agents turned off on the connected computer; undefined until synced when supported.
+  disabledAgents: readonly AgentKind[] | undefined
   // Each agent's usage limits on this computer; null until it says, or when it cannot.
   usage: AgentUsage[] | null
   // The computer's saved agents (agent-mobile); null until it says, or where it cannot.
@@ -115,6 +120,7 @@ export const useSession = create<State>()(() => ({
   providers: [],
   defaultPermissionMode: undefined,
   projectColors: {},
+  disabledAgents: undefined,
   usage: null,
   agents: null,
   drafts: {},
@@ -138,7 +144,9 @@ let generation = 0
 let attempt = 0
 let cacheTimer: ReturnType<typeof setTimeout> | null = null
 let backgroundAt: number | null = null
-const watched = new Set<string>()
+// A conversation can be open in more than one place at once: a chat screen and the caller's
+// handed-out card. Only the last watcher may stop the server-side watch.
+const watched = new Map<string, number>()
 const opened: string[] = []
 let computerWrites = Promise.resolve()
 let settingWrites = Promise.resolve()
@@ -539,7 +547,7 @@ async function openNotification(): Promise<void> {
         if (target.startsWith('provider/')) {
           const providers = await link.call('modelProviders.list', {})
           if (connection === link) useSession.setState({ providers })
-          return providers.some((provider) => 'provider/' + provider.id === target && provider.newApiThreshold != null)
+          return quotaProviders(providers).some((provider) => 'provider/' + provider.id === target)
         }
         const usage = await link.call('usage.list', { windowKinds: [...USAGE_WINDOW_KINDS] })
         if (connection === link) useSession.setState({ usage })
@@ -698,7 +706,7 @@ function resumeLink(): void {
   const state = useSession.getState()
   const computer = computerOf(state)
   if (!computer || computer.paused) return
-  if (connection && Platform.OS === 'android') probe(connection)
+  if (connection) probe(connection)
   else if (state.status === 'offline' || state.status === 'idle') void connectComputer(computer, false)
 }
 
@@ -829,7 +837,7 @@ async function connectComputer(computer: Computer, explicit: boolean): Promise<v
     watched.clear()
     opened.length = 0
   }
-  useSession.setState({ current: computerKey, status: 'connecting', defaultPermissionMode: undefined, ...(switching ? { welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], projectColors: {}, usage: null, agents: null, drafts: {}, deliveries: {} } : {}) })
+  useSession.setState({ current: computerKey, status: 'connecting', defaultPermissionMode: undefined, disabledAgents: undefined, ...(switching ? { welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], projectColors: {}, usage: null, agents: null, drafts: {}, deliveries: {} } : {}) })
   if (switching || explicit) startBackgroundConnection()
   // The stored choice applies while the handshake runs too, so a cold start during the same outage
   // neither counts down for a notice that was already shown nor for one that is turned off.
@@ -869,7 +877,7 @@ function revoked(computerKey: string): void {
   clearImages()
   dropCache(computerKey)
   forgetPush(computerKey)
-  useSession.setState({ status: 'revoked', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, usage: null, agents: null, drafts: {}, deliveries: {} })
+  useSession.setState({ status: 'revoked', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, disabledAgents: [], usage: null, agents: null, drafts: {}, deliveries: {} })
   void updateComputers((computers) => computers.map((each) => each.key === computerKey ? { ...each, paused: 'revoked' } : each)).catch(() => {})
 }
 
@@ -956,13 +964,15 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
   })
   const hasDefaultMode = welcome.features.includes('default-permission-mode')
   const hasProjectColors = welcome.features.includes('project-colors')
-  if (hasDefaultMode || hasProjectColors) {
-    link.on('mobile.chatDefaultsChanged', ({ defaultPermissionMode, projectColors }) => {
+  const hasDisabledAgents = welcome.features.includes('mobile-disabled-agents')
+  if (hasDefaultMode || hasProjectColors || hasDisabledAgents) {
+    link.on('mobile.chatDefaultsChanged', ({ defaultPermissionMode, projectColors, disabledAgents }) => {
       if (connection !== link) return
       chatDefaultsRevision++
       useSession.setState({
         ...(hasDefaultMode ? { defaultPermissionMode } : {}),
-        ...(hasProjectColors && projectColors !== undefined ? { projectColors: normalizeProjectColors(projectColors) } : {})
+        ...(hasProjectColors && projectColors !== undefined ? { projectColors: normalizeProjectColors(projectColors) } : {}),
+        ...(hasDisabledAgents && disabledAgents !== undefined ? { disabledAgents } : {})
       })
     })
   }
@@ -1008,6 +1018,7 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
   })
   useSession.setState({
     status: 'online', welcome, defaultPermissionMode: hasDefaultMode ? undefined : null,
+    disabledAgents: hasDisabledAgents ? undefined : [],
     ...(!hasProjectColors ? { projectColors: {} } : {}),
     ...(!welcome.features.includes('mobile-routines') ? { routines: null } : {})
   })
@@ -1084,13 +1095,15 @@ export async function refresh(): Promise<void> {
   try {
     const hasDefaultMode = link.welcome.features.includes('default-permission-mode')
     const hasProjectColors = link.welcome.features.includes('project-colors')
-    if (hasDefaultMode || hasProjectColors) {
+    const hasDisabledAgents = link.welcome.features.includes('mobile-disabled-agents')
+    if (hasDefaultMode || hasProjectColors || hasDisabledAgents) {
       const revision = chatDefaultsRevision
       const defaults = await call('mobile.chatDefaults', {})
       if (defaults && connection === link && id === refreshId && revision === chatDefaultsRevision) {
         useSession.setState({
           ...(hasDefaultMode ? { defaultPermissionMode: defaults.defaultPermissionMode } : {}),
-          ...(hasProjectColors ? { projectColors: normalizeProjectColors(defaults.projectColors ?? {}) } : {})
+          ...(hasProjectColors ? { projectColors: normalizeProjectColors(defaults.projectColors ?? {}) } : {}),
+          ...(hasDisabledAgents ? { disabledAgents: defaults.disabledAgents ?? [] } : {})
         })
       }
     }
@@ -1108,7 +1121,7 @@ export async function refresh(): Promise<void> {
     const byId = mergeTasks(tasks)
     useSession.setState({ tasks: byId })
     for (const task of Object.values(byId)) showTaskNotices(task)
-    await Promise.all([...watched].map((id) => loadChat(id)))
+    await Promise.all([...watched.keys()].map((id) => loadChat(id)))
     saveCacheSoon()
   } catch (error) {
     if (connection === link) say(failure(error))
@@ -1270,7 +1283,7 @@ export async function openAgentCall(delegation: Pick<AgentCall, 'conversationId'
 }
 
 export async function watch(id: string): Promise<void> {
-  watched.add(id)
+  watched.set(id, (watched.get(id) ?? 0) + 1)
   const at = opened.indexOf(id)
   if (at >= 0) opened.splice(at, 1)
   opened.push(id)
@@ -1283,6 +1296,11 @@ export async function watch(id: string): Promise<void> {
 }
 
 export function unwatch(id: string): void {
+  const count = watched.get(id) ?? 0
+  if (count > 1) {
+    watched.set(id, count - 1)
+    return
+  }
   watched.delete(id)
   void connection?.call('conversations.unwatchChat', { id }).catch(() => {})
 }
@@ -1367,7 +1385,7 @@ export function setDraft(id: string, change: (draft: Draft) => Draft): void {
   useSession.setState((state) => {
     const next = change(state.drafts[id] ?? EMPTY_DRAFT)
     const drafts = { ...state.drafts }
-    if (next.text || next.images.length > 0) drafts[id] = next
+    if (next.text || next.images.length > 0 || (next.files?.length ?? 0) > 0) drafts[id] = next
     else delete drafts[id]
     return { drafts }
   })
@@ -1389,14 +1407,20 @@ export async function send(id: string, text: string, images: readonly string[] =
 const outgoing = new Map<string, Promise<void>>()
 export function submitDraft(id: string, expandedText?: string, steer = false): void {
   const draft = useSession.getState().drafts[id] ?? EMPTY_DRAFT
-  if (!draft.text.trim() && !draft.images.length) return
+  const files = draft.files ?? []
+  if (!draft.text.trim() && !draft.images.length && files.length === 0) return
   if (draft.images.length > MAX_CHAT_IMAGES) { say(t('draftImagesFull', { count: MAX_CHAT_IMAGES })); return }
+  if (files.length > MAX_CHAT_FILES) { say(t('draftFilesFull', { count: MAX_CHAT_FILES })); return }
   if (viewsOnly()) { say(t('viewOnly')); return }
-  const { current: origin, status } = useSession.getState()
+  const { current: origin, status, conversations } = useSession.getState()
+  const conversation = conversations[id]
+  if (files.length > 0 && !conversation) return
   const computer = computerOf()
-  const text = expandedText ?? draft.text.trim()
-  const references = expandedText === undefined ? chatReferencesIn(draft.text, text, draft.references) : shiftChatReferences(draft.text, text, draft.references ?? [])
-  const message: ChatDelivery = { ref: randomUUID(), text, images: [...draft.images], ...(references.length ? { references } : {}), at: Date.now(), phase: 'sending', error: null }
+  const written = expandedText ?? draft.text.trim()
+  const writtenReferences = expandedText === undefined ? chatReferencesIn(draft.text, written, draft.references) : shiftChatReferences(draft.text, written, draft.references ?? [])
+  const composed = files.length > 0 && conversation ? appendUploadedFiles(written, files, conversation.agent) : { text: written, references: [] }
+  const references = [...writtenReferences, ...composed.references]
+  const message: ChatDelivery = { ref: randomUUID(), text: composed.text, images: [...draft.images], ...(references.length ? { references } : {}), at: Date.now(), phase: 'sending', error: null }
   const submittedOn = connection
   useSession.setState((state) => ({ deliveries: { ...state.deliveries, [id]: [...(state.deliveries[id] ?? []), message] } }))
   setDraft(id, () => EMPTY_DRAFT)
@@ -1454,12 +1478,15 @@ export function restoreDelivery(id: string, ref: string): void {
   const draft = drafts[id] ?? EMPTY_DRAFT
   const images = [...new Map([...draft.images, ...message.images].map((image) => [image.id, image])).values()]
   if (images.length > MAX_CHAT_IMAGES) { say(t('restoreImagesFull')); return }
-  const prefix = draft.text && message.text ? draft.text + '\n' : draft.text
-  const references = [...(draft.references ?? []), ...(message.references ?? []).map((reference) => ({
+  const files = [...new Map([...(draft.files ?? []), ...uploadedFiles(message.references)].map((file) => [file.path, file])).values()]
+  if (files.length > MAX_CHAT_FILES) { say(t('restoreFilesFull', { count: MAX_CHAT_FILES })); return }
+  const restoredText = textWithoutUploadedFiles(message.text, message.references)
+  const prefix = draft.text && restoredText ? draft.text + '\n' : draft.text
+  const references = [...(draft.references ?? []), ...(message.references ?? []).filter((reference) => reference.target.kind !== 'file' || !reference.target.uploaded).map((reference) => ({
     ...reference, start: reference.start + prefix.length, end: reference.end + prefix.length
   }))]
   useSession.setState({
-    drafts: { ...drafts, [id]: { text: prefix + message.text, images, ...(references.length ? { references } : {}) } },
+    drafts: { ...drafts, [id]: { text: prefix + restoredText, images, ...(files.length ? { files } : {}), ...(references.length ? { references } : {}) } },
     deliveries: { ...deliveries, [id]: pending.filter((each) => each.ref !== ref) }
   })
 }
@@ -1548,8 +1575,8 @@ export async function rememberProvider(agent: AgentKind, modelProvider: string |
   await saveSettings(settings)
 }
 
-export async function setOption(id: string, option: ChatOption, value: string): Promise<void> {
-  await call('conversations.setOption', { id, option, value })
+export async function setOption(id: string, option: ChatOption, value: string): Promise<boolean> {
+  return (await call('conversations.setOption', { id, option, value })) !== null
 }
 
 export async function projectFolders(path?: string) {
@@ -1602,11 +1629,24 @@ export async function isGitProject(path: string): Promise<boolean | null> {
 }
 
 export async function readyAgents() {
-  const environment = await call('system.environment', {})
-  if (!environment) return null
+  const link = connection
+  if (!link) return null
+  const hasDisabledAgents = link.welcome.features.includes('mobile-disabled-agents')
+  const needDefaults = hasDisabledAgents && useSession.getState().disabledAgents === undefined
+  const revision = chatDefaultsRevision
+  const [environment, defaults] = await Promise.all([
+    call('system.environment', {}),
+    needDefaults ? call('mobile.chatDefaults', {}) : Promise.resolve(undefined)
+  ])
+  if (!environment || connection !== link) return null
+  if (needDefaults && !defaults && useSession.getState().disabledAgents === undefined) return null
+  if (defaults && revision === chatDefaultsRevision && useSession.getState().disabledAgents === undefined) {
+    useSession.setState({ disabledAgents: defaults.disabledAgents ?? [] })
+  }
+  const disabled = useSession.getState().disabledAgents ?? defaults?.disabledAgents ?? []
   const providers = useSession.getState().providers
   return AGENT_KINDS.flatMap((agent) => {
-    const readiness = agentReadiness(agent, environment, [], providers)
+    const readiness = agentReadiness(agent, environment, disabled, providers)
     if (!['ready', 'unknown-auth', 'authorize-on-use'].includes(readiness.state)) return []
     const backend = environment.checks.find((check) => check.tool === agent)?.runtime?.active ?? null
     return [{ agent, backend }]
@@ -1702,12 +1742,7 @@ export async function uploadImage(base64: string, computer = computerOf()): Prom
   if (link.welcome.access !== 'operate') { say(t('viewOnly')); return null }
   try {
     const bytes = fromBase64(base64)
-    const { uploadId } = await link.call('attachments.begin', { size: bytes.length })
-    // All chunks must belong to the connection that began the upload.
-    for (let offset = 0; offset < bytes.length; offset += ATTACHMENT_CHUNK_BYTES) {
-      const data = toBase64(bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES))
-      await link.call('attachments.append', { uploadId, offset, data })
-    }
+    const uploadId = await uploadChunks(link, bytes)
     const info = await link.call('attachments.commit', { uploadId })
     if (!isCurrentPairing(computer)) return null
     // Core may strip metadata. If it did, the preview and photo export need the stored bytes.
@@ -1718,6 +1753,37 @@ export async function uploadImage(base64: string, computer = computerOf()): Prom
     if (isCurrentPairing(computer)) say(failure(error))
     return null
   }
+}
+
+// A picked file into the conversation's folder on its computer, where its agent can read it.
+export async function uploadFile(bytes: Uint8Array, name: string, conversationId: string, computer = computerOf()): Promise<UploadedFile | null> {
+  if (!computer || !isCurrentPairing(computer)) return null
+  if (bytes.byteLength > MAX_ATTACHMENT_BYTES) { say(t('fileTooLarge', { size: `${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB` })); return null }
+  const link = await waitForLink(computer)
+  if (!isCurrentPairing(computer)) return null
+  if (!link || connection !== link) { say(t('offline')); return null }
+  if (link.welcome.access !== 'operate') { say(t('viewOnly')); return null }
+  const keptName = name.trim().slice(0, 255) || t('file')
+  try {
+    const uploadId = await uploadChunks(link, bytes)
+    const info = await link.call('attachments.commitFile', { uploadId, conversationId, name: keptName })
+    if (!isCurrentPairing(computer)) return null
+    touchOnline(link)
+    return { path: info.path, name: keptName, size: info.size }
+  } catch (error) {
+    if (isCurrentPairing(computer)) say(failure(error))
+    return null
+  }
+}
+
+async function uploadChunks(link: MobileConnection, bytes: Uint8Array): Promise<string> {
+  const { uploadId } = await link.call('attachments.begin', { size: bytes.length })
+  // All chunks must belong to the connection that began the upload.
+  for (let offset = 0; offset < bytes.length; offset += ATTACHMENT_CHUNK_BYTES) {
+    const data = toBase64(bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES))
+    await link.call('attachments.append', { uploadId, offset, data })
+  }
+  return uploadId
 }
 
 // Keep completed images for this computer. An offline miss or an older link's download
@@ -1811,7 +1877,7 @@ export async function pair(text: string, onCode: (code: string) => void, route: 
     void updateComputers((computers) => [computer, ...computers.filter((each) => each.key !== code.key)]).catch(() => say(t('settingsSaveFailed')))
     watched.clear()
     opened.length = 0
-    useSession.setState({ current: code.key, status: 'connecting', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, usage: null, agents: null, drafts: {}, deliveries: {} })
+    useSession.setState({ current: code.key, status: 'connecting', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, disabledAgents: [], usage: null, agents: null, drafts: {}, deliveries: {} })
     startBackgroundConnection()
     if (mayConnect()) void connected(link, computer)
     else {
@@ -1860,7 +1926,7 @@ export async function forget(computerKey: string): Promise<void> {
       clearOfflineTimer()
       stopBackground()
       clearImages()
-      useSession.setState({ current: null, status: 'idle', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, usage: null, agents: null, drafts: {}, deliveries: {} })
+      useSession.setState({ current: null, status: 'idle', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, disabledAgents: [], usage: null, agents: null, drafts: {}, deliveries: {} })
     }
     const saved = updateComputers((computers) => computers.filter((each) => each.key !== computerKey))
     try {

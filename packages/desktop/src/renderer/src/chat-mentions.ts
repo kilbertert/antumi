@@ -75,6 +75,8 @@ export function mentionLabel(target: MentionTarget): string {
   if (target.kind === 'agent' || target.kind === 'squad') return target.name
   if (target.kind === 'conversation') return target.title.replace(/\s+/g, ' ').trim() || target.id
   if (target.kind === 'file' && target.pasted) return t('chatMentions.pastedText', { lines: target.pasted.lines })
+  // Core stores an uploaded file under a content hash and a safe name; the phone's own name is the one to show.
+  if (target.kind === 'file' && target.uploaded) return target.uploaded.name
   const name = target.path.split(/[\\/]/).filter(Boolean).at(-1) ?? target.path
   return target.kind === 'directory' ? `${name}/` : name
 }

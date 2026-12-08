@@ -4,6 +4,7 @@ import { createRequestDraft, finalizeRequestDraft, recordVisibleText, visibleOut
 import { z } from 'zod'
 import { browserToolKind, ChatPermissionMode, CODEX_IMAGE_GENERATION, CODEX_IMAGE_VIEW, CONTEXT_COMPACTED, hasLeadingChatReference, takeImageMarkers, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatQuestion, type ChatReference, type ChatTodo, type ChatToolStatus, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
 import { choiceDecisions, codexAnswerAllows, codexChoiceOf, codexChoices, type CodexChoice } from '../../approval-choices'
+import { wrappedShellScript } from '../../command-rules'
 import { describeBrowserTool, showBrowserInput } from '../../browser-tools'
 import { keepImageBlocks, markKeptImages, stripImageBytes } from '../../image-frames'
 import { AntumiRequests } from '../../antumi-requests'
@@ -380,27 +381,13 @@ function shellWords(line: string): string[] | null {
   return words
 }
 
-const POSIX_SHELL = /^(?:\S*\/)?(?:bash|zsh|sh)$/
-// Read with POSIX quoting, an unquoted C:\x\cmd.exe loses its backslashes; the name still ends it.
-const POWERSHELL = /(?:^|[^a-z])(?:pwsh|powershell)(?:\.exe)?$/i
-const CMD = /(?:^|[^a-z])cmd(?:\.exe)?$/i
-
 // `/bin/zsh -lc 'cat x'` is how Codex runs `cat x`, quoting the script whichever way suits it (not
 // at all, in single quotes, in double quotes, or both run together); on Windows it is
 // `powershell.exe -NoProfile -Command 'cat x'` or `cmd.exe /c cat x`. The script is what the user
 // reads.
 export function unwrapShell(command: string): string {
   const words = shellWords(command)
-  if (!words || words.length < 3) return command
-  const [shell = '', ...rest] = words
-  const script = rest.at(-1)
-  const flags = rest.slice(0, -1).map((flag) => flag.toLowerCase())
-  const last = flags.at(-1)
-  const wrapped = POSIX_SHELL.test(shell) ? flags.length === 1 && (last === '-lc' || last === '-c')
-    : POWERSHELL.test(shell) ? (last === '-command' || last === '-c') && flags.slice(0, -1).every((flag) => /^-(?:nologo|noprofile|noninteractive)$/.test(flag))
-      : CMD.test(shell) ? last === '/c' && flags.every((flag) => /^\/[dsc]$/.test(flag))
-        : false
-  return wrapped && script ? script : command
+  return (words && wrappedShellScript(words)) || command
 }
 
 type CommandAction = NonNullable<Item['commandActions']>[number]

@@ -477,10 +477,13 @@
 .backend-location-command code { min-width: 0; padding: 2px 8px; border-radius: var(--radius-xs); background: var(--fill); user-select: text; }
 .backend-location-detail { align-self: stretch; max-height: 160px; overflow: auto; margin: 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--fill-2); color: var(--text); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .backend-location-running { display: inline-flex; align-items: center; gap: 6px; }
-.backend-location-host { display: flex; align-items: center; gap: 8px; }
-.backend-location-host .input { width: 220px; }
 .backend-location-running[data-fell-back] { color: var(--warning); }
 .backend-location-running svg { width: 14px; height: 14px; }
+/* The new-server form: host, whether to keep it, its name, then connect. */
+.backend-location-connect { border-top: 1px solid var(--border); }
+.backend-location-connect-input { width: 220px; max-width: 100%; }
+.backend-location-connect-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 2px 0 14px; }
+.backend-location-connect-error { margin: 0; padding: 0 0 14px; color: var(--danger); font-size: 12px; }
 
 /* Image controls span a row so drop targets remain easy to reach in a narrow pane. */
 .settings .settings-row:has(.wallpaper-upload) { flex-wrap: wrap; }

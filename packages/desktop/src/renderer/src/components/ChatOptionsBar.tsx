@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { getLocale, localized, t } from '../i18n'
-import { agentDescriptor, agentModeText, helperAllowsMode, isHelper, readOnlyManaged, startModes, type AgentKind, type ChatItem, type ChatModel, type ChatOption, type ChatPermissionMode, type Conversation } from '@antumi/protocol'
+import { agentDescriptor, agentModeText, hasReadOnlyFence, helperAllowsMode, isHelper, readOnlyManaged, squadTeamModes, startModes, type AgentKind, type ChatItem, type ChatModel, type ChatOption, type ChatPermissionMode, type Conversation } from '@antumi/protocol'
 import { perform, setConversationAccount, useCore } from '../core-store'
 import { useAgentCatalog } from '../agent-models'
 import { providerFor } from '../model-provider-choice'
@@ -11,7 +11,7 @@ import { AccountPicker } from './AccountPicker'
 import { ChatModelPicker, ChatPicker, modelMeta, type PickerOption } from './ChatPicker'
 import { ContextUsage } from './ContextUsage'
 
-type StateItem = Extract<ChatItem, { kind: 'state' }>
+export type StateItem = Extract<ChatItem, { kind: 'state' }>
 // note: which mode the agent the draft goes to is set to, shown beside the picker.
 export type RepairPermission = { value: string | null; options: readonly PickerOption[]; note?: string; disabled: boolean; onChange: (value: string) => void }
 
@@ -83,6 +83,7 @@ export function nextStartModes(agent: AgentKind, stateModes: readonly string[], 
 }
 
 const EFFORT_LABEL: Record<string, string> = localized(() => ({
+  default: t('ChatOptionsBar.defaultEffort'),
   none: t('ChatOptionsBar.none'),
   minimal: t('ChatOptionsBar.minimal'),
   low: t('ChatOptionsBar.low'),
@@ -109,15 +110,25 @@ export function switchesProvider(conversation: Pick<Conversation, 'agent' | 'squ
   return features.includes('provider-selection-v2') && agentDescriptor(conversation.agent).capabilities.modelProviders.length > 0 && !inherits
 }
 
+// A member of a running team, whose mode core lets the user switch for the rest of the run
+// (squad-member-mode-switch); one fenced to read only stays as it is.
+export function squadMemberModeSwitchable(conversation: Pick<Conversation, 'squadRunId' | 'parentConversationId' | 'workspaceReadOnly' | 'readOnlyByInstruction'>): boolean {
+  return Boolean(conversation.squadRunId) && !conversation.parentConversationId && !hasReadOnlyFence(conversation)
+}
+
 // The composer's toolbar, inside its box after the ＋: how freely the agent may act on the left; on
 // the right, the model and effort it runs beside how full its context is. A click switches each;
 // the model and effort change between turns, the mode at any time. With no agent running, the
 // choices are for the next start, from what the last stage offered: as chosen since, or as that
 // stage left them. Imported histories get their choices from the agent until first resumed.
-export function ChatOptionsBar({ conversation, state, compact = false, repairPermission }: { conversation: Conversation; state: StateItem | null; compact?: boolean; repairPermission?: RepairPermission }) {
+// permissionOnly: just the mode, for a team member at work, whose composer is the steer box.
+export function ChatOptionsBar({ conversation, state, compact = false, repairPermission, permissionOnly = false }: { conversation: Conversation; state: StateItem | null; compact?: boolean; repairPermission?: RepairPermission; permissionOnly?: boolean }) {
   const { id, agent, chatOptions: next } = conversation
   // One of an agent that only reads, told so rather than fenced, is the user's to switch.
   const managed = Boolean(conversation.squadRunId || conversation.parentConversationId) || (conversation.readOnlyByInstruction ? readOnlyManaged(conversation) : Boolean(conversation.workspaceReadOnly))
+  // A team member's mode, not its model, is the user's to adjust for the rest of its run.
+  const memberMode = useCore((s) => s.rpc?.features.includes('squad-member-mode-switch') ?? false) && squadMemberModeSwitchable(conversation)
+  const modeManaged = managed && !memberMode
   const running = conversation.sessionId !== null
   const switchingPermission = usePermissionSwitching(id) !== null
   const providerSwitchable = useCore((s) => switchesProvider(conversation, s.rpc?.features ?? []))
@@ -148,7 +159,7 @@ export function ChatOptionsBar({ conversation, state, compact = false, repairPer
   const offered = (running
     ? (state?.permissionModes ?? [])
     : nextStartModes(agent, state?.permissionModes ?? [], availableModels.find((each) => each.isDefault), activeBackend, Boolean(conversation.planOnly), Boolean(activeProvider))
-  ).filter((mode) => !isHelper(conversation) || helperAllowsMode(mode))
+  ).filter((mode) => (!isHelper(conversation) || helperAllowsMode(mode)) && (!memberMode || squadTeamModes(true).some((each) => each === mode)))
   const model = availableModels.find((each) => each.id === modelId)
   const modes = withCurrent(offered, permissionMode)
   const models = model || !modelId
@@ -158,12 +169,12 @@ export function ChatOptionsBar({ conversation, state, compact = false, repairPer
   const permission = repairPermission ?? {
     value: permissionMode,
     options: modeOptions(agent, modes, offered).map((option) => conversation.workspaceReadOnly && !conversation.readOnlyByInstruction ? { ...option, label: conversation.squadRunId || conversation.profile ? t('ChatOptionsBar.readOnly') : t('ChatOptionsBar.readOnlyCoordination') } : option),
-    disabled: managed || switchingPermission || (!agentDescriptor(agent).capabilities.optionsWhileBusy && !idle),
+    disabled: modeManaged || switchingPermission || (!agentDescriptor(agent).capabilities.optionsWhileBusy && !idle),
     onChange: (mode: string) => set('permissionMode', mode)
   }
   const permissionLabel = t(repairPermission ? 'SourceTaskDraft.executionPermission' : 'ChatHandoff.permissionMode')
   const permissionDescription = permission.value ? modeDescription(agent, permission.value) : null
-  const permissionHint = repairPermission ? t('SourceTaskDraft.executionPermissionHint') : managed ? t(conversation.profile ? 'AgentProfiles.fixedConfig' : 'ChatOptionsBar.useThisSquadSConfiguration') : switchingPermission ? t('ChatOptionsBar.switchingPermission') : later ?? permissionDescription ?? undefined
+  const permissionHint = repairPermission ? t('SourceTaskDraft.executionPermissionHint') : modeManaged ? t(conversation.profile ? 'AgentProfiles.fixedConfig' : 'ChatOptionsBar.useThisSquadSConfiguration') : switchingPermission ? t('ChatOptionsBar.switchingPermission') : memberMode ? t('ChatOptionsBar.squadMemberModeThisRun') : later ?? permissionDescription ?? undefined
   return (
     <>
       {(repairPermission || modes.length > 0) && (
@@ -179,6 +190,7 @@ export function ChatOptionsBar({ conversation, state, compact = false, repairPer
       {switchingPermission && (
         <span className="chat-suggestion-hint" role="status">{t('ChatOptionsBar.switchingPermission')}</span>
       )}
+      {!permissionOnly && <>
       {providerSwitchable && <ProviderPicker agent={agent} value={conversation.modelProvider ?? null} hideWhenLocalOnly remember={false}
         disabled={switchingProvider || switchingPermission || !idle || Boolean(conversation.starting)}
         onChange={(modelProvider) => { void (async () => {
@@ -209,6 +221,7 @@ export function ChatOptionsBar({ conversation, state, compact = false, repairPer
         />
       )}
       {!compact && state?.context && <ContextUsage context={state.context} />}
+      </>}
     </>
   )
 }

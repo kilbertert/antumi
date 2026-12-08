@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { app } from 'electron'
@@ -15,6 +15,7 @@ import {
 import { loginShellPath } from './login-shell-path'
 
 const START_WAIT_MS = 15_000
+let launchedCore: ChildProcess | null = null
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -40,13 +41,22 @@ async function launch(names: ('daemon' | 'core')[]): Promise<void> {
   }
   for (const name of names) {
     const log = openSync(join(logs, `${name}.log`), 'a')
-    spawn(process.execPath, [join(backend, `${name}.mjs`)], {
+    const child = spawn(process.execPath, [join(backend, `${name}.mjs`)], {
       env,
       detached: true,
       // Detached on Windows means a console of its own, which would stay open on screen.
       windowsHide: true,
       stdio: ['ignore', log, log]
-    }).unref()
+    })
+    if (name === 'core') {
+      launchedCore = child
+      child.once('exit', () => { launchedCore = null })
+      child.once('error', (error) => {
+        launchedCore = null
+        console.error('[antumi] could not launch core', error)
+      })
+    }
+    child.unref()
   }
 }
 
@@ -67,6 +77,11 @@ function serialized<T>(work: () => Promise<T>): Promise<T> {
 export function ensureBackend(): Promise<void> {
   if (!app.isPackaged) return Promise.resolve()
   return serialized(async () => {
+    // A live core may still be starting, while a failed install can leave its daemon stopped.
+    if (launchedCore) {
+      if (await daemonToStart(app.getVersion())) await launch(['daemon'])
+      return
+    }
     const names = await backendToStart(app.getVersion())
     if (names.length === 0) return
     await launch(names)
@@ -84,7 +99,7 @@ export function ensureBackend(): Promise<void> {
 // otherwise started again only at the next launch, and until then every window retries its port.
 // Brought back as at launch, once it is shown to be gone.
 export async function restoreCore(): Promise<void> {
-  if (!app.isPackaged || !(await coreGone())) return
+  if (!app.isPackaged || launchedCore || !(await coreGone())) return
   console.error('[antumi] core is gone; starting it again')
   await ensureBackend()
 }

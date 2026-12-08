@@ -68,13 +68,14 @@ import { forgetDiffCommentDrafts } from './diff-comment-drafts'
 import { EMPTY_DISCUSSION_DRAFT, saveDiscussionComposerDraft } from './discussion-composer-drafts'
 import { forgetDiscussionPosts, receiveDiscussionPosts } from './discussions'
 import { fileScopeKey, forgetFileTabs, type FileScope } from './file-tabs'
-import { usePreferences } from './preferences'
+import { setPreference, usePreferences } from './preferences'
+import { removeSidebarItem } from './sidebar-order'
 import { closePane, panesAfterSelect, panesBeside, restorePanes, shownPanes, splitPanesOf, type SplitPanes } from './conversation-split'
 import { activeInboxes, inboxKey } from './source-inboxes'
 import { expiredQuestion } from './source-run-stop'
 import { reworkNotice } from './source-automation'
 import type { BrowserStatus } from '@antumi/protocol'
-import { focusBrowserConversation, focusBrowserTab, receiveBrowserTabs } from './browser-state'
+import { focusBrowserTab, receiveBrowserTabs } from './browser-state'
 import type { InspectorTab } from './components/Inspector'
 import type { ChatEdit, InspectorFile } from './inspector-file'
 import type { TodoLocateTarget } from './todo-chat-locate'
@@ -282,7 +283,7 @@ export type CoreState = {
   // The go-to-file box over the files panel's folders (⌘P).
   // The ⌘K search, open on this category; null while closed.
   search: SearchCategory | null
-  // The browser panel in the shared utility dock: every tab there is, the user's own included.
+  // The browser panel in the shared utility dock.
   browserPanelOpen: boolean
   browserMaximized: boolean
   // Panels showing in a window of their own, so the dock leaves them out.
@@ -625,18 +626,17 @@ export function showBrowserPanel(conversationId: string | null): void {
     return
   }
   useCore.setState((s) => shownUtilityPanel(s, 'browser'))
-  if (conversationId) focusBrowserConversation(conversationId)
 }
 
 // Opens the browser panel on one tab, from the page's card in the chat.
-export function showBrowserTab(tabId: string): void {
+export function showBrowserTab(tabId: string, scope?: string): void {
   if (panelIsOut('browser')) {
     focusPanelWindow('browser')
     sendPanelCommand('browser', { type: 'focus-tab', tabId })
     return
   }
   useCore.setState((s) => shownUtilityPanel(s, 'browser'))
-  focusBrowserTab(tabId)
+  focusBrowserTab(tabId, scope)
 }
 
 // A new terminal starts in the folder of whatever the user is looking at: a task's worktree, a
@@ -1215,6 +1215,12 @@ export function useDiscussionProfilesSupported(): boolean {
 
 export function useDiscussionMemberModesSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('discussion-member-modes') ?? false)
+}
+
+// Whether each develop member of a team has its own permission mode (SquadMember.permissionMode);
+// an older core drops it on save and starts the team in one mode its developers share.
+export function useSquadMemberModesSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('squad-member-modes') ?? false)
 }
 
 // Whether core writes a commit message with the target's agent (git.commitMessage).
@@ -2216,7 +2222,15 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
           if (!initialized) taskChanges.set(task.id, task)
           useCore.setState((s) => ({ tasks: { ...s.tasks, [task.id]: task } }))
         })
+        // A deletion notification is authoritative even when a list failed to load.
+        const forgetSidebarOrder = (id: string) => {
+          if (!full) return
+          const current = usePreferences.getState().conversationSidebarOrder
+          const next = removeSidebarItem(current, id)
+          if (next !== current) setPreference('conversationSidebarOrder', next)
+        }
         rpc.on('tasks.deleted', ({ id }) => {
+          forgetSidebarOrder(id)
           if (!initialized) taskChanges.set(id, null)
           useCore.setState((s) => {
             const { [id]: _removed, ...tasks } = s.tasks
@@ -2236,6 +2250,7 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
           }
         })
         rpc.on('conversations.deleted', ({ id }) => {
+          forgetSidebarOrder(id)
           if (full) forgetDiffCommentDrafts(id)
           forgetFileTabs(fileScopeKey({ conversationId: id, roots: [] }))
           // A column whose conversation went leaves the other on its own, in front where it was.
@@ -2330,6 +2345,7 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
           useCore.setState((s) => ({ discussions: { ...s.discussions, [discussion.id]: discussion } }))
         })
         if (full) rpc.on('discussions.deleted', ({ id }) => {
+          forgetSidebarOrder(id)
           if (!initialized) discussionChanges.set(id, null)
           forgetDiscussionPosts(id)
           saveDiscussionComposerDraft(id, EMPTY_DISCUSSION_DRAFT)

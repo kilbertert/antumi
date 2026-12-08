@@ -19,6 +19,7 @@ import { isCompaction, noticeSummary, readableNotice } from '../chat-notices'
 import { parseQuotes, withoutQuoteMarkers } from '../chat-quotes'
 import { formatTokens, isSubagent, thoughtFor, workedFor } from '../chat-tools'
 import { clearChatTodoReveal, perform, showConversationRules, showTaskRules, useCodingRulesEnabled, useConversationRuleSnapshots, useCore } from '../core-store'
+import { briefError, performStart } from '../start-report'
 import { stageSnapshotForDivider } from '../coding-rules-presentation'
 import { ChatStageRulesRow } from './ChatStageRulesRow'
 import type { StageRuleSnapshot } from '@antumi/protocol'
@@ -71,6 +72,7 @@ import { ArrowDownIcon, ChevronDownIcon, ChevronRightIcon, EnterIcon, FileChange
 import { StopBackground } from '../background-work'
 import { activityOf } from '../chat-activity'
 import { ChatActivityStep } from './ChatActivityStep'
+import { StartReportButton } from './StartReportButton'
 
 type ToolItem = Extract<ChatItem, { kind: 'tool' }>
 const NO_ITEMS: ChatItem[] = []
@@ -386,25 +388,31 @@ function InitialMessageEntry({ id, agent, message, inHistory }: { id: string; ag
       </div>}
       {message.phase === 'failed' ? (
         <div className="chat-initial-error chat-notice" data-level="error" role="alert">
-          <span>{message.uncertain ? t('ChatDelivery.uncertain') : tr('ConversationChat.firstMessageNotSent', { value1: message.error })}</span>
           {message.uncertain
-            ? <>
-                <button type="button" className="button ghost" disabled={!rpc} onClick={() => void perform(() => synchronizeChatDelivery(id, message.ref))}>{t('ChatDelivery.syncStatus')}</button>
-                <button type="button" className="button ghost" title={t('ChatDelivery.removeLocalHint')} onClick={() => forgetInitialMessage(id, message.ref)}>{t('ChatDelivery.removeLocal')}</button>
-              </>
-            : <>
-                <button type="button" className="button ghost" disabled={!rpc} onClick={() => { if (rpc) void sendInitialMessage(id, rpc) }}>{t('ChatContextMenu.retry')}</button>
-                <button type="button" className="button ghost" onClick={() => {
-                  const current = useInitialMessages.getState()[id]
-                  if (current?.ref !== message.ref || current.phase !== 'failed' || current.uncertain || !editInComposer(id, current)) return
-                  discardFailedInitialMessage(id, message.ref)
-                  focusChatInput(id)
-                }}>{t('ChatDelivery.editAndSend')}</button>
-              </>}
-          {!message.released && <button type="button" className="button ghost" onClick={() => {
-            releaseInitialMessage(id, message.ref)
-            focusChatInput(id)
-          }}>{t('ChatDelivery.unlockInput')}</button>}
+            ? <span className="chat-initial-error-text">{t('ChatDelivery.uncertain')}</span>
+            // The whole of a long error is in the tooltip and the copied report, not on screen.
+            : <span className="chat-initial-error-text" title={message.error ?? undefined}>{tr('ConversationChat.firstMessageNotSent', { value1: briefError(message.error ?? '') })}</span>}
+          <div className="chat-initial-error-actions">
+            {message.uncertain
+              ? <>
+                  <button type="button" className="button ghost" disabled={!rpc} onClick={() => void perform(() => synchronizeChatDelivery(id, message.ref))}>{t('ChatDelivery.syncStatus')}</button>
+                  <button type="button" className="button ghost" title={t('ChatDelivery.removeLocalHint')} onClick={() => forgetInitialMessage(id, message.ref)}>{t('ChatDelivery.removeLocal')}</button>
+                </>
+              : <>
+                  <button type="button" className="button ghost" disabled={!rpc} onClick={() => { if (rpc) void sendInitialMessage(id, rpc) }}>{t('ChatContextMenu.retry')}</button>
+                  <button type="button" className="button ghost" onClick={() => {
+                    const current = useInitialMessages.getState()[id]
+                    if (current?.ref !== message.ref || current.phase !== 'failed' || current.uncertain || !editInComposer(id, current)) return
+                    discardFailedInitialMessage(id, message.ref)
+                    focusChatInput(id)
+                  }}>{t('ChatDelivery.editAndSend')}</button>
+                  {message.startReport && <StartReportButton conversationId={id} error={t('ConversationChat.firstMessageNotSent', { value1: message.error ?? '' })} />}
+                </>}
+            {!message.released && <button type="button" className="button ghost" onClick={() => {
+              releaseInitialMessage(id, message.ref)
+              focusChatInput(id)
+            }}>{t('ChatDelivery.unlockInput')}</button>}
+          </div>
         </div>
       ) : (
         <div className="chat-working" role="status">
@@ -437,7 +445,7 @@ function RetryTurnButton({ conversationId, item, inline = false }: { conversatio
     retryLock.current = true
     setRetrying(true)
     try {
-      await perform((connection) => {
+      await performStart(() => conversationId, (connection) => {
         if ((task && !connection.features.includes('task-turn-retry')) ||
           (action.sync && !connection.features.includes('chat-turn-retry-receipt'))) return Promise.resolve(null)
         return connection.call('conversations.retryTurn', {

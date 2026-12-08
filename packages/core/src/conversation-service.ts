@@ -7,16 +7,18 @@ import { z } from 'zod'
 import { lstat, mkdir, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { DEFAULT_AGENT_CONCURRENCY, hasReadOnlyFence, readOnlyManaged, ownEntry, channelPlatform, coordinates, coordinating, agentMode, answersAttended, delegatesUnattended, heldMode, isHome, agentUpdateMessage, hasAgentUpdateNote, withoutAgentUpdateNote, withoutMessageNotes, scheduledRunMessage, RENEWED_HOME_NOTE, renewedHomeMessage, hasRenewedHomeNote, hasWorkNote, withoutWorkNote, workNoteMessage, hasMemoryUpdateNote, memoryUpdateMessage, type KnownMemory, type MemoryChanges, branchSwitchMessage, delegationWritingMessage, withoutDelegationWritingNote, chatReferencesFor, chatReferencesIn, canHaveHelper, helperAllowsMode, isHelper, agentDescriptor, agentSupportsReadOnly, modelPrice, providerEndpoint, type CostBaseline, canAddConversationProject, checkEditAdditionalProjects, checkSwitchBranch, handoffMessage, isPlanApproval, parseHandoffMessage, MAX_TASK_REPOS, type AgentKind, type ChatCatalog, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatSettings, type CommitPushResult, type CommitResult, type PushResult, type Conversation, type ConversationMessage, type ConversationSearchHit, type ConversationStage, type FileDiff, type FolderChanges, type ProjectBranches, type ProjectHead, type ChatDecision, type KnowledgeBase, type TaskSource, type UnattendedMode, type ChatPermissionMode, startModes, unattendedPermission, isAntumiRequest , PROCESS_OWNER_ENV, processOwner, parseProcessOwner } from '@antumi/protocol'
+import { DEFAULT_AGENT_CONCURRENCY, hasReadOnlyFence, readOnlyManaged, ownEntry, channelPlatform, coordinates, coordinating, agentMode, answersAttended, delegatesUnattended, heldMode, isHome, agentUpdateMessage, hasAgentUpdateNote, withoutAgentUpdateNote, withoutMessageNotes, scheduledRunMessage, RENEWED_HOME_NOTE, renewedHomeMessage, hasRenewedHomeNote, hasWorkNote, withoutWorkNote, workNoteMessage, hasMemoryUpdateNote, memoryUpdateMessage, type KnownMemory, type MemoryChanges, branchSwitchMessage, delegationWritingMessage, withoutDelegationWritingNote, chatReferencesFor, chatReferencesIn, canHaveHelper, helperAllowsMode, isHelper, agentDescriptor, agentSupportsReadOnly, modelPrice, providerEndpoint, type CostBaseline, canAddConversationProject, checkEditAdditionalProjects, checkSwitchBranch, handoffMessage, isPlanApproval, parseHandoffMessage, MAX_TASK_REPOS, type AgentKind, type ChatCatalog, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatSettings, type CommitPushResult, type CommitResult, type PushResult, type Conversation, type ConversationMessage, type ConversationSearchHit, type ConversationStage, type FileDiff, type FolderChanges, type ProjectBranches, type ProjectHead, type ChatDecision, type KnowledgeBase, type TaskSource, type UnattendedMode, type ChatPermissionMode, needsCatalogForMode, startModes, unattendedPermission, isAntumiRequest , PROCESS_OWNER_ENV, processOwner, parseProcessOwner } from '@antumi/protocol'
 import type { DaemonEvent, SessionInfo } from '@antumi/protocol/node'
 import { AGENT_CALL_TOOLS, ALLOW_SITE_ALWAYS, CHANNEL_MCP_SERVER_NAME, MEMORY_NOTE_TOOL, SQUAD_CALL_TOOLS, canReuseConversation, forChannels, isLocked, DEFAULT_ACCOUNT, plainTeamMentions, type ConversationChannel, type ConversationConfiguration, type TaskLaunchOptions } from '@antumi/protocol'
 import { channelPrompt, openChannelNote } from './channel-prompt'
 import type { RunMeasure } from './agent-run-store'
 import type { AttachmentStore } from './attachment-store'
-import { isLiteralSlashPrompt, NO_FILES_TO_REWIND, WHOLE_SESSION_FORK, type ChatAnswer, type StageMessage } from './chat-driver'
+import { isLiteralSlashPrompt, NO_FILES_TO_REWIND, WHOLE_SESSION_FORK, type ChatAnswer, type ChatStageOptions, type StageMessage } from './chat-driver'
 import { catalogOf, probeChatCatalog, probeChatCommands } from './chat-catalog'
 import { ChatHost, type ChatStage } from './chat-host'
 import { ChatLog, type LoggedRecord } from './chat-log'
+import { ChatStartReports, type ChatStartSnapshot } from './chat-start-report'
+import packageJson from '../package.json' with { type: 'json' }
 import { chatDeliveryStatus, chatSendAttempt } from './chat-delivery-status'
 import type { Transcript } from './agent-transcripts'
 import type { SessionHost } from './daemon-client'
@@ -139,6 +141,9 @@ export type TaskChatLaunch = TaskLaunchOptions & {
 // somewhere else than its last stage did.
 // brief: a file written for the first stage to read before anything else, sent as a handoff is.
 type StageLaunch = { byUser?: boolean; beforeStart?: () => void; providerSwitch?: boolean; skipProjectSetup?: boolean; ref?: string; fresh?: boolean; moved?: boolean; rerouted?: boolean; planOnly?: boolean; backend?: string | null; account?: string | null; readable?: readonly string[]; fork?: ForkPoint; opening?: TaskChatLaunch['opening']; deferOpening?: boolean; brief?: string; references?: ChatReference[]; images?: readonly ChatImage[]; profile?: AgentProfile }
+// What a chat start had got to when it failed: the command built, the environment set, and when
+// the process was asked for.
+type StartAttempt = { command: { command: string; args: readonly string[] }; env: Record<string, string> | null; unsetEnv: readonly string[]; spawnedAt: number | null; preferred: ChatStageOptions['preferred']; backend: string | null }
 type GitPreparation = <T>(dirs: readonly string[], run: () => Promise<T>, options: { requireIdle: boolean; exceptConversationId?: string; switchTo?: string }) => Promise<T>
 // The provider session another conversation's stage ran, taken over through the turn `at` names;
 // neither null means a session the agent can fork, else the fork starts afresh.
@@ -479,6 +484,15 @@ export class ConversationService {
   private accounts: Pick<AgentAccountStore, 'launch' | 'activeOf' | 'exists'> & Partial<Pick<AgentAccountStore, 'home'>> | null = null
   setModelProviders(providers: ModelProviderStore): void { this.providers = providers }
   setAccounts(accounts: Pick<AgentAccountStore, 'launch' | 'activeOf' | 'exists'> & Partial<Pick<AgentAccountStore, 'home'>>): void { this.accounts = accounts }
+  // Where the agent's CLI was found and its version, for the report of a failed start.
+  private agentCli: ((agent: AgentKind) => { path: string | null; version: string | null } | null) | null = null
+  setAgentCli(find: (agent: AgentKind) => { path: string | null; version: string | null } | null): void { this.agentCli = find }
+  private readonly startReports = new ChatStartReports()
+  // The latest failed start of a conversation, redacted, for the user to paste into a bug report.
+  startReport(id: string): { text: string } | null {
+    const text = this.startReports.get(id)
+    return text === null ? null : { text }
+  }
   private profileFor: ((id: string) => AgentProfile | null) | null = null
   setProfiles(resolve: (id: string) => AgentProfile | null): void { this.profileFor = resolve }
 
@@ -1829,6 +1843,8 @@ export class ConversationService {
   }
 
   private async start(id: string, agent: AgentKind, note: string, handoff: boolean, launch: StageLaunch = {}): Promise<Conversation> {
+    // A report is of the latest start: one refused before its launch leaves none.
+    this.startReports.clear(id)
     this.squadGuard?.(this.get(id), launch.byUser ?? false)
     if (this.configurationChanges.has(id) && !launch.providerSwitch) throw new Rejection('chat-busy')
     if (this.launching.has(id) || this.retiring.has(id)) throw new Rejection('conversation-running')
@@ -2127,11 +2143,17 @@ export class ConversationService {
     }
     const command = adapterOf(agent).command(agentLaunch)
     const launched: StageRef = { sessionsRoot: this.sessionsRoot, conversationId: id, stageId: stage.id }
+    // How far the launch got, for the report should it fail.
+    const attempt: StartAttempt = { command, env: null, unsetEnv: [], spawnedAt: null, preferred: options.preferred, backend: stage.backend ?? null }
     let sessionId: string
     this.preparing.add(stage.id)
     try {
       if (!locked && this.mcp) await this.previewDirectory(id)
-      let env = command.env ?? {}
+      // The daemon outlives core, so it keeps the PATH of its own start, while the CLI was found
+      // on core's: a script's `#!/usr/bin/env node` would look its interpreter up on the former.
+      // Not on Windows, which has no shebang and whose Path a PATH beside it would only shadow.
+      const corePath: Record<string, string> = process.platform !== 'win32' && process.env.PATH ? { PATH: process.env.PATH } : {}
+      let env: Record<string, string> = { ...corePath, ...command.env }
       let unsetEnv = [...(command.unsetEnv ?? [])]
       if (launch) {
         const prepared = recovery && recoveryFailure
@@ -2146,6 +2168,8 @@ export class ConversationService {
       const proxy = applyActiveAgentProxy(agent, env, unsetEnv, Boolean(locked))
       env = proxy.env
       unsetEnv = proxy.unsetEnv
+      attempt.env = env
+      attempt.unsetEnv = unsetEnv
       this.wire?.record(id, stage.id, [{ dir: 'spawn', text: JSON.stringify({ command: command.command, args: command.args, cwd: current.workspacePath }) }])
       if (unsetEnv.length && !(await this.daemon.request('info', {})).features?.includes('unset-env')) {
         ({ env, unsetEnv } = blankProxyUnset({ env, unsetEnv }))
@@ -2155,12 +2179,14 @@ export class ConversationService {
       const spawned = await agentCliAccess.use(agent, () => {
         beforeStart?.()
         this.store.markLaunchPending(stage.id, Date.now())
+        attempt.spawnedAt = Date.now()
         return this.daemon.request(locked ? 'spawnPipeClean' : 'spawnPipe', { agent, command: command.command, args: command.args, cwd: current.workspacePath, env: { ...env, [PROCESS_OWNER_ENV]: processOwner({ kind: 'conversation', id, stageId: stage.id }) }, ...(unsetEnv.length ? { unsetEnv } : {}) })
       })
       sessionId = spawned.sessionId
       this.launches.set(sessionId, { ...launched, at: Date.now() })
       this.preparing.delete(stage.id)
     } catch (error) {
+      this.recordStartFailure(id, agent, error, attempt, null)
       // What the launch wrote goes, unless the daemon may have started the process all the same
       // (its answer lost with the connection): then the sweep after reconnecting weighs it.
       if (!(error instanceof Rejection && error.reason === 'daemon-unavailable') || !this.store.pendingLaunch(id)) {
@@ -2209,6 +2235,8 @@ export class ConversationService {
         await this.chats.send(id, message, handoff.images ?? [], false, false, handoff.ref, chatReferencesFor(handoff.note, message, handoff.references))
       }
     } catch (error) {
+      // Taken now: the stage is torn down below.
+      const snapshot = this.chats.startSnapshot(error, sessionId)
       if (current.autoInvestigationId && handoff?.ref && this.sourceDeliveryReceipt(id, handoff.ref, 'uncertain')) throw error
       const retryFailure = checkingReady && !recoveryFailure && recovery && error instanceof Rejection && error.reason === recovery.reason ? error : undefined
       try {
@@ -2220,6 +2248,7 @@ export class ConversationService {
         await this.stopFailedLaunch(stage, sessionId).catch((failure: unknown) => this.failedLaunchRecovery(id, failure))
       }
       if (opening.stop && await opening.stop.then(() => true, () => false)) throw new Rejection('chat-start-cancelled', '智能体启动已取消')
+      this.recordStartFailure(id, agent, error, attempt, snapshot)
       if (!retryFailure || this.store.stage(stage.id) || this.store.pendingLaunch(id) || this.store.get(id)?.sessionId) throw error
       retry = retryFailure
     } finally {
@@ -2232,8 +2261,29 @@ export class ConversationService {
     // Only move queued messages after startup can no longer delete the new stage on rollback.
     const previous = this.store.stages(id).filter((candidate) => candidate.id !== stage.id).at(-1)
     if (previous) this.chats.restoreQueue(id, this.chatStage(current, previous))
+    this.startReports.clear(id)
     // Announced again now that the agent can take a message: clients learn it is idle.
     return this.changed(this.store.touch(id))
+  }
+
+  private recordStartFailure(id: string, agent: AgentKind, error: unknown, attempt: StartAttempt, snapshot: ChatStartSnapshot | null): void {
+    if (error instanceof Rejection && error.reason === 'chat-start-cancelled') return
+    this.startReports.record(id, {
+      at: Date.now(),
+      version: packageJson.version,
+      agent,
+      label: agentDescriptor(agent).label,
+      backend: attempt.backend,
+      cli: this.agentCli?.(agent) ?? null,
+      preferred: attempt.preferred,
+      reason: error instanceof Rejection ? error.reason : 'internal',
+      message: error instanceof Error ? error.message : String(error),
+      spawnedAt: attempt.spawnedAt,
+      command: attempt.command,
+      env: attempt.env && { ...attempt.env, [PROCESS_OWNER_ENV]: '' },
+      unsetEnv: attempt.unsetEnv,
+      snapshot
+    })
   }
 
   private async stopFailedLaunch(stage: ConversationStage, sessionId: string): Promise<void> {
@@ -2480,10 +2530,20 @@ export class ConversationService {
   // Remembered for the conversation's next start once the stage took it: a model or effort here,
   // a permission mode when the stage reports it (see rememberMode). With no agent running, only
   // remembered, from what the last chat stage offered.
-  async setOption(id: string, option: ChatOption, value: string): Promise<void> {
+  // squadMember: a team member's mode, switched by the user for the rest of its run (SquadService.setMemberMode).
+  async setOption(id: string, option: ChatOption, value: string, squadMember = false): Promise<void> {
     if (this.configurationChanges.has(id)) throw new Rejection('chat-busy')
     const conversation = this.get(id)
-    if (conversation.squadRunId || conversation.parentConversationId || readOnlyManaged(conversation)) throw new Rejection(conversation.profile ? 'profile-managed' : 'squad-managed', conversation.profile ? '本次运行沿用智能体配置' : '本次运行沿用团队配置')
+    const memberMode = squadMember && option === 'permissionMode' && Boolean(conversation.squadRunId)
+    if ((conversation.squadRunId && !memberMode) || conversation.parentConversationId || readOnlyManaged(conversation)) throw new Rejection(conversation.profile ? 'profile-managed' : 'squad-managed', conversation.profile ? '本次运行沿用智能体配置' : '本次运行沿用团队配置')
+    if (memberMode) {
+      const stage = this.store.activeStage(id)
+      const state = stage ? this.chats.items(this.chatStage(conversation, stage)).findLast((item) => item.kind === 'state') : undefined
+      const adapter = adapterOf(conversation.agent)
+      const allowed = state?.kind === 'state' && state.permissionModes.length ? state.permissionModes
+        : adapter.permissionModesFor?.(stage?.backend, Boolean(stage?.route)) ?? adapter.permissionModes
+      if (!allowed.includes(value)) throw new Rejection('chat-option-invalid', `${conversation.agent} offers no permission mode ${value}`)
+    }
     if (isHelper(conversation) && option === 'permissionMode' && !helperAllowsMode(value)) throw new Rejection('chat-option-invalid', '小助手不能只做规划')
     const { agent } = conversation
     if (isHelper(conversation) && this.chats.activity(id) === null && this.store.stages(id).length === 0) {
@@ -3356,6 +3416,19 @@ export class ConversationService {
     const permission = unattendedPermission(agent, mode, startModes(agent, models.find((each) => model ? each.id === model : each.isDefault), backend, onProvider))
     if (!permission) throw new Rejection('chat-option-invalid', `${agent} has no mode an unattended run can work in`)
     return permission
+  }
+
+  // The modes a new conversation of `agent` can start in where it would run now, as
+  // validateStartOptions takes them: on its backend and provider, with auto where its model takes
+  // it. model: the one it would run, null for its default; left out, the catalog is not read, and
+  // auto counts only where the agent always has it.
+  async startModesFor(agent: AgentKind, providerId?: string, model?: string | null): Promise<ChatPermissionMode[]> {
+    const configured = providerId ? this.providers?.get(providerId) : null
+    const onProvider = Boolean(configured && providerEndpoint(configured, agent))
+    const backend = await adapterOf(agent).resolveBackend?.(onProvider)
+    if (model === undefined || !needsCatalogForMode(agent, 'auto', backend, onProvider)) return startModes(agent, undefined, backend, onProvider)
+    const models = (await this.chatCatalog(agent, onProvider ? providerId : undefined).catch(() => null))?.models ?? []
+    return startModes(agent, models.find((each) => model ? each.id === model : each.isDefault), backend, onProvider)
   }
 
   async interactiveRepairMode(agent: AgentKind): Promise<ChatPermissionMode> {

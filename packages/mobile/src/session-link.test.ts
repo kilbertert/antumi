@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Platform } from 'react-native'
 import { AgentCall, AgentProfile, RpcError, base64Url, createRpcClient, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, type ChatPermissionMode, type Conversation, type RoutineSummary, type Task } from '@antumi/protocol'
 import type { MobileConnection, MobileConnectOptions } from '@antumi/protocol/mobile'
 import type { NetworkSnapshot } from './android-connection'
@@ -159,6 +160,23 @@ it('keeps the phone project view and folded paths separate for each paired compu
     [otherKey]: { view: 'status', sort: 'recent', folded: [] }
   })
   expect(saveSettings).toHaveBeenLastCalledWith(session.useSession.getState().settings)
+})
+
+it('probes an open link on iOS when the app comes back', async () => {
+  ;(Platform as { OS: string }).OS = 'ios'
+  try {
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    const phone = link()
+    transport.mockResolvedValueOnce(phone.connection)
+    await session.connect(computer.key)
+    phone.call.mockClear()
+    foreground('background')
+    foreground('active')
+    expect(phone.call).toHaveBeenCalledWith('system.environment', {})
+  } finally {
+    ;(Platform as { OS: string }).OS = 'android'
+  }
 })
 
 describe('conversation search on the phone', () => {
@@ -2419,6 +2437,107 @@ const other = { ...computer, key: otherKey, name: 'Other' }
     }
   })
 
+  it('omits agents disabled on the computer and follows live toggles, older computers and switches', async () => {
+    const environment = {
+      checks: [
+        { tool: 'claude', status: 'ok', signedIn: true, version: '1.0.0', path: '/usr/local/bin/claude' },
+        { tool: 'codex', status: 'ok', signedIn: true, version: '1.0.0', path: '/usr/local/bin/codex' },
+        { tool: 'gemini', status: 'ok', signedIn: true, version: '1.0.0', path: '/usr/local/bin/gemini' }
+      ],
+      searchPath: ['/usr/local/bin'],
+      checkedAt: 1
+    }
+    const rpc = createRpcClient((frame) => {
+      const { id, method } = JSON.parse(frame)
+      const result = method === 'mobile.chatDefaults'
+        ? { defaultPermissionMode: null, disabledAgents: ['codex', 'gemini'] }
+        : method === 'system.environment'
+          ? environment
+          : []
+      rpc.receive(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    })
+    const base = link()
+    transport.mockResolvedValueOnce({
+      ...base.connection,
+      ...rpc,
+      welcome: { ...base.connection.welcome, features: ['default-permission-mode', 'mobile-disabled-agents'] }
+    })
+    vi.mocked(loadComputers).mockResolvedValueOnce([computer])
+
+    await session.boot()
+    await vi.waitFor(() => expect(session.useSession.getState().disabledAgents).toEqual(['codex', 'gemini']))
+    expect(await session.readyAgents()).toEqual([{ agent: 'claude', backend: null }])
+
+    rpc.receive(JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'mobile.chatDefaultsChanged',
+      params: { defaultPermissionMode: null, disabledAgents: ['claude'] }
+    }))
+    expect(session.useSession.getState().disabledAgents).toEqual(['claude'])
+    expect(await session.readyAgents()).toEqual([
+      { agent: 'codex', backend: null },
+      { agent: 'gemini', backend: null }
+    ])
+
+    // Switching to an older computer without mobile-disabled-agents clears the previous computer's toggles.
+    const other = { ...computer, key: otherKey, name: 'Other' }
+    session.useSession.setState({ computers: [computer, other] })
+    const legacy = link()
+    legacy.call.mockImplementation(async (method) => method === 'system.environment' ? environment : [])
+    transport.mockResolvedValueOnce(legacy.connection)
+    await session.connect(other.key)
+    try {
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('online'))
+      expect(session.useSession.getState().disabledAgents).toEqual([])
+      expect(await session.readyAgents()).toEqual([
+        { agent: 'claude', backend: null },
+        { agent: 'codex', backend: null },
+        { agent: 'gemini', backend: null }
+      ])
+    } finally {
+      await session.disconnect()
+    }
+  })
+
+  it('loads disabled agents before listing ready agents when chatDefaults has not settled yet', async () => {
+    const environment = {
+      checks: [
+        { tool: 'claude', status: 'ok', signedIn: true, version: '1.0.0', path: '/usr/local/bin/claude' },
+        { tool: 'codex', status: 'ok', signedIn: true, version: '1.0.0', path: '/usr/local/bin/codex' }
+      ],
+      searchPath: ['/usr/local/bin'],
+      checkedAt: 1
+    }
+    const defaults = deferred<{ defaultPermissionMode: null; disabledAgents: ['codex'] }>()
+    const rpc = createRpcClient((frame) => {
+      const { id, method } = JSON.parse(frame)
+      const reply = (result: unknown) => rpc.receive(JSON.stringify({ jsonrpc: '2.0', id, result }))
+      if (method === 'mobile.chatDefaults') void defaults.promise.then(reply)
+      else if (method === 'system.environment') reply(environment)
+      else reply([])
+    })
+    const base = link()
+    transport.mockResolvedValueOnce({
+      ...base.connection,
+      ...rpc,
+      welcome: { ...base.connection.welcome, features: ['default-permission-mode', 'mobile-disabled-agents'] }
+    })
+    vi.mocked(loadComputers).mockResolvedValueOnce([computer])
+
+    const booting = session.boot()
+    try {
+      await vi.waitFor(() => expect(session.useSession.getState()).toMatchObject({ status: 'online', disabledAgents: undefined }))
+      const listing = session.readyAgents()
+      defaults.resolve({ defaultPermissionMode: null, disabledAgents: ['codex'] })
+      expect(await listing).toEqual([{ agent: 'claude', backend: null }])
+      await booting
+    } finally {
+      defaults.resolve({ defaultPermissionMode: null, disabledAgents: ['codex'] })
+      await session.disconnect()
+      await booting
+    }
+  })
+
   it('opens ntfy and local notification taps through the App entry point', async () => {
     const { reset, useNavigation } = await import('./navigation')
     const localId = '21d98f36-e912-44ca-b990-bbac0f48895b'
@@ -2436,6 +2555,7 @@ const other = { ...computer, key: otherKey, name: 'Other' }
       'expo-status-bar': 'StatusBar', 'react-native-safe-area-context': 'SafeAreaProvider',
       'react-native-keyboard-controller': 'KeyboardProvider', 'lucide-react-native': 'Fingerprint',
       './components/quota': 'QuotaScreen', './components/ui': 'Button', './components/apk-update-sheet': 'ApkUpdateSheet', './screens/ChatScreen': 'ChatScreen',
+      './native-navigation': 'NativeNavigator',
       './screens/ComputersScreen': 'ComputersScreen', './screens/ConversationsScreen': 'ConversationsScreen',
       './screens/DelegationsScreen': 'DelegationsScreen', './screens/HandoffScreen': 'HandoffScreen', './screens/NewConversationScreen': 'NewConversationScreen',
       './screens/PairScreen': 'PairScreen', './screens/RoutineScreen': 'RoutineScreen', './screens/SettingsScreen': 'SettingsScreen',

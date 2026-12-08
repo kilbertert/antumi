@@ -4,7 +4,8 @@ import { t } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
 import { ChatPermissionMode, checkStart, checkStartMode, heldMode, type AgentKind, type Task } from '@antumi/protocol'
 import { resolveModel, useAgentCatalog, type ModelChoice } from '../agent-models'
-import { dismissError, openChatWhileStarting, perform, updateTask, useCore } from '../core-store'
+import { dismissError, openChatWhileStarting, updateTask, useCore } from '../core-store'
+import { performStart } from '../start-report'
 import { useInstalledAgents } from '../installed-agents'
 import { agentLabel, reasonText } from '../labels'
 import { useOccludesBrowser } from '../browser-occlusion'
@@ -123,7 +124,7 @@ function LaunchForm({ task, onSquad }: { task: Task; onSquad(): void }) {
       ...(providersSupported && !providerFixed && !profileId ? { modelProvider: providerId } : {})
     }
     closeTaskLaunch()
-    await openChatWhileStarting(task.id, () => perform((connection) => connection.call('tasks.start', params)))
+    await openChatWhileStarting(task.id, () => performStart(() => useCore.getState().tasks[task.id]?.conversationId, (connection) => connection.call('tasks.start', params)))
   }
 
   return (

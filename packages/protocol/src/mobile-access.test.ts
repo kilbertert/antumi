@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { MOBILE_METHODS, MOBILE_NOTIFICATIONS, mobileMayCall } from './mobile-access'
 import { decodeChatLink, decodePairingCode, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, MobileBridgeAddress, MobileExtraHost } from './mobile'
-import { isRpcMethod, isRpcNotificationName, rpcSchemas, type RpcMethod } from './rpc'
+import { CORE_FEATURES, isRpcMethod, isRpcNotificationName, rpcNotificationSchemas, rpcSchemas, type RpcMethod } from './rpc'
 
 describe('the phone allowlist', () => {
   it('names only methods and notifications that exist', () => {
@@ -33,6 +33,12 @@ describe('the phone allowlist', () => {
     expect(mobileMayCall('mobile.chatDefaults', 'view')).toBe(true)
     expect(mobileMayCall('mobile.chatDefaults', 'operate')).toBe(true)
     expect(MOBILE_NOTIFICATIONS.has('mobile.chatDefaultsChanged')).toBe(true)
+    expect(CORE_FEATURES).toContain('mobile-disabled-agents')
+    expect(rpcSchemas['mobile.chatDefaults'].result.parse({ defaultPermissionMode: null, disabledAgents: ['codex'] }).disabledAgents).toEqual(['codex'])
+    expect(rpcNotificationSchemas['mobile.chatDefaultsChanged'].parse({ defaultPermissionMode: null, disabledAgents: ['claude'] }).disabledAgents).toEqual(['claude'])
+    // An agent a newer computer added, turned off there, never costs an older phone its defaults.
+    expect(rpcSchemas['mobile.chatDefaults'].result.parse({ defaultPermissionMode: 'ask', disabledAgents: ['codex', 'agent-of-tomorrow'] })).toMatchObject({ defaultPermissionMode: 'ask', disabledAgents: ['codex'] })
+    expect(rpcNotificationSchemas['mobile.chatDefaultsChanged'].parse({ defaultPermissionMode: null, disabledAgents: ['agent-of-tomorrow'] }).disabledAgents).toEqual([])
     expect(mobileMayCall('system.chatSettings', 'operate')).toBe(false)
     expect(mobileMayCall('system.setChatSettings', 'operate')).toBe(false)
     for (const method of ['agentCalls.cancel', 'agentCalls.resume', 'agentCalls.redirect', 'agentCalls.steer'] as const) {

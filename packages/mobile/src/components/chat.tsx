@@ -20,6 +20,7 @@ import { AgentMark } from './agent-mark'
 import { ImageViewer } from './image-viewer'
 import { Markdown } from './markdown'
 import { Button, confirmTap } from './ui'
+import { fileSizeLabel, textWithoutUploadedFiles, uploadedFiles, type UploadedFile } from '../uploaded-files'
 
 // The conversation's project folders, so paths in the chat read from there.
 export const ProjectRoots = createContext<readonly string[]>([])
@@ -75,18 +76,34 @@ export function ChatImageView({ image, size }: { image: ChatImage; size?: number
   )
 }
 
+export function ChatFileCard({ file, width = 220 }: { file: UploadedFile; width?: number }) {
+  const theme = useTheme()
+  return (
+    <View style={[styles.fileCard, { width, backgroundColor: theme.raised, borderColor: theme.border }]}>
+      <View style={[styles.fileIcon, { backgroundColor: theme.surface }]}><FileText size={16} color={theme.textMuted} /></View>
+      <View style={styles.flex}>
+        <Text style={[type.secondary, { color: theme.text }]} numberOfLines={1}>{file.name}</Text>
+        <Text style={[type.caption, { color: theme.textMuted }]}>{fileSizeLabel(file.size)}</Text>
+      </View>
+    </View>
+  )
+}
+
 // What the user said, as they said it: a handoff's own note, the quotes it opens with as cards,
 // and the rest in the bubble. Results core brings back from delegations read as their own card.
 export function UserMessage({ item, agent }: { item: Extract<ChatItem, { kind: 'user' }>; agent: AgentKind }) {
   const theme = useTheme()
   if (agentResultCallIds(item).length > 0) return <DelegationResults item={item} />
-  const handoff = parseHandoffMessage(item.text)
-  const said = handoff ? handoff.note || t('handoffNoNote', { agent: agentName(agent) }) : withoutMessageNotes(item.text)
+  const files = uploadedFiles(item.references)
+  const written = textWithoutUploadedFiles(item.text, item.references)
+  const handoff = parseHandoffMessage(written)
+  const said = handoff ? handoff.note || t('handoffNoNote', { agent: agentName(agent) }) : withoutMessageNotes(written)
   const { quotes, body } = parseQuotes(said)
   const label = handoff ? t('handoff') : item.steer ? t('steer') : null
   return (
     <View style={styles.userRow}>
       {item.images.length > 0 ? <View style={styles.userImages}>{item.images.map((image) => <ChatImageView key={image.id} image={image} />)}</View> : null}
+      {files.length > 0 ? <View style={styles.userFiles}>{files.map((file) => <ChatFileCard key={file.path} file={file} />)}</View> : null}
       {label ? <Text style={[type.micro, { color: theme.text3 }]}>{label}</Text> : null}
       {quotes.map((quote, index) => (
         <View key={index} style={[styles.quote, { backgroundColor: theme.raised, borderLeftColor: theme.borderStrong }]}>
@@ -660,6 +677,9 @@ const styles = StyleSheet.create({
   image: { borderRadius: radius.md, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', gap: space.xs },
   userRow: { alignItems: 'flex-end', gap: space.xs },
   userImages: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs, justifyContent: 'flex-end' },
+  userFiles: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs, justifyContent: 'flex-end' },
+  fileCard: { maxWidth: 250, flexDirection: 'row', alignItems: 'center', gap: space.sm, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.md, paddingHorizontal: space.sm, paddingVertical: space.sm },
+  fileIcon: { width: 30, height: 30, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center' },
   bubble: { maxWidth: '86%', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 20, borderBottomRightRadius: 6 },
   turnHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: space.xs },
   turnMark: { width: 22, height: 22, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },

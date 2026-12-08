@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { AgentKind, DelegationMode, MAX_TASK_REPOS, TASK_CALL_TOOLS, TaskCallBrief, TaskCallMessageText, TaskCallTitle, type RpcConnection, type TaskCall } from '@antumi/protocol'
+import { mcpInputSchema } from './mcp-schema'
 
 const schemas = {
   dispatch: z.object({
@@ -40,7 +41,7 @@ export function taskCallToolsOverCore(withCore: <T>(action: (rpc: RpcConnection)
   const modes = features.includes('caller-permission-mode')
   const schema = (kind: Kind) => kind === 'dispatch' && modes ? dispatchInMode : schemas[kind]
   return KINDS.map((kind) => ({
-    spec: { name: TASK_CALL_TOOLS[kind], description: kind === 'dispatch' && modes ? descriptions[kind].replace('你答不了。', `你答不了。${PICKED_MODE}`) : descriptions[kind], inputSchema: z.toJSONSchema(schema(kind)),
+    spec: { name: TASK_CALL_TOOLS[kind], description: kind === 'dispatch' && modes ? descriptions[kind].replace('你答不了。', `你答不了。${PICKED_MODE}`) : descriptions[kind], inputSchema: mcpInputSchema(schema(kind)),
       annotations: { readOnlyHint: kind === 'status', destructiveHint: kind === 'cancel', idempotentHint: kind !== 'message', openWorldHint: false } },
     run: async (raw: Record<string, unknown>) => {
       const parsed = schema(kind).safeParse(raw)

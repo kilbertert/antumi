@@ -64,15 +64,28 @@ class FakeSocket {
   onclose: (() => void) | null = null
   onmessage: ((event: { data: string }) => void) | null = null
   readonly sent: string[] = []
+  readonly close = vi.fn()
   constructor() { FakeSocket.opened.push(this) }
   send(frame: string): void { this.sent.push(frame) }
-  close(): void {}
 }
 
 describe('connectRpc', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.useRealTimers()
     FakeSocket.opened = []
+  })
+
+  it.each([false, true])('closes a silent connection within the deadline (opened: %s)', async (opened) => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', FakeSocket)
+    const connecting = connectRpc('ws://127.0.0.1:1/')
+    const socket = FakeSocket.opened[0]!
+    if (opened) socket.onopen?.()
+    const failure = expect(connecting).rejects.toThrow(opened ? 'system.hello timed out' : 'Antumi core connection timed out')
+    await vi.advanceTimersByTimeAsync(15_000)
+    await failure
+    expect(socket.close).toHaveBeenCalledOnce()
   })
 
   // A client that connected to a core an update then replaced went on calling over the closed

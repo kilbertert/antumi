@@ -4,6 +4,7 @@ import { agentDescriptor, ANTUMI_REQUEST_PREFIX, isAntumiRequest, type AgentKind
 import type { AttachmentStore } from './attachment-store'
 import { NO_FILES_TO_REWIND, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatRecord, type ChatStageOptions, type StageMessage } from './chat-driver'
 import { ChatLog, type LoggedRecord } from './chat-log'
+import { stderrExcerpt, type ChatStartSnapshot } from './chat-start-report'
 import { canRestoreChatQueueEntry, chatDeliveryStatus } from './chat-delivery-status'
 import { clip, turnReply } from './chat-items'
 import type { AntumiAsk, AntumiResolution } from './antumi-requests'
@@ -16,6 +17,8 @@ import type { WireLog } from './wire-log'
 
 const START_TIMEOUT_MS = 30_000
 const STDERR_TAIL_CHARS = 8 * 1024
+// What a failed start's report keeps from the start too: a traceback fills the tail on its own.
+const STDERR_HEAD_CHARS = 4 * 1024
 // Ended stages kept rebuilt in memory, most recently read last.
 const HISTORY_CACHE = 20
 const SILENCE_NOTICE_MS = 5 * 60_000
@@ -75,6 +78,9 @@ type Live = ChatStage & {
   queued: Array<{ offset: number; data: string }>
   exitedEarly: { code: number } | null
   stderr: string
+  stderrHead: string
+  // All the stderr seen since the process started; null for one core attached to partway.
+  stderrTotal: number | null
   activity: ChatTurnActivity
   interruptTurnKey: string | null
   turnStartedAt: number | null
@@ -150,6 +156,8 @@ function asksOf(driver: ChatDriver): OpenRequest[] {
 export class ChatHost {
   private readonly lives = new Map<string, Live>()
   private readonly history = new Map<string, ChatDriver>()
+  // What a stage looked like when its start failed, by the rejection that said so.
+  private readonly startFailures = new WeakMap<Error, ChatStartSnapshot>()
 
   constructor(
     private readonly daemon: SessionHost,
@@ -203,6 +211,8 @@ export class ChatHost {
       queued: [],
       exitedEarly: null,
       stderr: '',
+      stderrHead: '',
+      stderrTotal: null,
       activity: driver.activity(),
       interruptTurnKey: null,
       turnStartedAt: null,
@@ -239,7 +249,7 @@ export class ChatHost {
     // The chat appeared: a client that listed the conversation before now holds it without one,
     // and flush() tells only of a change from what the log replayed.
     this.sink.activity(stage.conversationId)
-    if (started) await this.withinStartTimeout(started, adapterOf(stage.agent).startTimeoutMs ?? START_TIMEOUT_MS)
+    if (started) await this.withinStartTimeout(live, started, adapterOf(stage.agent).startTimeoutMs ?? START_TIMEOUT_MS)
   }
 
   // Drops a stage that never got going without logging its end.
@@ -258,6 +268,10 @@ export class ChatHost {
     live.attached = false
     const snapshot = await this.daemon.request('attach', { sessionId: live.sessionId })
     live.stderr = (snapshot.stderr ?? '').slice(-STDERR_TAIL_CHARS)
+    if (live.freshStderr) {
+      live.stderrHead = (snapshot.stderr ?? '').slice(0, STDERR_HEAD_CHARS)
+      live.stderrTotal = snapshot.stderr?.length ?? 0
+    }
     if (live.freshStderr && snapshot.stderr) this.tap(live, [{ dir: 'stderr', text: snapshot.stderr }])
     live.freshStderr = false
     this.feed(live, snapshot.bufferStart, snapshot.buffer)
@@ -287,6 +301,10 @@ export class ChatHost {
     const live = this.lives.get(sessionId)
     if (!live) return
     live.stderr = (live.stderr + data).slice(-STDERR_TAIL_CHARS)
+    if (live.attached && live.stderrTotal !== null) {
+      if (live.stderrTotal < STDERR_HEAD_CHARS) live.stderrHead += data.slice(0, STDERR_HEAD_CHARS - live.stderrTotal)
+      live.stderrTotal += data.length
+    }
     // Until attached, the snapshot on its way holds this too.
     if (live.attached) this.tap(live, [{ dir: 'stderr', text: data }])
   }
@@ -1104,7 +1122,26 @@ export class ChatHost {
   // chat-session-lost: the start can be tried again as a new session (ConversationService.start).
   private startFailure(live: Live, failure: string): Rejection {
     const lost = live.driver.sessionLost?.() ?? false
-    return new Rejection(lost ? 'chat-session-lost' : 'chat-start-failed', lost ? failure : this.failureText(live, failure))
+    return this.withSnapshot(live, new Rejection(lost ? 'chat-session-lost' : 'chat-start-failed', lost ? failure : this.failureText(live, failure)))
+  }
+
+  private withSnapshot(live: Live, rejection: Rejection): Rejection {
+    this.startFailures.set(rejection, this.snapshot(live))
+    return rejection
+  }
+
+  // Read only when a start fails: the stage is new, so its log is short.
+  private snapshot(live: Live): ChatStartSnapshot {
+    return { at: this.now(), stderr: stderrExcerpt(live.stderrHead, live.stderr, live.stderrTotal), records: live.log.read().records.filter((record) => record.dir === 'in' || record.dir === 'out') }
+  }
+
+  // What the stage of a failed start looked like when it failed: kept with the rejection, else
+  // read from the stage while it is still here.
+  startSnapshot(error: unknown, sessionId: string): ChatStartSnapshot | null {
+    const kept = error instanceof Error ? this.startFailures.get(error) : undefined
+    if (kept) return kept
+    const live = this.lives.get(sessionId)
+    return live ? this.snapshot(live) : null
   }
 
   private failureText(live: Live, failure: string): string {
@@ -1123,9 +1160,9 @@ export class ChatHost {
     }
   }
 
-  private withinStartTimeout(started: Promise<void>, timeoutMs: number): Promise<void> {
+  private withinStartTimeout(live: Live, started: Promise<void>, timeoutMs: number): Promise<void> {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Rejection('chat-start-timeout', 'the agent did not start in time')), timeoutMs)
+      const timer = setTimeout(() => reject(this.withSnapshot(live, new Rejection('chat-start-timeout', 'the agent did not start in time'))), timeoutMs)
       timer.unref()
       started.then(resolve, reject).finally(() => clearTimeout(timer))
     })

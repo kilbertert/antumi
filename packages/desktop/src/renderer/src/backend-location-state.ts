@@ -41,8 +41,4 @@ export function notStarted(state: BackendLocationState | null): Extract<BackendL
   return state.chosen
 }
 
-export function sameLocation(a: BackendLocation, b: BackendLocation): boolean {
-  if (a.kind === 'local' || a.kind === 'remote') return b.kind === a.kind
-  if (a.kind === 'ssh' || b.kind === 'ssh') return a.kind === 'ssh' && b.kind === 'ssh' && a.host === b.host
-  return b.kind === 'wsl' && a.distro === b.distro
-}
+export { sameLocation } from '../../shared/backend-location'

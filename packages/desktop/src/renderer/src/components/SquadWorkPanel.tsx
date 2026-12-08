@@ -117,7 +117,8 @@ function RunMode({ run }: { run: SquadRun }) {
 
 function RunSection({ run, current, now, onConversation }: { run: SquadRun; current: boolean; now: number; onConversation(id: string): void }) {
   const conversations = useCore((state) => state.conversations)
-  const switchable = useCore((state) => state.rpc?.features.includes('squad-permission-mode') ?? false)
+  // Each developer works in its own mode where core has them, changed in the team's settings.
+  const switchable = useCore((state) => (state.rpc?.features.includes('squad-permission-mode') && !state.rpc.features.includes('squad-member-modes')) ?? false)
   const [showAll, setShowAll] = useState(false)
   const live = current && (run.state === 'running' || run.state === 'paused')
   const members = memberProgress(run, conversations)

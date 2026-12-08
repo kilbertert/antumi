@@ -34,6 +34,7 @@ import { PluginPageStack } from './components/PluginPageStack'
 import { DiscussionView } from './components/DiscussionView'
 import { DiscussionDraft } from './components/DiscussionDraft'
 import { SaveDiscussionPresetDialog } from './components/SaveDiscussionPresetDialog'
+import { BackendLocationMenu } from './components/BackendLocationMenu'
 import { OverviewEntry } from './components/OverviewEntry'
 import { OverviewView } from './components/OverviewView'
 import { GuideView } from './components/GuideView'
@@ -162,6 +163,7 @@ export function App() {
           <>
             <Sidebar>
               {!menuCollapsed && <>
+                <BackendLocationMenu />
                 <OverviewEntry />
                 <InboxEntry />
                 <RoutinesEntry />

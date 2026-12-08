@@ -763,6 +763,19 @@ body.stacked-panel-resizing * {
 .conversation-group-fold { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 4px 12px; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .conversation-group-fold:hover { background: var(--surface-muted); color: var(--text); }
 .conversation-group-fold:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.conversation-list [data-sidebar-drop] { position: relative; }
+.conversation-list [data-sidebar-drop]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 4px;
+  z-index: 1;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.conversation-list [data-sidebar-drop="before"]::after { top: 0; }
+.conversation-list [data-sidebar-drop="after"]::after { bottom: 0; }
 .conversation-group-title svg { width: 12px; height: 12px; flex-shrink: 0; transition: transform 0.15s; }
 .conversation-group-fold[aria-expanded='false'] > svg { transform: rotate(-90deg); }
 /* A group as a folder: its mark in the rows' icon column, its name as large as theirs and lighter,
@@ -826,9 +839,10 @@ body.stacked-panel-resizing * {
 .conversation-list[data-density='comfortable'] .conversation-group[data-tree] .conversation-group-mark { margin-right: 6px; }
 .conversation-list[data-density='comfortable'] .conversation-group[data-tree] .conversation-row::before {
   left: 25px;
+  --guide-gap: max(0px, calc(50% - var(--mark-size, 28px) / 2 - var(--mark-clearance, 0px)));
   background:
-    linear-gradient(var(--border), var(--border)) top / 1px max(0px, calc(50% - 14px - var(--mark-clearance, 0px))) no-repeat,
-    linear-gradient(var(--border), var(--border)) bottom / 1px max(0px, calc(50% - 14px - var(--mark-clearance, 0px))) no-repeat;
+    linear-gradient(var(--border), var(--border)) top / 1px var(--guide-gap) no-repeat,
+    linear-gradient(var(--border), var(--border)) bottom / 1px var(--guide-gap) no-repeat;
 }
 .conversation-list[data-density='comfortable'] .conversation-group[data-tree] :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row { padding-left: 39px; }
 .conversation-list[data-density='comfortable'] .conversation-group[data-tree] :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row::before { background: linear-gradient(var(--border-2), var(--border-2)) bottom / 1px calc(100% - var(--row-pad) - 4px) no-repeat; }
@@ -4179,6 +4193,98 @@ div.inspector-empty > p { margin: 0 0 8px; }
   background: var(--danger);
 }
 
+.ssh-connection-anchor {
+  min-width: 0;
+  max-width: min(280px, 42vw);
+}
+
+.ssh-connection {
+  height: 24px;
+  max-width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ssh-connection:hover,
+.ssh-connection[aria-expanded='true'] {
+  background: var(--fill);
+}
+
+.ssh-connection[data-state='connecting'] {
+  color: var(--warning-text);
+}
+
+.ssh-connection-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssh-connection-anchor .menu {
+  width: min(360px, calc(100vw - 16px));
+  min-width: 0;
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  white-space: normal;
+}
+
+.ssh-connection-details {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.ssh-connection-details p,
+.ssh-connection-steps {
+  margin: 0;
+}
+
+.ssh-connection-steps {
+  list-style: none;
+  padding: 0;
+}
+
+.ssh-connection-steps li {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  color: var(--text-muted);
+}
+
+.ssh-connection-steps li[aria-current='step'] {
+  color: var(--text);
+}
+
+.ssh-connection-steps li[aria-current='step'] .connection-dot {
+  background: var(--warning);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.ssh-connection-steps li[data-failed='true'] {
+  color: var(--danger);
+}
+
+.ssh-connection-steps svg {
+  width: 12px;
+  height: 12px;
+}
+
+.ssh-connection :is(.connection-dot, .ssh-connection-time) {
+  flex-shrink: 0;
+}
+
+.ssh-connection-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 @keyframes pulse {
   50% {
     opacity: 0.35;
@@ -5882,6 +5988,7 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .task-launch-field { display: grid; grid-template-columns: 80px minmax(0, 1fr); align-items: center; gap: 12px; }
 .task-launch-field > span { color: var(--text-muted); }
 .task-launch-field .input { width: 100%; min-width: 0; }
+.squad-launch-modes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; }
 .task-launch-description { margin: 0; font-size: 12px; line-height: 1.5; }
 .task-launch-dialog .modal-close svg { width: 16px; height: 16px; }
 
@@ -8204,7 +8311,10 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-divider::before,
 .chat-divider::after { content: ''; flex: 1; height: 1px; background: var(--border); }
 .chat-notice[data-level='error'] { color: var(--danger); }
-.chat-initial-error { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.chat-initial-error { display: flex; flex-direction: column; gap: 6px; }
+/* Two lines at most: the whole error is in its tooltip and in the copied report. */
+.chat-initial-error-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.chat-initial-error-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .chat-initial-error .button { flex-shrink: 0; }
 
 /* While the chat is read: rows in the shape of messages and replies. */
@@ -8876,8 +8986,6 @@ div.inspector-empty > p { margin: 0 0 8px; }
   align-items: center;
   gap: 6px;
   width: max-content;
-  min-width: 240px;
-  max-width: 360px;
   height: 32px;
   padding: 0 4px 0 10px;
   border: 1px solid var(--border-2);
@@ -9232,6 +9340,26 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-picker-item-suffix { margin-left: auto; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
 .chat-picker-item-description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--text-muted); font-size: 11px; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
 .chat-picker-item .menu-check { align-self: center; }
+/* A kept server carries its rename and remove actions beside it, visible without hovering. */
+.chat-picker-row { gap: 2px; }
+.chat-picker-row .chat-picker-edit,
+.chat-picker-row .chat-picker-delete { visibility: visible; width: 26px; height: 26px; }
+.chat-picker-row .chat-picker-delete { margin-right: 2px; }
+.chat-picker-edit svg,
+.chat-picker-delete svg { width: 15px; height: 15px; }
+.chat-picker-edit:hover:not(:disabled) { color: var(--accent); }
+.chat-picker-delete:hover:not(:disabled) { color: var(--danger); }
+/* The lead slot keeps room for a check or an action's mark on every row, so labels line up. Every
+   row shows the check; only the chosen place's is accented, and an action's own mark stays gray. */
+.chat-picker-lead { display: grid; place-items: center; width: 16px; height: 1lh; flex-shrink: 0; color: var(--text-muted); }
+.chat-picker-item[aria-checked='true'] .chat-picker-lead { color: var(--accent); }
+/* An option that is an action of its own, boxed as the board's quick-add row. Its padding is a
+   pixel short to make up for the border, so its text stays on the same line as the rows above. */
+.chat-picker-item-outlined { margin-top: 4px; padding-left: 9px; padding-right: 9px; border: 1px dashed var(--border-2); border-radius: var(--radius-lg); }
+/* A lead-checked picker stands a little off its edges, as a settings menu has room to. */
+.menu:has(.chat-picker-lead) { padding: 8px; }
+.menu:has(.chat-picker-lead) .chat-picker-item { padding-left: 10px; padding-right: 10px; }
+.menu:has(.chat-picker-lead) .chat-picker-item-outlined { padding-left: 9px; padding-right: 9px; }
 
 .chat-context {
   display: inline-flex;
@@ -10738,6 +10866,8 @@ summary.agent-group-head:focus-visible { outline: 2px solid var(--focus); outlin
 .routine-editor-every { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
 .routine-editor-every .input { width: auto; height: 32px; padding: 0 8px; }
 .routine-editor-every .routine-editor-minute { width: 64px; }
+.routine-editor-cron { width: 100%; display: grid; gap: 6px; }
+.routine-editor-cron ul { margin: 4px 0 0; padding-inline-start: 20px; }
 .routine-editor-note { font-size: 12px; }
 .routine-editor-mode { margin: -6px 0 0; font-size: 12px; }
 /* A routine's conversation says where it came from; it is not in the list to find again. */
@@ -11282,12 +11412,12 @@ button.island-compact:focus-visible { outline: 2px solid var(--focus); outline-o
 .agent-status-mark[data-glyph='failed'] .agent-status-ring { border-color: var(--danger); }
 .agent-status-mark[data-glyph='awaiting'] .agent-status-ring { border-color: var(--warning); }
 .conversation-row:has(> .agent-status-mark:not([data-glyph='idle'])) { --mark-clearance: 4px; }
-/* Standard density: a 28px face spanning the row's lines (and a search snippet's), centred on them;
-   logos and icons 18px in its middle, the ring just outside it. Every row has the column, so titles
-   line up. Faces keep still here, the ring telling how they stand. */
+/* Standard density: avatars extend into the gap so titles stay aligned with the group heading. */
 .conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) { grid-template-columns: 28px minmax(0, 1fr) auto; }
-.conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) > :is(.agent-status-mark, .discussion-mark) { grid-row: 1 / span 3; align-self: center; width: 28px; height: 28px; margin-top: 0; }
-.conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) .agent-status-mark > .agent-avatar { width: 28px; height: 28px; }
+.conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *):has(> .agent-status-mark > .agent-avatar) { --mark-size: 36px; }
+.conversation-list[data-density='comfortable'] .pinned-agent-row { --mark-rows: 2; }
+.conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) > :is(.agent-status-mark, .discussion-mark) { grid-row: 1 / span var(--mark-rows, 3); align-self: center; width: var(--mark-size, 28px); height: var(--mark-size, 28px); margin-top: 0; }
+.conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) .agent-status-mark > .agent-avatar { width: 100%; height: 100%; }
 .conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) .agent-status-mark > :is(.agent-mark, .conversation-source-icon, svg),
 .conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) :is(.conversation-source-icon, .discussion-mark) svg { width: 18px; height: 18px; }
 .conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) .agent-status-ring { inset: -3px; }
@@ -12496,6 +12626,7 @@ button.squad-member-main { cursor: pointer; }
   background: var(--surface-float);
   backdrop-filter: blur(max(var(--backdrop-glass-blur, 12px), 16px));
 }
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) .usage-card { background: var(--palette-surface); }
 :root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) :is(.menu, [role='menu'], [role='listbox'], .modal, dialog:not(.image-viewer)) {
   --bg: var(--palette-bg);
   --surface: var(--palette-surface);

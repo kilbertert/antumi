@@ -767,6 +767,34 @@ describe('CodexAppServer commands', () => {
     expect(driver.items.get('a:3')).toMatchObject({ resolution: 'allowedForSession', chosen: 'execpolicy' })
   })
 
+  it('keeps Codex\'s shell-wrapped execpolicy proposal as a whole-command rule instead of rewriting it to a prefix', () => {
+    const driver = new CodexAppServer('stage-1', OPTIONS)
+    handshake(driver)
+    driver.apply({ dir: 'out', at, frame: driver.send('go').wire, ref: 'ref-1' })
+    const wrapped = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['/bin/zsh', '-lc', 'ego-browser nodejs < example.js'] } }
+    driver.apply({ dir: 'in', at, frame: { id: 4, method: 'item/commandExecution/requestApproval', params: { itemId: 'exec-4', command: "/bin/zsh -lc 'ego-browser nodejs < example.js'", availableDecisions: ['accept', wrapped, 'cancel'] } } })
+    expect(driver.items.get('a:4')).toMatchObject({
+      title: 'ego-browser nodejs < example.js',
+      decisions: ['allow', 'allowForSession', 'deny'],
+      choices: [
+        { id: 'accept', decision: 'allow', grants: [] },
+        { id: 'execpolicy', decision: 'allowForSession', grants: [{ kind: 'command', values: ['ego-browser nodejs < example.js'], scope: 'agent', behavior: 'allow' }] },
+        { id: 'cancel', decision: 'deny', grants: [] }
+      ]
+    })
+    const [answer] = driver.respond('4', { decision: 'allowForSession', choice: 'execpolicy' })
+    expect(answer).toEqual({ id: 4, result: { decision: wrapped } })
+    driver.apply({ dir: 'out', at, frame: answer })
+    expect(driver.items.get('a:4')).toMatchObject({ resolution: 'allowedForSession', chosen: 'execpolicy' })
+
+    // Replaying an older log that sent a rewritten bare prefix still resolves to the same choice.
+    const older = replay([
+      { dir: 'in', at, frame: { id: 5, method: 'item/commandExecution/requestApproval', params: { itemId: 'exec-5', command: "/bin/zsh -lc 'ego-browser nodejs < example.js'", availableDecisions: ['accept', wrapped, 'cancel'] } } },
+      { dir: 'out', at, frame: { id: 5, result: { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['ego-browser'] } } } } }
+    ])
+    expect(older.items.get('a:5')).toMatchObject({ resolution: 'allowedForSession', chosen: 'execpolicy' })
+  })
+
   it('interrupts the running turn after cancelling what waits on the user', () => {
     const driver = new CodexAppServer('stage-1', OPTIONS)
     handshake(driver)

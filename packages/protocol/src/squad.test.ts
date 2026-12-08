@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { agentDescriptor } from './agents'
-import { MAX_SQUAD_MEMBERS, Squad, SquadFields, agentSupportsSquadPlanning, agentSupportsReadOnly, checkSquadStart, squadModes, squadReadOnlyIssues } from './squad'
+import { MAX_SQUAD_MEMBERS, Squad, SquadFields, agentSupportsSquadPlanning, agentSupportsReadOnly, checkSquadStart, squadMemberMode, squadMemberOwnMode, squadModes, squadReadOnlyIssues, squadTeamMode, squadTeamModes } from './squad'
+import type { AgentKind } from './agent'
+import { AgentProfile } from './agent-profile'
+import type { ChatPermissionMode } from './chat'
+import { startModes } from './unattended-permission'
 import { Task } from './task'
 import { checkScheduleTask } from './schedule'
 import { rpcSchemas } from './rpc'
@@ -75,6 +79,40 @@ describe('squad contracts', () => {
     expect(checkSquadStart({ ...task, status: 'running' }, [])).toBe('not-pending')
     expect(checkSquadStart({ ...task, status: 'running' }, [], true)).toBeNull()
     expect(checkScheduleTask(task, [])).toBe('squad-schedule-unsupported')
-    expect(rpcSchemas['squads.start'].params.parse({ id: 't', squadId: id(5) }).permissionMode).toBe('ask')
+    // None named lets each developer go by its own mode (squad-member-modes).
+    expect(rpcSchemas['squads.start'].params.parse({ id: 't', squadId: id(5) }).permissionMode).toBeUndefined()
+  })
+
+  it('settles each developer\'s mode on its own, never the team\'s intersection', () => {
+    const member = (agent: AgentKind, permissionMode?: ChatPermissionMode | null) => ({ agent, permissionMode })
+    // Nothing picked (a team saved before): bypass, else the careful unattended mode, else asking.
+    expect(squadMemberMode(member('claude'), startModes('claude', undefined))).toBe('bypass')
+    expect(squadMemberMode(member('kiro'), startModes('kiro', undefined))).toBe('acceptEdits')
+    expect(squadMemberMode(member('cursor'), startModes('cursor', undefined))).toBe('ask')
+    expect(squadMemberMode(member('claude'), startModes('claude', undefined).filter((mode) => mode !== 'bypass'))).toBe('acceptEdits')
+    // Its own pick, and the team's from an older client for one without, as far as its agent goes.
+    expect(squadMemberMode(member('claude', 'ask'), startModes('claude', undefined), 'bypass')).toBe('ask')
+    expect(squadMemberMode(member('claude'), startModes('claude', undefined), 'ask')).toBe('ask')
+    expect(squadMemberMode(member('cursor'), startModes('cursor', undefined), 'bypass')).toBe('ask')
+    expect(squadMemberMode(member('claude', 'bypass'), ['ask', 'acceptEdits', 'plan'])).toBe('acceptEdits')
+    // The saved agent's mode is the user's word, over the pick in the team.
+    const profile = AgentProfile.parse({ id: id(9), name: 'Careful', agent: 'claude', capability: 'develop', permissions: { mode: 'ask' }, createdAt: 0, updatedAt: 0, archivedAt: null })
+    expect(squadMemberOwnMode({ ...member('claude', 'bypass'), profile })).toBe('ask')
+    expect(squadMemberMode({ ...member('claude', 'bypass'), profile }, startModes('claude', undefined))).toBe('ask')
+    const unset = AgentProfile.parse({ ...profile, permissions: null })
+    expect(squadMemberMode({ ...member('claude', 'acceptEdits'), profile: unset }, startModes('claude', undefined))).toBe('acceptEdits')
+  })
+
+  it('starts or switches a team to any working mode, and names its widest developer\'s where none is', () => {
+    expect(squadTeamModes()).toEqual(['ask', 'acceptEdits', 'auto'])
+    expect(squadTeamModes(true)).toContain('bypass')
+    expect(squadTeamMode(['ask', 'bypass', 'acceptEdits'])).toBe('bypass')
+    expect(squadTeamMode([])).toBe('ask')
+  })
+
+  it('reads a member\'s mode tolerantly', () => {
+    const squad = Squad.parse({ ...fields(), id: id(4), archivedAt: null, createdAt: 0, updatedAt: 0, members: fields().members.map((member) => member.capability === 'develop' ? { ...member, permissionMode: 'someday' } : member) })
+    expect(squad.members[1]?.permissionMode).toBeNull()
+    expect(SquadFields.parse(fields()).members[1]?.permissionMode).toBeUndefined()
   })
 })

@@ -11,7 +11,7 @@ import { ConversationStore } from './conversation-store'
 import { fakeChatDaemon } from './fake-chat-agent'
 import { ProjectRegistry } from './project-registry'
 import { Rejection } from './rejection'
-import { RoutineService } from './routine-service'
+import { RoutineService, routineSummary } from './routine-service'
 import { ScheduleService } from './schedule-service'
 import { UsageLimitResumes } from './usage-limit-resume'
 import { TaskStore } from './task-store'
@@ -173,6 +173,27 @@ describe('RoutineService', () => {
     store.close()
     tasks.close()
     rmSync(root, { recursive: true, force: true })
+  })
+
+  it('previews, persists, and runs a monthly Cron routine at the same time', async () => {
+    clock = new Date(2026, 11, 2, 12).getTime()
+    const schedule = { kind: 'cron', expression: '0 9 1 * *' } as const
+    const dueAt = new Date(2027, 0, 1, 9).getTime()
+    const times = Array.from({ length: 5 }, (_, month) => new Date(2027, month, 1, 9).getTime())
+    expect(routines.previewCron(schedule.expression)).toEqual({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, checkedAt: clock, times })
+
+    const routine = routines.create({ title: '月报', schedule, target: { kind: 'new', agent: 'claude', projectPaths: [], text: '写月报' } })
+    expect(routine).toMatchObject({ schedule, nextRunAt: dueAt })
+    expect(routineSummary(routine)).toMatchObject({ id: routine.id, schedule: { kind: 'manual' }, nextRunAt: dueAt })
+    clock = dueAt
+    await tick()
+    expect(runs(routine.id)).toMatchObject([{ dueAt }])
+    expect(routines.get(routine.id)?.nextRunAt).toBe(times[1])
+
+    expect(routines.previewCron('0 9 31 FEB *').times).toEqual([])
+    expect(() => routines.update(routine.id, { schedule: { kind: 'cron', expression: '0 9 31 FEB *' } })).toThrow('the schedule names no time')
+    expect(routines.get(routine.id)?.schedule).toEqual(schedule)
+    expect(routines.update(routine.id, { enabled: false }).schedule).toEqual(schedule)
   })
 
   it('queues a due routine for the selected Antigravity agent', async () => {

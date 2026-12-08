@@ -1,6 +1,6 @@
 import type { AgentProfile, WorkFailureNotice, WorkFailureReason } from '@antumi/protocol'
 import { randomUUID } from 'node:crypto'
-import { takesWork, agentSupportsSquadPlanning, checkSquadStart, type ChatPermissionMode, SquadFields, squadModes, squadWorkOpen, squadWorkActive, type AgentKind, type ChatItem, type Conversation, type Squad, type SquadPlanRef, type SquadRun, type SquadWork, type Task, type TaskLaunchOptions } from '@antumi/protocol'
+import { takesWork, agentSupportsSquadPlanning, checkSquadStart, ChatPermissionMode, SquadFields, squadMemberMode, squadMemberOwnMode, squadTeamMode, squadTeamModes, squadWorkOpen, squadWorkActive, type AgentKind, type ChatItem, type Conversation, type Squad, type SquadPlanRef, type SquadRun, type SquadWork, type Task, type TaskLaunchOptions } from '@antumi/protocol'
 import { readerMode } from './agent-profile-service'
 import type { ConversationService } from './conversation-service'
 import type { TaskService } from './task-service'
@@ -9,10 +9,20 @@ import { squadLeaderPrompt, squadMemberPrompt, squadPlanBrief } from './squad-pr
 import { SquadStore } from './squad-store'
 
 type Events = { squad: (squad: Squad) => void; run: (run: SquadRun) => void; workFailed?: (notice: WorkFailureNotice) => void }
-type Chats = Pick<ConversationService, 'get' | 'create' | 'continue' | 'send' | 'stop' | 'interrupt' | 'delete' | 'chatPage' | 'endedWithUnfinishedTurn' | 'messages' | 'planForTransfer' | 'validateStartOptions' | 'capacityAvailable' | 'steerUnsettled' | 'followSquadMode' | 'sentRef'>
+type Chats = Pick<ConversationService, 'get' | 'create' | 'continue' | 'send' | 'stop' | 'interrupt' | 'delete' | 'chatPage' | 'endedWithUnfinishedTurn' | 'messages' | 'planForTransfer' | 'validateStartOptions' | 'startModesFor' | 'capacityAvailable' | 'steerUnsettled' | 'followSquadMode' | 'sentRef' | 'setOption' | 'allowsBypass'>
 const failure = (error: unknown) => error instanceof Rejection ? error.reason : error instanceof Error ? error.message : String(error)
 const refOf = (work: SquadWork) => `squad:${work.id}`
 const openingRef = (runId: string) => `squad-opening:${runId}`
+
+type Member = Squad['members'][number]
+const providerOf = (member: Member) => member.modelProvider ?? member.profile?.modelProvider ?? undefined
+// What a work starts in: a developer's settled mode (memberModes), or a reader's one switched by hand
+// in this run; else the run's, read-only work no wider (readerMode). A developer reading keeps the
+// reader's mode.
+const squadWorkMode = (run: SquadRun, work: Pick<SquadWork, 'capability'>, member: Member | undefined): ChatPermissionMode => {
+  const own = member && (work.capability === 'develop' || member.capability === 'readOnly') ? run.memberModes?.[member.id] : undefined
+  return own ?? (work.capability === 'readOnly' && member ? readerMode(member.agent, run.permissionMode, run.allowBypass) : run.permissionMode)
+}
 
 type SquadRunPolicy = {
   snapshot(taskId: string): Squad | null
@@ -52,18 +62,25 @@ export class SquadService {
   async close(): Promise<void> { this.closed = true; await Promise.allSettled([...this.chains.values()]); this.store.close() }
   list(): Squad[] { return this.store.list() }
   // Its leader and read-only work are held to their role by their instructions, so any agent kind
-  // takes a seat: the roster is checked as resolve checks it.
-  private validateFields(fields: SquadFields): void {
-    this.resolve({ ...SquadFields.parse(fields), id: '', archivedAt: null, createdAt: 0, updatedAt: 0 })
+  // takes a seat: the roster is checked as resolve checks it. A developer's own mode must be one its
+  // agent offers, unless the saved agent it is holds it to another.
+  private async validateFields(fields: SquadFields): Promise<void> {
+    const squad = this.resolve({ ...SquadFields.parse(fields), id: '', archivedAt: null, createdAt: 0, updatedAt: 0 })
+    for (const member of squad.members) {
+      const mode = member.permissionMode
+      if (!mode || member.id === squad.leaderId || member.capability !== 'develop' || squadMemberOwnMode({ profile: member.profile }) !== null) continue
+      const offered = await this.chats.startModesFor(member.agent, providerOf(member), mode === 'auto' ? member.model : undefined)
+      if (!squadTeamModes(true).includes(mode) || !offered.includes(mode)) throw new Rejection('chat-option-invalid', `成员「${member.name}」的智能体不支持所选权限模式`)
+    }
   }
-  create(fields: SquadFields): Squad {
-    this.validateFields(fields)
+  async create(fields: SquadFields): Promise<Squad> {
+    await this.validateFields(fields)
     const squad = this.store.create(fields)
     this.events.squad(squad)
     return squad
   }
-  update(id: string, fields: SquadFields): Squad {
-    this.validateFields(fields)
+  async update(id: string, fields: SquadFields): Promise<Squad> {
+    await this.validateFields(fields)
     const squad = this.store.update(id, fields)
     this.events.squad(squad)
     return squad
@@ -123,12 +140,14 @@ export class SquadService {
       const squad = this.snapshot(task.id) ?? this.resolve(this.store.get(squadId ?? task.squadId ?? ''))
       if (squad.archivedAt !== null) throw new Rejection('squad-archived')
       for (const policy of this.runPolicies) await policy.beforeStart(task.id)
-      const mode = options.permissionMode ?? 'ask'
-      if (!squadModes(squad, allowBypass).includes(mode)) throw new Rejection('chat-option-invalid', '团队开发成员不共同支持此权限模式')
+      const requested = options.permissionMode
+      if (requested && !squadTeamModes(allowBypass).includes(requested)) throw new Rejection('chat-option-invalid', '团队不能以此权限模式开始')
+      const memberModes = await this.developModes(squad, requested, allowBypass)
+      const mode = requested ?? squadTeamMode(Object.values(memberModes))
       for (const member of squad.members) await this.chats.validateStartOptions(member.agent, {
         model: member.model, effort: member.effort,
-        permissionMode: member.id === squad.leaderId || member.capability === 'readOnly' ? readerMode(member.agent, mode, allowBypass) : mode
-      }, member.modelProvider ?? member.profile?.modelProvider ?? undefined)
+        permissionMode: memberModes[member.id] ?? readerMode(member.agent, mode, allowBypass)
+      }, providerOf(member))
       const leader = squad.members.find((member) => member.id === squad.leaderId)!
       if (!this.chats.capacityAvailable(leader.agent, this.tasks.capacityConversationId(task.id))) throw new Rejection('agent-capacity')
       const transferred = plan && task.conversationId ? this.chats.planForTransfer(task.conversationId, plan.stageId, plan.requestId) : null
@@ -151,7 +170,7 @@ export class SquadService {
       if (transferred && plan) written.plan = this.tasks.keepSquadPlan(task.id, { ...transferred, ...plan, approved: true, createdAt: Date.now() }).plan
       const at = Date.now()
       const draft: SquadRun = { id: randomUUID(), taskId, squad, leaderConversationId: current.conversationId,
-        state: 'running', permissionMode: mode, allowBypass, summary: null, delivery: null, works: [], createdAt: at, updatedAt: at }
+        state: 'running', permissionMode: mode, memberModes, allowBypass, summary: null, delivery: null, works: [], createdAt: at, updatedAt: at }
       const leaderReady = (conversationId: string, handoffPath: string | null, worktrees: string[]) => {
         if (created) return
         const openingPending = { setup: worktrees.length > 0, worktrees, handoffPath }
@@ -205,8 +224,8 @@ export class SquadService {
       if (task.sourceInvestigationOnly) throw new Rejection('missing-repo', '请在原分析会话确认要改的项目后启动')
       const squad = this.snapshot(task.id) ?? this.resolve(this.store.get(squadId ?? task.squadId ?? ''))
       if (squad.archivedAt !== null) throw new Rejection('squad-archived')
-      const mode = options.permissionMode ?? 'ask'
-      if (!squadModes(squad, allowBypass).includes(mode)) throw new Rejection('chat-option-invalid', '团队开发成员不共同支持此权限模式')
+      const mode = options.permissionMode
+      if (mode && !squadTeamModes(allowBypass).includes(mode)) throw new Rejection('chat-option-invalid', '团队不能以此权限模式开始')
       const leader = squad.members.find((member) => member.id === squad.leaderId)!
       if (!agentSupportsSquadPlanning(leader.agent)) throw new Rejection('squad-plan-unsupported', '当前队长不支持团队计划审批，请选择「直接开始」。')
       await this.chats.validateStartOptions(leader.agent, { model: leader.model, effort: leader.effort, permissionMode: 'plan' }, leader.modelProvider ?? leader.profile?.modelProvider ?? undefined)
@@ -217,7 +236,9 @@ export class SquadService {
         await this.chats.stop(task.conversationId)
       }
       const { status, squadId: previousSquad, agent, plan, launch } = this.tasks.get(taskId)
-      const written = { squadId: squad.id, agent: leader.agent, plan, launch: { ...launch, permissionMode: mode } }
+      // Kept for the start on the approved plan; none lets each developer go by its own.
+      const { permissionMode: _previous, ...rest } = launch
+      const written = { squadId: squad.id, agent: leader.agent, plan, launch: { ...rest, ...(mode ? { permissionMode: mode } : {}) } }
       let started = false
       try {
         this.tasks.assignSquad(task.id, squad.id, leader.agent, written.launch)
@@ -321,19 +342,46 @@ export class SquadService {
     return work
   }
 
+  // The user's switch of a member's mode from its conversation, for the rest of this run: work handed
+  // to it later in the run starts in it too (memberModes), and the saved team stays as it is. Any
+  // working mode its agent has there, bypass only with leave; reading is kept by instructions.
+  async setMemberMode(conversationId: string, value: string): Promise<SquadRun> {
+    const runId = this.chats.get(conversationId).squadRunId
+    if (!runId) throw new Rejection('squad-managed')
+    return this.serially(runId, async () => {
+      const conversation = this.chats.get(conversationId)
+      this.guardMember(conversation)
+      const run = this.store.run(runId)
+      const work = run.works.find((each) => each.conversationId === conversationId)!
+      const mode = ChatPermissionMode.safeParse(value)
+      if (!mode.success || !squadTeamModes(this.chats.allowsBypass(conversationId)).includes(mode.data)) throw new Rejection('chat-option-invalid', '团队成员不能切换到此权限模式')
+      await this.chats.setOption(conversationId, 'permissionMode', mode.data, true)
+      return this.announce(this.store.patchRun(runId, { memberModes: { ...this.store.run(runId).memberModes, [work.memberId]: mode.data } }))
+    })
+  }
+
   // Work from now on runs in the new mode, and work under way switches to it, as the leader does:
-  // read-only work and the leader are held to their role by their instructions, not by a mode.
+  // read-only work and the leader are held to their role by their instructions, not by a mode. A
+  // developer with a mode of its own keeps the one it has in this run, a switch by hand included;
+  // one without, or a reader, takes the team's, which is the later word over a switch by hand.
   async setPermissionMode(id: string, mode: ChatPermissionMode, grantBypass = false): Promise<SquadRun> {
     return this.serially(id, async () => {
       const run = this.store.run(id)
       if (run.state !== 'running' && run.state !== 'paused') throw new Rejection('not-running')
       const allowBypass = run.allowBypass || grantBypass
-      if (!squadModes(run.squad, allowBypass).includes(mode)) throw new Rejection('chat-option-invalid', '团队开发成员不共同支持此权限模式')
+      if (!squadTeamModes(allowBypass).includes(mode)) throw new Rejection('chat-option-invalid', '团队不能切换到此权限模式')
       if (run.permissionMode === mode && run.allowBypass === allowBypass) return run
-      this.store.patchRun(id, { permissionMode: mode, allowBypass })
+      const settled = await this.developModes(run.squad, mode, allowBypass)
+      const memberModes = Object.fromEntries(Object.entries(settled).map(([memberId, each]) => {
+        const member = run.squad.members.find((entry) => entry.id === memberId)
+        return [memberId, (member && squadMemberOwnMode(member) && run.memberModes?.[memberId]) || each]
+      }))
+      this.store.patchRun(id, { permissionMode: mode, allowBypass, memberModes })
       for (const work of run.works.filter((each) => each.conversationId && squadWorkActive(each))) {
         const member = run.squad.members.find((each) => each.id === work.memberId)
-        const next = work.capability === 'readOnly' && member ? readerMode(member.agent, mode, allowBypass) : mode
+        const developing = work.capability === 'develop' || !member
+        const next = developing ? memberModes[work.memberId] ?? mode : readerMode(member.agent, mode, allowBypass)
+        if (next === squadWorkMode(run, work, member)) continue
         // A member whose agent refuses the switch (one started without leave to bypass, say)
         // finishes this work in the mode it had.
         await this.chats.followSquadMode(work.conversationId!, next, allowBypass && next === 'bypass').catch((error: unknown) => console.error('[antumi-core] switching squad member mode failed', error))
@@ -372,6 +420,21 @@ export class SquadService {
       if (!(error instanceof Rejection && error.reason === 'conversation-not-found')) throw error
     }
     return run
+  }
+
+  // What each developer works in (squadMemberMode), by member id. Its model's catalog is read only
+  // where auto is what it would take, as auto alone hangs on the model.
+  private async developModes(squad: Squad, team: ChatPermissionMode | undefined, allowBypass: boolean): Promise<Record<string, ChatPermissionMode>> {
+    const modes: Record<string, ChatPermissionMode> = {}
+    const allowed = (offered: readonly ChatPermissionMode[]) => offered.filter((mode) => allowBypass || mode !== 'bypass')
+    for (const member of squad.members) {
+      if (member.id === squad.leaderId || member.capability !== 'develop') continue
+      const offered = allowed(await this.chats.startModesFor(member.agent, providerOf(member)))
+      const mode = squadMemberMode(member, offered.includes('auto') ? offered : [...offered, 'auto'], team)
+      modes[member.id] = mode !== 'auto' || offered.includes('auto') ? mode
+        : squadMemberMode(member, allowed(await this.chats.startModesFor(member.agent, providerOf(member), member.model)), team)
+    }
+    return modes
   }
 
   // What the leader goes on in: its run's mode, as its members work in.
@@ -609,7 +672,7 @@ export class SquadService {
         const task = this.tasks.get(run.taskId)
         const context = await this.tasks.squadContext(task.id)
         await this.chats.create(member.agent, task.repos.flatMap((repo) => repo.reference ? [] : [repo.worktreePath ?? repo.path]), run.allowBypass,
-          { permissionMode: work.capability === 'readOnly' ? readerMode(member.agent, run.permissionMode, run.allowBypass) : run.permissionMode, model: member.model ?? undefined, effort: member.effort ?? undefined, modelProvider: member.modelProvider ?? member.profile?.modelProvider ?? undefined, profile: member.profile, deferStart: true },
+          { permissionMode: squadWorkMode(run, work, member), model: member.model ?? undefined, effort: member.effort ?? undefined, modelProvider: providerOf(member), profile: member.profile, deferStart: true },
           null, conversationId, null, { runId: id, readOnly: work.capability === 'readOnly', referencePaths: task.repos.flatMap((repo) => repo.reference ? [repo.path] : []) })
         await this.chats.continue(conversationId, run.allowBypass, context.readable)
         await this.chats.send(conversationId, squadMemberPrompt(task, member, work, context.text), [], false, false, refOf(work))

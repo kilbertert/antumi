@@ -1697,6 +1697,34 @@ describe('ConversationService', () => {
     expect(service.get(created.id).starting).toBe(false)
   })
 
+  it('reports a failed start over RPC until the agent starts', async () => {
+    service.setAgentCli((agent) => agent === 'claude' ? { path: '/opt/bin/claude', version: '2.1.0' } : null)
+    const created = await service.create('claude', [], false, { permissionMode: 'plan', deferStart: true })
+    await withLimits(async (limits) => {
+      const report = chatRpc(limits)['conversations.startReport']
+      expect(await report({ id: created.id }, connection)).toBeNull()
+      daemon.answerInit = false
+      const starting = service.continue(created.id)
+      const failed = expect(starting).rejects.toMatchObject({ reason: 'chat-start-failed' })
+      await settle()
+      service.handleStderr('pipe-1', 'Error: Invalid API key sk-ant-api03-abcdefghijklmnop')
+      daemon.exit('pipe-1', 1)
+      await failed
+      const text = (await report({ id: created.id }, connection))?.text ?? ''
+      expect(text).toContain('Reason: chat-start-failed')
+      expect(text).toContain('Agent CLI: /opt/bin/claude (version 2.1.0)')
+      expect(text).toContain('Permission mode: plan')
+      expect(text).toContain('Error: Invalid API key [redacted]')
+      expect(text).toMatch(/Elapsed since spawn: \d+ ms/)
+      expect(text).toContain('initialize')
+      expect(text).not.toContain('sk-ant')
+
+      daemon.answerInit = true
+      await service.continue(created.id)
+      expect(await report({ id: created.id }, connection)).toBeNull()
+    })
+  })
+
   it('keeps a deferred conversation after launch fails and sends a retried message once', async () => {
     const created = await service.create('claude', [], false, { permissionMode: 'plan', deferStart: true })
     daemon.answerInit = false
@@ -3094,6 +3122,11 @@ describe('ConversationService', () => {
     const created = await service.create('claude', [])
     expect(parseProcessOwner(daemon.spawns.at(-1)?.env?.[PROCESS_OWNER_ENV] ?? ''))
       .toEqual({ kind: 'conversation', id: created.id, stageId: service.stages(created.id)[0]!.id })
+  })
+
+  it.skipIf(process.platform === 'win32')('starts its agent on core\'s PATH, which a daemon started earlier may lack', async () => {
+    await service.create('claude', [])
+    expect(daemon.spawns.at(-1)?.env?.PATH).toBe(process.env.PATH)
   })
 
   it('offers a new chat the models the agent listed last, after a restart too, and starts with one picked', async () => {
